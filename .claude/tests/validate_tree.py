@@ -61,6 +61,7 @@ EXPECTED_CLAUDE_SKILLS = (
     "iterative-implement",
     "markdown-style-expert",
     "security-auditor",
+    "skill-creator",
     "skill-evolve",
     "style-cpp",
     "style-go",
@@ -421,6 +422,7 @@ def check_inv1_frontmatter(root):
         ("comprehend-problem", "scripts", "logical_z3_polyfill.py"),
         ("comprehend-problem", "scripts", "rubric_grade_gate.py"),
         ("coherence-bake", "scripts", "coherence_bake_gate.py"),
+        ("skill-creator", "scripts", "skill_creator_gate.py"),
     ):
         pf_path = skills_root.joinpath(*rel_script)
         pf_label = _rel(root, pf_path)
@@ -1028,6 +1030,7 @@ def _check_rubric_schema_and_script_parity(root):
         "skills/comprehend-problem/scripts/logical_z3_polyfill.py",
         "skills/comprehend-problem/scripts/rubric_grade_gate.py",
         "skills/comprehend-problem/scripts/structural_graph_polyfill.py",
+        "skills/skill-creator/scripts/skill_creator_gate.py",
     )
     cl_dir = "." + "claude"
     peer_trees = ("." + "agents", "." + "codex")

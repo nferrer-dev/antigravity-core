@@ -1193,6 +1193,28 @@ class LiveTree(unittest.TestCase):
                 "unfalsified_fault_mutation",
             )
 
+    def test_skill_creator_gate_self_test_and_audit(self):
+        gate_script = (
+            REPO_ROOT
+            / ".codex"
+            / "skills"
+            / "skill-creator"
+            / "scripts"
+            / "skill_creator_gate.py"
+        )
+        self.assertTrue(gate_script.is_file(), f"Missing {gate_script}")
+        res = subprocess.run(
+            [sys.executable, str(gate_script), "--self-test"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        payload = json.loads(res.stdout)
+        self.assertEqual(payload.get("status"), "SELF_TEST_PASSED")
+
+
     def test_veriharness_prompt_and_agent_wiring(self):
         cp_md = (
             REPO_ROOT / ".codex" / "skills" / "comprehend-problem" / "SKILL.md"

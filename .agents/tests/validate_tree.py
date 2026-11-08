@@ -127,6 +127,7 @@ EXPECTED_AGENTS_SKILLS = (
     "restart-phone-ui",
     "cortex-librarian",
     "coherence-bake",
+    "skill-creator",
 )
 
 AGENTS_MD_MAX_BYTES = 18000
@@ -918,6 +919,7 @@ def check_inv1_frontmatter(root):
         ("comprehend-problem", "scripts", "logical_z3_polyfill.py"),
         ("comprehend-problem", "scripts", "rubric_grade_gate.py"),
         ("coherence-bake", "scripts", "coherence_bake_gate.py"),
+        ("skill-creator", "scripts", "skill_creator_gate.py"),
     ):
         pf_path = skills_root.joinpath(*rel_script)
         pf_label = _rel(root, pf_path)
@@ -1579,6 +1581,7 @@ def _check_rubric_schema_and_script_parity(root):
         "skills/comprehend-problem/scripts/logical_z3_polyfill.py",
         "skills/comprehend-problem/scripts/rubric_grade_gate.py",
         "skills/comprehend-problem/scripts/structural_graph_polyfill.py",
+        "skills/skill-creator/scripts/skill_creator_gate.py",
     )
     other_trees = ("." + "claude", "." + "codex")
     for rel_script in shared_scripts:

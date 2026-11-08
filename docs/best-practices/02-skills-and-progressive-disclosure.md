@@ -119,6 +119,13 @@ Grounded in Ouyang et al. ([`arXiv:2410.14684`](https://arxiv.org/abs/2410.14684
   `removed_symbols`, `signature_changes`, and `import_changes` for the Stage 4
   `Code Health Agent`.
 
+### 3.3 Skill Authoring & Corpus Compilation Gate ([`skill_creator_gate.py`](../../.agents/skills/skill-creator/scripts/skill_creator_gate.py))
+
+[`skill-creator`](../../.agents/skills/skill-creator/SKILL.md) and its byte-identical verifier [`skill_creator_gate.py`](../../.agents/skills/skill-creator/scripts/skill_creator_gate.py) standardize Type-1 and Type-2 skill authoring and OCR/OMR corpus compilation across `.agents/`, `.claude/`, and `.codex/`:
+
+- **Corpus Sanitization & Zero-Rule Fallback (`--compile-corpus-manifest`)**: Strips invisible format/BiDi/tag Unicode characters (`U+200B..U+200F`, `U+00AD`, `U+FEFF`, `U+202A..U+202E`, `U+E0000..U+E007F`) from OCR/OMR extractions and synthesizes pedagogical rules from `sections.jsonl` and `symbolic_figures.jsonl` whenever `rule_count == 0`.
+- **Multi-Harness Structural & Slot Audit (`--audit-skill` & `--self-test`)**: Verifies 3-part YAML descriptions, sibling `<skill>-edge-cases.md` placement (`INV-7`), harness-specific vocabulary isolation (`INV-8`), modular reference line caps, and 100% slot coverage across playbooks and JSON template resources.
+
 ---
 
 ## 4. Self-Evolving Quarantine Architecture (`SkillOpt` & `ACE Curator`)
