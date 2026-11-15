@@ -100,3 +100,11 @@ enabled = false
 [[skills.config]]
 path = ".agents/skills/skill-creator/SKILL.md"
 enabled = false
+
+[[skills.config]]
+path = ".agents/skills/iso-24495/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/plain-writing/SKILL.md"
+enabled = false

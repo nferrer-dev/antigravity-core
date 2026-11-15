@@ -128,6 +128,8 @@ EXPECTED_AGENTS_SKILLS = (
     "cortex-librarian",
     "coherence-bake",
     "skill-creator",
+    "plain-writing",
+    "iso-24495",
 )
 
 AGENTS_MD_MAX_BYTES = 18000
@@ -1633,6 +1635,7 @@ def check_inv10_skill_security(root):
         list(skills_dir.rglob("SKILL.md"))
         + list(skills_dir.rglob("*-edge-cases.md"))
         + list(skills_dir.glob("*/references/*.md"))
+        + list(skills_dir.glob("*/examples/*.md"))
         + [root / ".agents" / "AGENTS.md"]
     )
     agents_dir = root / ".agents" / "agents"

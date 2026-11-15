@@ -83,6 +83,15 @@ OpenAI Codex sessions operating on non-Codex tasks MUST treat other harness dire
    If **Worst-Case Impact** is `High`, halt and wait for explicit user authorization. Dual-layer enforcement is active via `.codex/rules/antigravity.rules` (Starlark `prefix_rule` sandbox blocks) and `.codex/hooks/brc-guard.ps1` (`PreToolUse`).
 2. **Causal Telemetry (`.codex/telemetry/agentic_telemetry.md`)**: Log only Critical Autonomous Decisions (`[VERDICT: REJECT]`, `[GLOBAL VERDICT: REJECT]`, `[GLOBAL VERDICT: PROCEED]`, `<BLAST_RADIUS>`, `BLOCKING:`). Subagents never write the telemetry file directly; `.codex/hooks/telemetry-append.ps1` (`Stop` / `SubagentStop`) and the parent orchestrator append SHA-256 hash-chained (`[chain:<8hex>]`) entries.
 
+## Plain-Language Communication Protocol
+
+Apply `plain-writing` for clear prose/deslopifying and `iso-24495` for reader-outcome rewrites (English/Traditional Chinese):
+
+1. **Lead with a 2–4 Sentence Plain-English Takeaway**: State what happened, where things stand, and **Yes** or **No** first on direct questions—before any tables or file links.
+2. **No Invented Shorthand**: Never use internal labels (e.g., "Component 15", "Epistemic < 20 Brier Reset Wipe", "contrastive envelope eligibility") without stating in everyday words what they actually do.
+3. **Keep Harness Terms Backstage**: Keep `Stage 0–5` gate names, `AIRTIGHT_HALT`, SHA-256 hashes, and private helper names in `scratch/` receipts or a compact bottom table—never as the main explanation.
+4. **Explain Numbers & Ask Concrete Questions**: Whenever reporting metrics, say whether that is good or bad relative to the goal; whenever asking a question, state the concrete options and their real-world trade-off in plain English.
+
 ## Rules (Always Loaded)
 
 The core invariants above are self-contained in this file; deep-dive reference modules live under `.codex/rules/` (and `~/.codex/rules/` globally):

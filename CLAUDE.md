@@ -46,6 +46,15 @@ To prevent catastrophic hallucinations and wild goose chases, all agents and sub
 
 **3-Tier Proportional Routing**: Tasks route by risk weight — **Tier 0 (Trivial)** executes directly (subject to the Anti-Loophole for execution paths and global state); **Tier 1 (Standard Bounded Feature)** runs `Stage 0 -> implementation_plan.md -> Agentic TDD -> Stage 4` (skipping Stage 1 swarms and Stage 2/3 debates when architectural/security ambiguity is absent); **Tier 2 (High-Risk / Architectural / Security / Global State)** runs the full `Stage 0 -> Stage 1 -> Stage 2 -> Stage 3 -> Agentic TDD -> Stage 4` pipeline. **Stage 0 Execution Mandate**: Every Tier 1 and Tier 2 task MUST execute `comprehend-problem` and write a non-empty `scratch/stage0_<topic>.md` or `.json` rubric BEFORE entering Stage 1 (`scratch/candidate_solutions.md`) or drafting `implementation_plan.md` (mechanically enforced by `.claude/hooks/brc-guard.ps1`). Full routing rules, gates, and exemptions: `.claude/rules/pipeline.md`. Committee mechanics: `.claude/rules/consensus.md`.
 
+## Plain-Language Communication Protocol
+
+Apply `plain-writing` for clear prose/deslopifying and `iso-24495` for reader-outcome rewrites (English/Traditional Chinese):
+
+1. **Lead with a 2–4 Sentence Plain-English Takeaway**: State what happened, where things stand, and **Yes** or **No** first on direct questions—before any tables or file links.
+2. **No Invented Shorthand**: Never use internal labels (e.g., "Component 15", "Epistemic < 20 Brier Reset Wipe", "contrastive envelope eligibility") without stating in everyday words what they actually do.
+3. **Keep Harness Terms Backstage**: Keep `Stage 0–5` gate names, `AIRTIGHT_HALT`, SHA-256 hashes, and private helper names in `scratch/` receipts or a compact bottom table—never as the main explanation.
+4. **Explain Numbers & Ask Concrete Questions**: Whenever reporting metrics, say whether that is good or bad relative to the goal; whenever asking a question, state the concrete options and their real-world trade-off in plain English.
+
 ## Rules Modules
 
 Everything under `.claude/rules/` loads natively into every session; the pointers below are orientation, not imports:

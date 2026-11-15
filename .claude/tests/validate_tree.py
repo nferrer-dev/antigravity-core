@@ -58,8 +58,10 @@ EXPECTED_CLAUDE_SKILLS = (
     "debate",
     "design-validate",
     "harness-scaffold",
+    "iso-24495",
     "iterative-implement",
     "markdown-style-expert",
+    "plain-writing",
     "security-auditor",
     "skill-creator",
     "skill-evolve",
@@ -1094,6 +1096,7 @@ def check_inv10_skill_security(root):
         list(skills_dir.rglob("SKILL.md"))
         + list(skills_dir.rglob("*-edge-cases.md"))
         + list(skills_dir.glob("*/references/*.md"))
+        + list(skills_dir.glob("*/examples/*.md"))
         + [root / "CLAUDE.md"]
     )
     agents_dir = root / ".claude" / "agents"
