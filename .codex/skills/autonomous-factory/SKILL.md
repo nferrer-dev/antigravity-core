@@ -15,13 +15,13 @@ Converts open-ended, multi-module projects into deterministic, unattended execut
 ## Phase 1: Batched Upfront Discovery
 
 1. Run Stage 0 `comprehend-problem` (`structural_graph_polyfill.py` + `logical_z3_polyfill.py`) and `scripts/repo_profiler.py --repo-root <repo> --out <scratch>/repo_profile.md --json` (identifying `>= 3`-importer Hot Hubs while tagging inferred commands `UNTRUSTED_UNTIL_SEALED`) before asking questions.
-2. Emit **one** batched discovery prompt covering `<= 5` orthogonal high-information-gain choices (architecture, scope boundaries, sealed `test_cmd`/`lint_cmd` verification oracle, execution budget, live dashboard).
+2. Emit **one** batched discovery prompt covering `<= 5` orthogonal high-information-gain choices (architecture, scope boundaries, sealed single or multi-stack `build_cmds`/`lint_cmds`/`test_cmds` verification oracle, execution budget, live dashboard).
 
 ## Phase 2: Stage 0-3 Vetting and Single Upfront Contract
 
 1. Isolate any pre-contract Stage 2 web verification (`web_search`) inside an isolated read-only subagent so parent `scratch/` never acquires `.untrusted_web_taint.json`.
 2. Draft `implementation_plan.md` containing the Master SOP, Delegated Decision Policy, and disjoint wave DAG (`resources/contract_schema.json`). Pass Stage 3 `design-validate` (`scratch/stage3_<topic>.md`), then get **one** user approval.
-3. Seal the contract in SQLite via `factory_state.py init`, `register-contract --policy '{"require_baseline":1,"test_cmd":[...],"lint_cmd":[...],"allow_app_scripts":0}'`, `preflight-repo` (isolating `factory/<run-id>` without touching `main`/`master`), `capture-baseline` (`--clean-verified 1`), `add-wave`, `add-task`, and `validate-dag`.
+3. Seal the contract in SQLite via `factory_state.py init`, `register-contract --policy '{"require_baseline":1,"build_cmds":[...],"test_cmds":[...],"lint_cmds":[...],"allow_app_scripts":0}'`, `preflight-repo` (isolating `factory/<run-id>` without touching `main`/`master`), `capture-baseline` (`--clean-verified 1` plus `--build-exit`/`--stack-metrics`), `add-wave`, `add-task`, and `validate-dag`.
 
 ## Phase 3: Disjoint-Scope Wave Execution
 

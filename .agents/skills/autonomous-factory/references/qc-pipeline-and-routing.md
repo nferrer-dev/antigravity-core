@@ -12,7 +12,7 @@ Deterministic verification funnel and bounded escalation ladder protecting unatt
 | L4 | `L4_tdd_integrity` *(mandatory)* | Worker sandbox & `verify-patch` | Polyglot assertion-deletion, skip-annotation, & test-to-non-test rename guards (Python, JS/TS, Go, Rust, Java/Kotlin, Dart) when `allow_test_refactor = 0`; requires Red-then-Green tests |
 | L5 | `L5_git_dry_apply` | Parent pre-merge | `git apply --check <patch>` cleanly matches current `HEAD` before sequential `git am --3way` |
 | L6 | `L6_tree_validator` | Post-merge (cross-tree tasks) | Structural validators (`validate_tree.py`, `skill_creator_gate.py`) pass cleanly |
-| L7 | `L7_wave_integration` | Post-wave merge | Sealed wave tests (`eval-baseline` anti-gaming collection-error, broken-linter, failure-swap, & test-drop checks); mandatory when `require_baseline = 1` before `complete-wave`/`complete-task` |
+| L7 | `L7_wave_integration` | Post-wave merge | Sealed multi-stack `build_cmds` / `lint_cmds` / `test_cmds` (`eval-baseline` anti-gaming build-exit, collection-error, broken-linter, failure-swap, per-stack count & global test-drop checks); mandatory when `require_baseline = 1` before `complete-wave`/`complete-task` |
 | L8 | `L8_stage4_audit` *(mandatory)* | Per-wave / per-task review | `record-invocation` charges quota before read-only `stage4-code-auditor` emits BARS JSON (`evidence` before `score`, `min_score >= 2`, `cobb_douglas >= 0.75`) verified by `rubric_grade_gate.py` |
 | L9 | `L9_regression_suite` | Post-wave integration | Cross-wave regression checks confirm zero breakage of prior completed waves |
 | L10 | `L10_coherence_bake` | Terminal run gate | Final `coherence-bake` audit and `verify-event-chain` confirm cryptographic log continuity |

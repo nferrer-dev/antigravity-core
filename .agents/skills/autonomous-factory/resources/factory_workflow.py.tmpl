@@ -1,4 +1,4 @@
-"""Antigravity run_workflow brownfield/greenfield DAG runner rendered from factory_state.py."""
+"""Antigravity run_workflow brownfield/greenfield multi-stack DAG runner."""
 
 import json
 import os
@@ -49,52 +49,192 @@ def _git(repo_root: str, args: list[str], env: dict | None = None, check: bool =
 
 
 def _is_str_list(val: object) -> bool:
-    return isinstance(val, list) and all(isinstance(x, str) and bool(x) for x in val)
+    return isinstance(val, list) and bool(val) and all(isinstance(x, str) and bool(x) for x in val)
 
 
-def _validate_sealed_cmds(policy: dict) -> tuple[list[str], list[str]]:
-    test_cmd = policy.get("test_cmd") or []
-    lint_cmd = policy.get("lint_cmd") or []
-    if not _is_str_list(test_cmd) or not _is_str_list(lint_cmd):
-        raise RuntimeError("contract policy test_cmd and lint_cmd must be lists of non-empty strings")
-    if not test_cmd and not policy.get("allow_empty_tests"):
-        raise RuntimeError("sealed policy.test_cmd required unless allow_empty_tests=1")
-    return test_cmd, lint_cmd
+def _is_safe_name(name: str) -> bool:
+    return bool(name) and name not in (".", "..") and all(c.isalnum() or c in "._-" for c in name)
+
+
+def _to_cmd_spec(raw: object, kind: str, idx: int) -> dict:
+    if isinstance(raw, list):
+        if not _is_str_list(raw):
+            raise RuntimeError(f"invalid {kind} command list at #{idx}")
+        return {"name": f"{kind}_{idx}", "cmd": list(raw), "cwd": "", "runner": "auto"}
+    if isinstance(raw, dict) and _is_str_list(raw.get("cmd")):
+        name = str(raw.get("name", f"{kind}_{idx}"))
+        if not _is_safe_name(name):
+            raise RuntimeError(f"unsafe {kind} command name: {name!r}")
+        return {
+            "name": name,
+            "cmd": list(raw["cmd"]),
+            "cwd": str(raw.get("cwd", "")),
+            "runner": str(raw.get("runner", "auto")),
+        }
+    raise RuntimeError(f"invalid {kind} command spec at #{idx}")
+
+
+def _kind_specs(policy: dict, kind: str) -> list[dict]:
+    single, plural = policy.get(f"{kind}_cmd"), policy.get(f"{kind}_cmds")
+    if single and plural:
+        raise RuntimeError(f"cannot specify both {kind}_cmd and {kind}_cmds")
+    if single is not None:
+        return [_to_cmd_spec(single, kind, 0)] if single else []
+    if not plural:
+        return []
+    return [_to_cmd_spec(item, kind, idx) for idx, item in enumerate(plural)]
+
+
+def _normalize_sealed_cmds(policy: dict) -> dict[str, list[dict]]:
+    bundle = {kind: _kind_specs(policy, kind) for kind in ("build", "lint", "test")}
+    if not bundle["test"] and not policy.get("allow_empty_tests"):
+        raise RuntimeError("sealed policy test command required unless allow_empty_tests=1")
+    return bundle
+
+
+def _check_rel_cwd(norm: str, raw: str) -> None:
+    while norm.startswith("./"):
+        norm = norm[2:]
+    if norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":"):
+        raise RuntimeError(f"unsafe command cwd blocked: {raw}")
+    if ".." in norm.split("/"):
+        raise RuntimeError(f"dot traversal cwd blocked: {raw}")
+
+
+def _resolve_cmd_cwd(repo_root: str, rel_cwd: str) -> str:
+    if not rel_cwd:
+        return repo_root
+    _check_rel_cwd(rel_cwd.replace("\\", "/"), rel_cwd)
+    target = Path(repo_root) / rel_cwd.replace("\\", "/")
+    if target.is_symlink() or not target.is_dir():
+        raise RuntimeError(f"invalid command cwd: {rel_cwd}")
+    root_real = os.path.normcase(os.path.realpath(repo_root))
+    targ_real = os.path.normcase(os.path.realpath(target))
+    if os.path.commonpath([root_real, targ_real]) != root_real:
+        raise RuntimeError(f"cwd escape blocked: {rel_cwd}")
+    return str(target)
+
+
+def _merge_exit_code(cur: int, rc: int) -> int:
+    if rc == 0:
+        return cur
+    if cur == 0:
+        return rc
+    return max(cur, rc)
+
+
+def _run_build_cmds(build_specs: list[dict], repo_root: str, sc: Path, tag: str) -> int:
+    max_rc = 0
+    for spec in build_specs:
+        cwd = _resolve_cmd_cwd(repo_root, spec["cwd"])
+        bp = subprocess.run(spec["cmd"], cwd=cwd, capture_output=True, text=True, check=False)
+        out = (bp.stdout or "") + "\n" + (bp.stderr or "")
+        (sc / f"{tag}_build_{spec['name']}.log").write_text(out, encoding="utf-8")
+        max_rc = _merge_exit_code(max_rc, bp.returncode)
+    return max_rc
+
+
+def _run_lint_cmds(lint_specs: list[dict], repo_root: str, sc: Path, tag: str) -> tuple[int, int, bool]:
+    max_rc = 0
+    total_warn = 0
+    broken = False
+    for spec in lint_specs:
+        cwd = _resolve_cmd_cwd(repo_root, spec["cwd"])
+        l_log = sc / f"{tag}_lint_{spec['name']}.log"
+        lp = subprocess.run(spec["cmd"], cwd=cwd, capture_output=True, text=True, check=False)
+        l_log.write_text((lp.stdout or "") + "\n" + (lp.stderr or ""), encoding="utf-8")
+        pm_p = subprocess.run(
+            [
+                sys.executable, PROFILER_CLI, "parse-metrics",
+                "--test-log", str(l_log), "--test-exit", "0", "--lint-log", str(l_log),
+            ],
+            capture_output=True, text=True, check=True,
+        )
+        warns = int(json.loads(pm_p.stdout).get("lint_warnings", 0))
+        if lp.returncode != 0 and warns == 0:
+            broken = True
+        max_rc = _merge_exit_code(max_rc, lp.returncode)
+        total_warn += warns
+    return max_rc, total_warn, broken
+
+
+def _run_one_test_spec(spec: dict, repo_root: str, sc: Path, tag: str) -> tuple[int, dict]:
+    cwd = _resolve_cmd_cwd(repo_root, spec["cwd"])
+    t_log = sc / f"{tag}_test_{spec['name']}.log"
+    tp = subprocess.run(spec["cmd"], cwd=cwd, capture_output=True, text=True, check=False)
+    t_log.write_text((tp.stdout or "") + "\n" + (tp.stderr or ""), encoding="utf-8")
+    pm_p = subprocess.run(
+        [
+            sys.executable, PROFILER_CLI, "parse-metrics",
+            "--test-log", str(t_log), "--test-exit", str(tp.returncode), "--runner", spec["runner"],
+        ],
+        capture_output=True, text=True, check=True,
+    )
+    return tp.returncode, json.loads(pm_p.stdout)
+
+
+def _run_test_cmds(test_specs: list[dict], repo_root: str, sc: Path, tag: str, allow_empty: bool) -> dict:
+    use_ns = len(test_specs) > 1
+    failing: list[str] = []
+    stacks: dict[str, dict] = {}
+    max_rc, total, passed, coll_err = 0, 0, 0, False
+    for spec in test_specs:
+        rc, pm = _run_one_test_spec(spec, repo_root, sc, tag)
+        name = spec["name"]
+        failing.extend(f"{name}::{tid}" if use_ns else tid for tid in pm["failing_tests"])
+        total += int(pm["total_tests"])
+        passed += int(pm["passed_tests"])
+        max_rc = _merge_exit_code(max_rc, rc)
+        stacks[name] = {"total": pm["total_tests"], "passed": pm["passed_tests"], "test_exit": rc}
+        if pm["collection_error"] or (pm["total_tests"] == 0 and not allow_empty):
+            coll_err = True
+    return {
+        "failing_tests": failing, "total_tests": total, "passed_tests": passed,
+        "test_exit": max_rc, "collection_error": coll_err, "stack_metrics": stacks,
+    }
 
 
 def _run_sealed_metrics(
-    test_cmd: list[str], lint_cmd: list[str], repo_root: str, scratch_dir: str, tag: str
+    bundle: dict[str, list[dict]], repo_root: str, scratch_dir: str, tag: str, allow_empty: bool
 ) -> dict:
     sc = Path(scratch_dir)
-    t_log = sc / f"{tag}_test.log"
-    t_rc = 0
-    if test_cmd:
-        tp = subprocess.run(test_cmd, cwd=repo_root, capture_output=True, text=True, check=False)
-        t_log.write_text((tp.stdout or "") + "\n" + (tp.stderr or ""), encoding="utf-8")
-        t_rc = tp.returncode
-    else:
-        t_log.write_text("", encoding="utf-8")
-    p_args = [sys.executable, PROFILER_CLI, "parse-metrics", "--test-log", str(t_log), "--test-exit", str(t_rc)]
-    l_rc = 0
-    if lint_cmd:
-        l_log = sc / f"{tag}_lint.log"
-        lp = subprocess.run(lint_cmd, cwd=repo_root, capture_output=True, text=True, check=False)
-        l_log.write_text((lp.stdout or "") + "\n" + (lp.stderr or ""), encoding="utf-8")
-        l_rc = lp.returncode
-        p_args.extend(["--lint-log", str(l_log)])
-    pm_proc = subprocess.run(p_args, capture_output=True, text=True, check=True)
-    pm = json.loads(pm_proc.stdout)
-    pm["test_exit"] = t_rc
-    pm["lint_exit"] = l_rc
-    return pm
+    build_exit = _run_build_cmds(bundle["build"], repo_root, sc, tag)
+    lint_exit, lint_warnings, lint_broken = _run_lint_cmds(bundle["lint"], repo_root, sc, tag)
+    tm = _run_test_cmds(bundle["test"], repo_root, sc, tag, allow_empty)
+    tm["build_exit"] = build_exit
+    tm["lint_exit"] = lint_exit
+    tm["lint_warnings"] = lint_warnings
+    tm["lint_broken"] = lint_broken
+    return tm
 
 
-def _prewave_setup() -> tuple[str, str, list[str], list[str], str]:
+def _capture_base_if_needed(
+    st: dict, pf: dict, bundle: dict[str, list[dict]], repo_root: str, scratch_dir: str, allow_empty: bool
+) -> None:
+    if st.get("baseline") is not None and int(st["run"]["phase"]) >= 2:
+        return
+    pm = _run_sealed_metrics(bundle, repo_root, scratch_dir, "base", allow_empty)
+    if pm["build_exit"] != 0 or pm["lint_broken"] or pm["collection_error"]:
+        raise RuntimeError("baseline build/lint/test collection failed")
+    _cli(
+        "capture-baseline", "--db", DB_PATH, "--run-id", RUN_ID,
+        "--branch", pf["branch"], "--base-commit", pf["base_commit"],
+        "--clean-verified", "1", "--test-exit", str(pm["test_exit"]),
+        "--lint-exit", str(pm["lint_exit"]), "--failing-tests", json.dumps(pm["failing_tests"]),
+        "--total-tests", str(pm["total_tests"]), "--passed-tests", str(pm["passed_tests"]),
+        "--lint-warnings", str(pm["lint_warnings"]), "--build-exit", str(pm["build_exit"]),
+        "--stack-metrics", json.dumps(pm["stack_metrics"]),
+    )
+
+
+def _prewave_setup() -> tuple[str, str, dict[str, list[dict]], str, bool]:
     st = _cli("status", "--db", DB_PATH, "--run-id", RUN_ID)
     repo_root = st["run"]["repo_root"]
     scratch_dir = str(Path(DB_PATH).parent)
-    policy = (st.get("contract") or {}).get("policy") or {}
-    test_cmd, lint_cmd = _validate_sealed_cmds(policy)
+    contract = st.get("contract") or {}
+    policy = contract.get("policy") or {}
+    bundle = _normalize_sealed_cmds(policy)
+    allow_empty = bool(policy.get("allow_empty_tests"))
     prof_md = str(Path(scratch_dir) / "repo_profile.md")
     subprocess.run(
         [sys.executable, PROFILER_CLI, "--repo-root", repo_root, "--out", prof_md, "--json"],
@@ -104,19 +244,8 @@ def _prewave_setup() -> tuple[str, str, list[str], list[str], str]:
         "preflight-repo", "--db", DB_PATH, "--run-id", RUN_ID,
         "--repo-root", repo_root, "--scratch-dir", scratch_dir,
     )
-    if st.get("baseline") is None or int(st["run"]["phase"]) < 2:
-        pm = _run_sealed_metrics(test_cmd, lint_cmd, repo_root, scratch_dir, "base")
-        if pm["collection_error"]:
-            raise RuntimeError("baseline test command failed with collection error")
-        _cli(
-            "capture-baseline", "--db", DB_PATH, "--run-id", RUN_ID,
-            "--branch", pf["branch"], "--base-commit", pf["base_commit"],
-            "--clean-verified", "1", "--test-exit", str(pm["test_exit"]),
-            "--lint-exit", str(pm["lint_exit"]), "--failing-tests", json.dumps(pm["failing_tests"]),
-            "--total-tests", str(pm["total_tests"]), "--passed-tests", str(pm["passed_tests"]),
-            "--lint-warnings", str(pm["lint_warnings"]),
-        )
-    return repo_root, scratch_dir, test_cmd, lint_cmd, prof_md
+    _capture_base_if_needed(st, pf, bundle, repo_root, scratch_dir, allow_empty)
+    return repo_root, scratch_dir, bundle, prof_md, allow_empty
 
 
 def _worker_prompt(task: dict, profile_path: str) -> str:
@@ -183,27 +312,39 @@ def _stage_and_apply_patches(results: list[dict], wave_idx: int, repo_root: str,
     culprits.clear()
 
 
-def _eval_wave_regression(
-    batch: list[dict], wave_idx: int, repo_root: str, scratch_dir: str,
-    test_cmd: list[str], lint_cmd: list[str],
-) -> None:
-    pm = _run_sealed_metrics(test_cmd, lint_cmd, repo_root, scratch_dir, f"wave_{wave_idx}")
-    allow_ref = 1 if batch and all(int(t.get("allow_test_refactor", 0)) == 1 for t in batch) else 0
-    ev = _cli(
-        "eval-baseline", "--db", DB_PATH, "--run-id", RUN_ID,
-        "--test-exit", str(pm["test_exit"]), "--lint-exit", str(pm["lint_exit"]),
-        "--failing-tests", json.dumps(pm["failing_tests"]),
-        "--total-tests", str(pm["total_tests"]), "--passed-tests", str(pm["passed_tests"]),
-        "--lint-warnings", str(pm["lint_warnings"]), "--allow-test-refactor", str(allow_ref),
-    )
-    if not ev.get("passed"):
-        raise RuntimeError(f"baseline regression: {ev.get('reasons')}")
+def _wave_allows_refactor(batch: list[dict]) -> int:
+    if not batch:
+        return 0
+    return 1 if all(int(t.get("allow_test_refactor", 0)) == 1 for t in batch) else 0
+
+
+def _record_wave_l7(batch: list[dict], wave_idx: int) -> None:
     for t in batch:
         _cli(
             "record-qc", "--db", DB_PATH, "--run-id", RUN_ID,
             "--task-id", t["task_id"], "--wave-idx", str(wave_idx),
             "--layer", "L7_wave_integration", "--status", "PASS", "--exit-code", "0", "--detail", "ok",
         )
+
+
+def _eval_wave_regression(
+    batch: list[dict], wave_idx: int, repo_root: str, scratch_dir: str,
+    bundle: dict[str, list[dict]], allow_empty: bool,
+) -> None:
+    pm = _run_sealed_metrics(bundle, repo_root, scratch_dir, f"wave_{wave_idx}", allow_empty)
+    if pm["lint_broken"] or pm["collection_error"]:
+        raise RuntimeError("wave lint or test runner collection failed")
+    ev = _cli(
+        "eval-baseline", "--db", DB_PATH, "--run-id", RUN_ID,
+        "--test-exit", str(pm["test_exit"]), "--lint-exit", str(pm["lint_exit"]),
+        "--failing-tests", json.dumps(pm["failing_tests"]),
+        "--total-tests", str(pm["total_tests"]), "--passed-tests", str(pm["passed_tests"]),
+        "--lint-warnings", str(pm["lint_warnings"]), "--allow-test-refactor", str(_wave_allows_refactor(batch)),
+        "--build-exit", str(pm["build_exit"]), "--stack-metrics", json.dumps(pm["stack_metrics"]),
+    )
+    if not ev.get("passed"):
+        raise RuntimeError(f"baseline regression: {ev.get('reasons')}")
+    _record_wave_l7(batch, wave_idx)
 
 
 def _audit_text(res: object) -> str:
@@ -255,7 +396,8 @@ def _rollback_and_fail(
 
 
 async def _execute_wave(
-    batch: list[dict], repo_root: str, scratch_dir: str, test_cmd: list[str], lint_cmd: list[str], prof_md: str
+    batch: list[dict], repo_root: str, scratch_dir: str,
+    bundle: dict[str, list[dict]], prof_md: str, allow_empty: bool,
 ) -> None:
     wave_idx = int(batch[0]["wave_idx"])
     wave_base = _git(repo_root, ["rev-parse", "HEAD"])
@@ -268,7 +410,7 @@ async def _execute_wave(
             culprits = blocked
             raise RuntimeError(f"blocked task(s): {blocked}")
         _stage_and_apply_patches(results, wave_idx, repo_root, culprits)
-        _eval_wave_regression(batch, wave_idx, repo_root, scratch_dir, test_cmd, lint_cmd)
+        _eval_wave_regression(batch, wave_idx, repo_root, scratch_dir, bundle, allow_empty)
         await _run_wave_l8_audit(batch, wave_idx, repo_root, scratch_dir)
         _cli("complete-wave", "--db", DB_PATH, "--run-id", RUN_ID, "--wave-idx", str(wave_idx))
     except Exception as exc:
@@ -289,7 +431,7 @@ def _safe_next_batch() -> list[dict]:
 
 
 phase("Pre-Wave 0 Profile & Clean Baseline")
-_REPO_ROOT, _SCRATCH_DIR, _TEST_CMD, _LINT_CMD, _PROFILE_MD = _prewave_setup()
+_REPO_ROOT, _SCRATCH_DIR, _CMD_BUNDLE, _PROFILE_MD, _ALLOW_EMPTY = _prewave_setup()
 
 phase("Execute Autonomous Waves")
 while True:
@@ -297,7 +439,7 @@ while True:
     if not batch:
         break
     log(f"Dispatching {len(batch)} disjoint task(s) in wave {batch[0]['wave_idx']}")
-    await _execute_wave(batch, _REPO_ROOT, _SCRATCH_DIR, _TEST_CMD, _LINT_CMD, _PROFILE_MD)
+    await _execute_wave(batch, _REPO_ROOT, _SCRATCH_DIR, _CMD_BUNDLE, _PROFILE_MD, _ALLOW_EMPTY)
 
 phase("Wake-Up Report")
 report = _cli("wakeup-report", "--db", DB_PATH, "--run-id", RUN_ID)

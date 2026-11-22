@@ -42,6 +42,21 @@
       "minimum": 1,
       "maximum": 2000
     },
+    "policy": {
+      "type": "object",
+      "properties": {
+        "require_baseline": { "type": "integer", "enum": [0, 1] },
+        "allow_app_scripts": { "type": "integer", "enum": [0, 1] },
+        "allow_empty_tests": { "type": "integer", "enum": [0, 1] },
+        "allow_broken_baseline_build": { "type": "integer", "enum": [0, 1] },
+        "build_cmd": { "$ref": "#/$defs/cmdArgv" },
+        "lint_cmd": { "$ref": "#/$defs/cmdArgv" },
+        "test_cmd": { "$ref": "#/$defs/cmdArgv" },
+        "build_cmds": { "type": "array", "items": { "$ref": "#/$defs/cmdSpec" } },
+        "lint_cmds": { "type": "array", "items": { "$ref": "#/$defs/cmdSpec" } },
+        "test_cmds": { "type": "array", "items": { "$ref": "#/$defs/cmdSpec" } }
+      }
+    },
     "waves": {
       "type": "array",
       "minItems": 1,
@@ -75,6 +90,31 @@
           }
         }
       }
+    }
+  },
+  "$defs": {
+    "cmdArgv": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "cmdSpec": {
+      "oneOf": [
+        { "$ref": "#/$defs/cmdArgv" },
+        {
+          "type": "object",
+          "required": ["cmd"],
+          "properties": {
+            "name": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" },
+            "cmd": { "$ref": "#/$defs/cmdArgv" },
+            "cwd": { "type": "string" },
+            "runner": {
+              "type": "string",
+              "enum": ["auto", "unittest", "pytest", "jest", "node", "go", "cargo"]
+            }
+          }
+        }
+      ]
     }
   }
 }

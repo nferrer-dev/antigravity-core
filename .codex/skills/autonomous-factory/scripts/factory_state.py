@@ -118,6 +118,9 @@ _HARNESS_CONFIG_LEAVES = (
     "plugin.json",
     "mcp_config.json",
 )
+_CMD_KINDS = ("build", "lint", "test")
+_CMD_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_VALID_RUNNERS = frozenset({"auto", "unittest", "pytest", "jest", "node", "go", "cargo"})
 _SCHEMA_STMTS = (
     """CREATE TABLE IF NOT EXISTS runs (
         run_id TEXT PRIMARY KEY,
@@ -212,12 +215,14 @@ _SCHEMA_STMTS = (
         branch_name TEXT NOT NULL DEFAULT '',
         base_commit TEXT NOT NULL DEFAULT '',
         clean_verified INTEGER NOT NULL CHECK(clean_verified IN (0, 1)),
+        build_exit INTEGER NOT NULL DEFAULT 0,
         test_exit INTEGER NOT NULL DEFAULT 0,
         lint_exit INTEGER NOT NULL DEFAULT 0,
         failing_tests_json TEXT NOT NULL DEFAULT '[]',
         total_tests INTEGER NOT NULL DEFAULT 0,
         passed_tests INTEGER NOT NULL DEFAULT 0,
         lint_warnings INTEGER NOT NULL DEFAULT 0,
+        stack_metrics_json TEXT NOT NULL DEFAULT '{}',
         eval_passed INTEGER NOT NULL DEFAULT 0 CHECK(eval_passed IN (0, 1)),
         captured_at TEXT NOT NULL
     )""",
@@ -367,9 +372,20 @@ def verify_event_chain(db_path: str, run_id: str) -> dict[str, Any]:
     return {"valid": True, "count": len(rows), "head": expected_prev}
 
 
+def _ensure_baseline_columns(conn: sqlite3.Connection) -> None:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(baselines)").fetchall()}
+    for col, ddl in (
+        ("build_exit", "INTEGER NOT NULL DEFAULT 0"),
+        ("stack_metrics_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE baselines ADD COLUMN {col} {ddl}")
+
+
 def _create_schema(conn: sqlite3.Connection) -> None:
     for stmt in _SCHEMA_STMTS:
         conn.execute(stmt)
+    _ensure_baseline_columns(conn)
 
 
 def init_run(
@@ -464,6 +480,95 @@ def _verify_stage3_receipt(receipt_path: str) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
+def _is_nonempty_str_list(val: Any) -> bool:
+    return isinstance(val, list) and bool(val) and all(isinstance(x, str) and bool(x) for x in val)
+
+
+def _blocked_cwd_roots() -> set[str]:
+    roots = {r.rstrip("/") for r in _harness_roots()}
+    return roots | {".aws", ".kube", ".ssh", ".docker", ".husky", ".githooks"}
+
+
+def _validate_cmd_cwd(cwd: Any, policy: dict[str, Any]) -> str:
+    if not isinstance(cwd, str):
+        raise ValueError("command cwd must be string")
+    if not cwd:
+        return ""
+    canon = _canonicalize_rel_path(cwd)
+    top = canon.lower().split("/")[0]
+    if top in _blocked_cwd_roots() or _is_protected_path(canon, policy=policy):
+        raise ValueError(f"protected command cwd blocked: {cwd}")
+    return canon
+
+
+def _is_valid_cmd_name(name: Any) -> bool:
+    return isinstance(name, str) and name not in (".", "..") and bool(_CMD_NAME_RE.fullmatch(name))
+
+
+def _validate_cmd_dict(raw: dict[str, Any], kind: str, idx: int, policy: dict[str, Any]) -> dict[str, Any]:
+    name = raw.get("name", f"{kind}_{idx}")
+    if not _is_valid_cmd_name(name):
+        raise ValueError(f"invalid {kind} command name: {name!r}")
+    cmd = raw.get("cmd")
+    if not _is_nonempty_str_list(cmd):
+        raise ValueError(f"{kind} command '{name}' cmd must be non-empty list[str]")
+    runner = raw.get("runner", "auto")
+    if not isinstance(runner, str) or runner not in _VALID_RUNNERS:
+        raise ValueError(f"invalid runner {runner!r} on {kind} command '{name}'")
+    return {
+        "name": name,
+        "cmd": list(cmd),
+        "cwd": _validate_cmd_cwd(raw.get("cwd", ""), policy),
+        "runner": runner,
+    }
+
+
+def _validate_cmd_entry(raw: Any, kind: str, idx: int, policy: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(raw, list):
+        if not _is_nonempty_str_list(raw):
+            raise ValueError(f"{kind} command entry #{idx} must be non-empty list[str]")
+        return {"name": f"{kind}_{idx}", "cmd": list(raw), "cwd": "", "runner": "auto"}
+    if isinstance(raw, dict):
+        return _validate_cmd_dict(raw, kind, idx, policy)
+    raise ValueError(f"invalid {kind} command entry #{idx}")
+
+
+def _single_cmd_list(single: Any, kind: str, policy: dict[str, Any]) -> list[dict[str, Any]]:
+    if not isinstance(single, list):
+        raise ValueError(f"{kind}_cmd must be list[str]")
+    return [_validate_cmd_entry(single, kind, 0, policy)] if single else []
+
+
+def _collect_unique_cmds(plural: list[Any], kind: str, policy: dict[str, Any]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for idx, item in enumerate(plural):
+        spec = _validate_cmd_entry(item, kind, idx, policy)
+        if spec["name"] in seen:
+            raise ValueError(f"duplicate {kind} command name: {spec['name']}")
+        seen.add(spec["name"])
+        out.append(spec)
+    return out
+
+
+def _normalize_kind_cmds(policy: dict[str, Any], kind: str) -> list[dict[str, Any]]:
+    single, plural = policy.get(f"{kind}_cmd"), policy.get(f"{kind}_cmds")
+    if single and plural:
+        raise ValueError(f"cannot specify both {kind}_cmd and {kind}_cmds")
+    if single is not None:
+        return _single_cmd_list(single, kind, policy)
+    if plural is None:
+        return []
+    if not isinstance(plural, list):
+        raise ValueError(f"{kind}_cmds must be list")
+    return _collect_unique_cmds(plural, kind, policy)
+
+
+def normalize_policy_commands(policy: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """Normalize and validate singular/plural build, lint, and test policy commands."""
+    return {kind: _normalize_kind_cmds(policy, kind) for kind in _CMD_KINDS}
+
+
 def register_contract(
     db_path: str,
     run_id: str,
@@ -483,6 +588,7 @@ def register_contract(
     if policy is not None and not isinstance(policy, dict):
         raise ValueError("policy must be JSON object")
     pol_dict = policy or {}
+    normalize_policy_commands(pol_dict)
     c_body = json.dumps(
         {
             "run_id": run_id,
@@ -926,6 +1032,14 @@ def _validate_baseline_inputs(
     return sorted(set(failing_tests))
 
 
+def _validate_baseline_extra(pol: dict[str, Any], build_exit: int, stack_metrics: Any) -> str:
+    if build_exit != 0 and not pol.get("allow_broken_baseline_build"):
+        raise ValueError("build_exit=0 required before capturing baseline")
+    if stack_metrics is not None and not isinstance(stack_metrics, dict):
+        raise ValueError("stack_metrics must be JSON object")
+    return json.dumps(stack_metrics or {}, sort_keys=True)
+
+
 def capture_baseline(
     db_path: str,
     run_id: str,
@@ -938,8 +1052,10 @@ def capture_baseline(
     total_tests: int,
     passed_tests: int,
     lint_warnings: int,
+    build_exit: int = 0,
+    stack_metrics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Record pre-wave brownfield test and lint baseline metrics."""
+    """Record pre-wave brownfield build, test, lint, and per-stack baseline metrics."""
 
     def _op(conn: sqlite3.Connection) -> dict[str, Any]:
         run = _enforce_core_guards(conn, run_id, None)
@@ -947,29 +1063,58 @@ def capture_baseline(
             raise RuntimeError("baseline is immutable once execution phase >= 2")
         pol = _get_contract_policy(conn, run_id)
         fails = _validate_baseline_inputs(pol, clean_verified, test_exit, failing_tests, total_tests, passed_tests)
+        stacks_json = _validate_baseline_extra(pol, build_exit, stack_metrics)
         now = _now_iso()
         conn.execute(
-            "INSERT INTO baselines(run_id, branch_name, base_commit, clean_verified, test_exit, lint_exit, "
-            "failing_tests_json, total_tests, passed_tests, lint_warnings, eval_passed, captured_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?) "
+            "INSERT INTO baselines(run_id, branch_name, base_commit, clean_verified, build_exit, test_exit, "
+            "lint_exit, failing_tests_json, total_tests, passed_tests, lint_warnings, stack_metrics_json, "
+            "eval_passed, captured_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?) "
             "ON CONFLICT(run_id) DO UPDATE SET branch_name=excluded.branch_name, "
             "base_commit=excluded.base_commit, clean_verified=excluded.clean_verified, "
-            "test_exit=excluded.test_exit, lint_exit=excluded.lint_exit, "
+            "build_exit=excluded.build_exit, test_exit=excluded.test_exit, lint_exit=excluded.lint_exit, "
             "failing_tests_json=excluded.failing_tests_json, total_tests=excluded.total_tests, "
             "passed_tests=excluded.passed_tests, lint_warnings=excluded.lint_warnings, "
-            "eval_passed=0, captured_at=excluded.captured_at",
+            "stack_metrics_json=excluded.stack_metrics_json, eval_passed=0, captured_at=excluded.captured_at",
             (
-                run_id, branch, base_commit, clean_verified, test_exit, lint_exit,
-                json.dumps(fails), total_tests, passed_tests, lint_warnings, now,
+                run_id, branch, base_commit, clean_verified, build_exit, test_exit, lint_exit,
+                json.dumps(fails), total_tests, passed_tests, lint_warnings, stacks_json, now,
             ),
         )
         _append_event(
             conn, run_id, None, "BASELINE_CAPTURED",
-            {"branch": branch, "base_commit": base_commit, "total": total_tests, "passed": passed_tests},
+            {
+                "branch": branch, "base_commit": base_commit,
+                "total": total_tests, "passed": passed_tests, "build_exit": build_exit,
+            },
         )
         return {"run_id": run_id, "branch": branch, "base_commit": base_commit, "total_tests": total_tests}
 
     return _run_tx(db_path, _op)
+
+
+def _check_single_stack(name: str, bv: dict[str, Any], curr: Any, allow_ref: int) -> list[str]:
+    if not isinstance(curr, dict):
+        return [f"missing_stack:{name}"]
+    errs: list[str] = []
+    if not allow_ref and int(curr.get("total", 0)) < int(bv.get("total", 0)):
+        errs.append(f"stack_total_dropped:{name}")
+    if int(curr.get("passed", 0)) < int(bv.get("passed", 0)):
+        errs.append(f"stack_passed_dropped:{name}")
+    return errs
+
+
+def _collect_build_and_stack_regressions(
+    base: sqlite3.Row, build_exit: int, stack_metrics: dict[str, Any] | None, allow_ref: int
+) -> list[str]:
+    reasons = ["build_exit_regression"] if (build_exit != 0 or build_exit > base["build_exit"]) else []
+    base_stacks = json.loads(base["stack_metrics_json"])
+    if not base_stacks:
+        return reasons
+    if not isinstance(stack_metrics, dict):
+        return [*reasons, "missing_stack_metrics"]
+    for k, bv in sorted(base_stacks.items()):
+        reasons.extend(_check_single_stack(k, bv, stack_metrics.get(k), allow_ref))
+    return reasons
 
 
 def _collect_test_regressions(
@@ -986,7 +1131,7 @@ def _collect_test_regressions(
 
 
 def _has_lint_regression(base: sqlite3.Row, lint_exit: int, lint_warnings: int) -> str | None:
-    if lint_exit > base["lint_exit"] or (lint_exit != 0 and lint_warnings == 0):
+    if lint_exit < 0 or lint_exit > base["lint_exit"] or (lint_exit != 0 and lint_warnings == 0):
         return "lint_exit_regression"
     if lint_warnings > base["lint_warnings"]:
         return "lint_warnings_increased"
@@ -1020,6 +1165,8 @@ def eval_baseline(
     passed_tests: int,
     lint_warnings: int,
     allow_test_refactor: int = 0,
+    build_exit: int = 0,
+    stack_metrics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compare current wave metrics against captured baseline using anti-gaming checks."""
 
@@ -1034,6 +1181,7 @@ def eval_baseline(
                 base, lint_exit, failing_tests, total_tests, lint_warnings, allow_test_refactor
             )
         )
+        reasons.extend(_collect_build_and_stack_regressions(base, build_exit, stack_metrics, allow_test_refactor))
         passed = len(reasons) == 0
         conn.execute("UPDATE baselines SET eval_passed=? WHERE run_id=?", (1 if passed else 0, run_id))
         _append_event(conn, run_id, None, "BASELINE_EVALUATED", {"passed": passed, "reasons": reasons})
@@ -1940,6 +2088,8 @@ def _add_baseline_subparsers(sub: Any) -> None:
     p_cb.add_argument("--total-tests", type=int, required=True)
     p_cb.add_argument("--passed-tests", type=int, required=True)
     p_cb.add_argument("--lint-warnings", type=int, default=0)
+    p_cb.add_argument("--build-exit", type=int, default=0)
+    p_cb.add_argument("--stack-metrics", default="{}")
 
     p_eb = sub.add_parser("eval-baseline")
     p_eb.add_argument("--db", required=True)
@@ -1951,6 +2101,8 @@ def _add_baseline_subparsers(sub: Any) -> None:
     p_eb.add_argument("--passed-tests", type=int, required=True)
     p_eb.add_argument("--lint-warnings", type=int, default=0)
     p_eb.add_argument("--allow-test-refactor", type=int, default=0)
+    p_eb.add_argument("--build-exit", type=int, default=0)
+    p_eb.add_argument("--stack-metrics", default="{}")
 
 
 def _add_wave_subparsers(sub: Any) -> None:
@@ -2006,10 +2158,12 @@ _CLI_HANDLERS = {
     "capture-baseline": lambda a: capture_baseline(
         a.db, a.run_id, a.branch, a.base_commit, a.clean_verified, a.test_exit, a.lint_exit,
         json.loads(a.failing_tests), a.total_tests, a.passed_tests, a.lint_warnings,
+        build_exit=a.build_exit, stack_metrics=json.loads(a.stack_metrics),
     ),
     "eval-baseline": lambda a: eval_baseline(
         a.db, a.run_id, a.test_exit, a.lint_exit, json.loads(a.failing_tests),
         a.total_tests, a.passed_tests, a.lint_warnings, a.allow_test_refactor,
+        build_exit=a.build_exit, stack_metrics=json.loads(a.stack_metrics),
     ),
     "start-wave": lambda a: start_wave(a.db, a.run_id, a.wave_idx, a.base_commit),
     "complete-wave": lambda a: complete_wave(a.db, a.run_id, a.wave_idx),

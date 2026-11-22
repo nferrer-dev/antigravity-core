@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -948,6 +949,219 @@ class AutonomousFactoryTest(unittest.TestCase):
         self.assertEqual(st_fail["qc_layers"], [])
         self.assertFalse(rebase_fail)
         self.assertFalse(mod1_fail)
+
+    def test_multistack_policy_validation_and_cross_stack_baseline_guards(self):
+        fs = _load_module("factory_state", AG_SKILL / "scripts" / "factory_state.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            plan, s3 = td / "plan.md", td / "s3.md"
+            plan.write_text("# P\n", encoding="utf-8")
+            s3.write_text(_valid_stage3_receipt(), encoding="utf-8")
+
+            bad_policies = [
+                {"test_cmds": [{"name": "be", "cmd": ["pytest"], "cwd": "../outside"}]},
+                {"test_cmds": [{"name": "be", "cmd": ["pytest"], "cwd": "C:/abs"}]},
+                {"test_cmds": [{"name": "be", "cmd": ["pytest"], "cwd": "./C:/abs"}]},
+                {"test_cmds": [{"name": "be", "cmd": ["pytest"], "cwd": ".git"}]},
+                {"test_cmds": [{"name": "be", "cmd": ["pytest"], "cwd": "." + "agents"}]},
+                {"test_cmds": [{"name": "be", "cmd": ["pytest"]}, {"name": "be", "cmd": ["jest"]}]},
+                {"test_cmds": [{"name": ".", "cmd": ["pytest"]}]},
+                {"test_cmds": [{"name": "..", "cmd": ["pytest"]}]},
+                {"test_cmds": [{"name": "be", "cmd": []}]},
+                {"test_cmds": [{"name": "be", "cmd": ["pytest"], "runner": "bad_runner"}]},
+                {"test_cmd": ["pytest"], "test_cmds": [{"name": "be", "cmd": ["pytest"]}]},
+            ]
+            for idx, bad_pol in enumerate(bad_policies):
+                db_bad = str(td / f"bad_{idx}.sqlite")
+                fs.init_run(db_bad, f"r-bad-{idx}", str(td))
+                with self.assertRaises(ValueError, msg=f"bad policy {idx} accepted: {bad_pol}"):
+                    fs.register_contract(db_bad, f"r-bad-{idx}", str(plan), str(s3), ["src/**"], [], policy=bad_pol)
+
+            db = str(td / "ok.sqlite")
+            fs.init_run(db, "r-ms", str(td))
+            good_pol = {
+                "require_baseline": 1,
+                "build_cmds": [{"name": "compile", "cmd": ["python", "-m", "py_compile"], "cwd": "backend"}],
+                "lint_cmds": [["ruff", "check"]],
+                "test_cmds": [
+                    {"name": "api", "cmd": ["pytest"], "cwd": "backend", "runner": "pytest"},
+                    ["jest"],
+                ],
+            }
+            fs.register_contract(db, "r-ms", str(plan), str(s3), ["backend/**", "frontend/**"], [], policy=good_pol)
+            st = fs.get_status(db, "r-ms")
+            self.assertEqual(len(st["contract"]["policy"]["test_cmds"]), 2)
+
+            with self.assertRaises(ValueError):
+                fs.capture_baseline(
+                    db, "r-ms", "factory/r-ms", "abc", 1, 0, 0, [], 7, 7, 0, build_exit=1
+                )
+
+            stacks = {"api": {"total": 4, "passed": 4}, "web": {"total": 3, "passed": 3}}
+            fs.capture_baseline(
+                db, "r-ms", "factory/r-ms", "abc", 1, 0, 0, [], 7, 7, 0, build_exit=0, stack_metrics=stacks
+            )
+            self.assertFalse(
+                fs.eval_baseline(db, "r-ms", 0, 0, [], 7, 7, 0, build_exit=1, stack_metrics=stacks)["passed"]
+            )
+            self.assertFalse(
+                fs.eval_baseline(
+                    db, "r-ms", 0, 0, [], 7, 7, 0, build_exit=0, stack_metrics={"api": {"total": 7, "passed": 7}}
+                )["passed"]
+            )
+            laundered = {"api": {"total": 3, "passed": 3}, "web": {"total": 4, "passed": 4}}
+            self.assertFalse(
+                fs.eval_baseline(db, "r-ms", 0, 0, [], 7, 7, 0, build_exit=0, stack_metrics=laundered)["passed"]
+            )
+            self.assertFalse(
+                fs.eval_baseline(db, "r-ms", 0, 0, [], 7, 7, 0, build_exit=-9, stack_metrics=stacks)["passed"]
+            )
+            self.assertFalse(
+                fs.eval_baseline(db, "r-ms", 0, -9, [], 7, 7, 2, build_exit=0, stack_metrics=stacks)["passed"]
+            )
+            self.assertTrue(
+                fs.eval_baseline(db, "r-ms", 0, 0, [], 7, 7, 0, build_exit=0, stack_metrics=stacks)["passed"]
+            )
+            tmpl_src = (AG_SKILL / "resources" / "factory_workflow.py.tmpl").read_text(encoding="utf-8")
+            helper_src = tmpl_src.split('phase("Pre-Wave 0', 1)[0]
+            helper_src = helper_src.replace("__RUN_ID__", '"x"').replace("__DB_PATH__", '"y"')
+            ns_wf = {"WORKSPACES": [str(REPO_ROOT)]}
+            exec(compile(helper_src, "tmpl_helpers", "exec"), ns_wf, ns_wf)
+            self.assertEqual(ns_wf["_merge_exit_code"](0, -9), -9)
+            self.assertEqual(ns_wf["_merge_exit_code"](-9, 0), -9)
+            with unittest.mock.patch("subprocess.run", return_value=subprocess.CompletedProcess(["x"], -9, "", "")):
+                self.assertEqual(
+                    ns_wf["_run_build_cmds"]([{"name": "b", "cmd": ["x"], "cwd": ""}], str(td), td, "t"), -9
+                )
+
+    def _make_multistack_repo(self, root):
+        root.mkdir(parents=True, exist_ok=True)
+        self._git(root, "init", "-b", "main")
+        for sub in ("backend", "frontend"):
+            (root / sub / "tests").mkdir(parents=True)
+            (root / sub / "app.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+            tname = "test_be.py" if sub == "backend" else "test_fe.py"
+            (root / sub / "tests" / tname).write_text(
+                "import unittest\nfrom app import add\n\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_ok(self):\n        self.assertEqual(add(2, 3), 5)\n",
+                encoding="utf-8",
+            )
+        self._git(root, "add", "-A")
+        self._git(root, "commit", "-m", "init multistack")
+
+    def test_workflow_template_multistack_end_to_end_and_build_rollback(self):
+        import asyncio
+        fs = _load_module("factory_state", AG_SKILL / "scripts" / "factory_state.py")
+
+        def _run_ms_case(mode):
+            with tempfile.TemporaryDirectory() as tmp:
+                td = Path(tmp)
+                repo = td / "proj"
+                self._make_multistack_repo(repo)
+                scratch = td / "scratch"
+                scratch.mkdir()
+                db = str(scratch / "factory_state.sqlite")
+                plan, s3 = scratch / "plan.md", scratch / "s3.md"
+                plan.write_text("# Plan\n", encoding="utf-8")
+                s3.write_text(_valid_stage3_receipt(), encoding="utf-8")
+                policy = {
+                    "require_baseline": 1,
+                    "build_cmds": [
+                        {"name": "compile-be", "cmd": [sys.executable, "-m", "py_compile", "app.py"], "cwd": "backend"}
+                    ],
+                    "lint_cmds": [
+                        {"name": "lint-fe", "cmd": [sys.executable, "-m", "py_compile", "app.py"], "cwd": "frontend"}
+                    ],
+                    "test_cmds": [
+                        {
+                            "name": "backend",
+                            "cmd": [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"],
+                            "cwd": "backend",
+                            "runner": "unittest",
+                        },
+                        {
+                            "name": "frontend",
+                            "cmd": [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"],
+                            "cwd": "frontend",
+                            "runner": "unittest",
+                        },
+                    ],
+                }
+                fs.init_run(db, f"ms-{mode}", str(repo), max_total_invocations=12)
+                fs.register_contract(
+                    db, f"ms-{mode}", str(plan), str(s3), ["backend/**", "frontend/**"], [], policy=policy
+                )
+                fs.add_wave(db, f"ms-{mode}", 0)
+                if mode == "ok":
+                    fs.add_task(db, f"ms-{mode}", "t1", 0, "Add helper", ["backend/helper.py"], [])
+                    p_file, _ = self._make_patch(repo, td, "t1", "backend/helper.py", "def ok():\n    return 1\n")
+                elif mode == "build_fail":
+                    fs.add_task(db, f"ms-{mode}", "t1", 0, "Syntax err", ["backend/app.py"], [])
+                    p_file, _ = self._make_patch(repo, td, "t1", "backend/app.py", "def broken(:\n")
+                else:
+                    fs.add_task(db, f"ms-{mode}", "t1", 0, "Break FE", ["frontend/app.py"], [])
+                    p_file, _ = self._make_patch(
+                        repo, td, "t1", "frontend/app.py", "def add(a, b):\n    return a - b\n"
+                    )
+
+                out_wf = scratch / "wf.py"
+                fs.render_workflow(
+                    db, f"ms-{mode}", str(AG_SKILL / "resources" / "factory_workflow.py.tmpl"), str(out_wf)
+                )
+                wf_code = compile(
+                    out_wf.read_text(encoding="utf-8"), str(out_wf), "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
+                )
+
+                async def _mock_agent(
+                    prompt, schema=None, role="", type_name="self", workspace="inherit", model="inherit"
+                ):
+                    if type_name == "stage4-code-auditor":
+                        return _valid_stage3_receipt().replace('"stage": 3', '"stage": 4')
+                    w_sc = scratch / "w_t1"
+                    w_sc.mkdir(exist_ok=True)
+                    return {
+                        "task_id": "t1",
+                        "status": "READY_FOR_QC",
+                        "patch_path": p_file,
+                        "worker_scratch": str(w_sc),
+                        "summary": "done",
+                    }
+
+                async def _mock_parallel(items, fn):
+                    return [await fn(x) for x in items]
+
+                ns = {
+                    "WORKSPACES": [str(REPO_ROOT)],
+                    "agent": _mock_agent,
+                    "parallel": _mock_parallel,
+                    "phase": lambda *_a: None,
+                    "log": lambda *_a: None,
+                }
+                main_before = self._git(repo, "rev-parse", "main").stdout.strip()
+                asyncio.run(eval(wf_code, ns, ns))
+                self.assertEqual(self._git(repo, "rev-parse", "main").stdout.strip(), main_before)
+                return (
+                    fs.get_status(db, f"ms-{mode}"),
+                    (repo / "backend" / "helper.py").is_file(),
+                    (repo / "backend" / "app.py").read_text(encoding="utf-8"),
+                )
+
+        st_ok, helper_ok, _ = _run_ms_case("ok")
+        self.assertEqual(st_ok["run"]["status"], "COMPLETED")
+        self.assertTrue(helper_ok)
+        stacks = json.loads(st_ok["baseline"]["stack_metrics_json"])
+        self.assertIn("backend", stacks)
+        self.assertIn("frontend", stacks)
+
+        st_bf, _, be_src = _run_ms_case("build_fail")
+        self.assertNotEqual(st_bf["run"]["status"], "COMPLETED")
+        self.assertEqual(st_bf["qc_layers"], [])
+        self.assertIn("def add(a, b):", be_src)
+
+        st_fe, _, _ = _run_ms_case("fe_fail")
+        self.assertNotEqual(st_fe["run"]["status"], "COMPLETED")
+        self.assertEqual(st_fe["qc_layers"], [])
 
 
 if __name__ == "__main__":
