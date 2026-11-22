@@ -7,17 +7,17 @@ Deterministic verification funnel and bounded escalation ladder protecting unatt
 | Layer | Recorded Key | Enforcement Timing | Pass / Fail Gate |
 | --- | --- | --- | --- |
 | L1 | `L1_brc_taint` *(mandatory)* | Pre-dispatch & pre-merge | Zero `.untrusted_web_taint.json` markers in parent or worker scratch; zero safety-guard violations |
-| L2 | `L2_patch_firewall` *(mandatory)* | Pre-merge (`verify-patch`) | Safe relative diff paths, zero symlinks/submodules/binaries/renames/scripts, zero secrets, strict `write_globs` containment |
+| L2 | `L2_patch_firewall` *(mandatory)* | Pre-merge (`verify-patch`) | Canonicalized relpaths (`//`, invisible Unicode & `..` blocked), scoped prefix-lattice allowing app `src/hooks/`, `scripts/`, `src/build/`, & `app/settings.json` while blocking harness roots & top-level `dist/`/`build/`, dual-path `pa`/`pb` rename checks, zero secrets (with URL userinfo, JWT, Bearer, `hex>=24` assignment gating), strict `write_globs` containment |
 | L3 | `L3_static_lint` *(mandatory)* | Worker worktree & pre-merge | Syntax/compile checks, McCabe complexity `<= 7` (`<= 9` repo validators), unused-constant & LF UTF-8 checks |
-| L4 | `L4_tdd_integrity` *(mandatory)* | Worker worktree & `verify-patch` | Blocks assertion deletion when `allow_test_refactor = 0`; requires Red-then-Green unit tests |
+| L4 | `L4_tdd_integrity` *(mandatory)* | Worker worktree & `verify-patch` | Polyglot assertion-deletion, skip-annotation, & test-to-non-test rename guards (Python, JS/TS, Go, Rust, Java/Kotlin, Dart) when `allow_test_refactor = 0`; requires Red-then-Green tests |
 | L5 | `L5_git_dry_apply` | Parent pre-merge | `git apply --check <patch>` cleanly matches current `HEAD` before sequential `git am --3way` |
 | L6 | `L6_tree_validator` | Post-merge (cross-tree tasks) | Structural validators (`validate_tree.py`, `skill_creator_gate.py`) pass cleanly |
-| L7 | `L7_wave_integration` | Post-wave merge | Wave-level test discovery (`unittest` / PyTest / Jest) passes once after merging all disjoint wave patches |
-| L8 | `L8_stage4_audit` *(mandatory)* | Per-task read-only review | Read-only `stage4-code-auditor` emits BARS rubric JSON (`evidence` before `score`, `min_score >= 2`, `cobb_douglas >= 0.75`) verified by `rubric_grade_gate.py` |
+| L7 | `L7_wave_integration` | Post-wave merge | Sealed wave tests (`eval-baseline` anti-gaming collection-error, broken-linter, failure-swap, & test-drop checks); mandatory when `require_baseline = 1` before `complete-wave`/`complete-task` |
+| L8 | `L8_stage4_audit` *(mandatory)* | Per-wave / per-task review | `record-invocation` charges quota before read-only `stage4-code-auditor` emits BARS JSON (`evidence` before `score`, `min_score >= 2`, `cobb_douglas >= 0.75`) verified by `rubric_grade_gate.py` |
 | L9 | `L9_regression_suite` | Post-wave integration | Cross-wave regression checks confirm zero breakage of prior completed waves |
 | L10 | `L10_coherence_bake` | Terminal run gate | Final `coherence-bake` audit and `verify-event-chain` confirm cryptographic log continuity |
 
-- `factory_state.py complete-task` fails closed unless all five mandatory layers (`L1_brc_taint`, `L2_patch_firewall`, `L3_static_lint`, `L4_tdd_integrity`, `L8_stage4_audit`) hold `status = 'PASS'` in SQLite.
+- `factory_state.py complete-wave` / `complete-task` fail closed unless all mandatory layers (including `L7_wave_integration` and `baselines.eval_passed = 1` when `require_baseline = 1`) hold `status = 'PASS'` in SQLite.
 
 ## Monotonic Four-Tier Model Cascade
 
@@ -37,7 +37,7 @@ Deterministic verification funnel and bounded escalation ladder protecting unatt
 
 1. Require every detached-worktree worker to commit cleanly and export via `git format-patch -1 HEAD -o <patch_dir>`.
 2. Run `exec_command`: `python <skill_dir>/scripts/factory_state.py verify-patch --db <db> --run-id <run_id> --task-id <task_id> --patch-path <patch> --worker-scratch <dir>`.
-3. Reject patches attempting directory traversal (`..`), Windows drive paths, symlinks (`120000`), submodules (`160000`), executable bit `100755`, binary diffs, renames/copies, `.env` or secret files, build artifacts (`dist/`/`build/`), harness config edits, added secret tokens, or unauthorized test assertion deletion.
+3. Enforce `_canonicalize_rel_path`, allow valid dual-path renames only when both `pa` and `pb` stay inside `write_globs`, reject patches attempting directory traversal (`..`), Windows drive paths, symlinks (`120000`), submodules (`160000`), executable bit `100755`, binary diffs, copies, `.env` or secret files, top-level build outputs (`dist/`/`build/`), harness configs, added secret tokens, or unauthorized polyglot test assertion deletion/skipping/test-to-non-test renames.
 
 ## Decision Logging and Telemetry
 
@@ -47,6 +47,6 @@ Deterministic verification funnel and bounded escalation ladder protecting unatt
 
 ## Failure Handling and Escalation
 
-1. Never delete or loosen failing unit tests to force green QC.
-2. On deterministic worker failure, record the failure via `factory_state.py fail-task --error <summary>`, inspect root cause in the `scratch/` log, and let the next wave iteration dispatch at the escalated model tier.
+1. Never delete or loosen failing tests (or add skip annotations / rename tests away) to force green QC.
+2. On wave apply conflict, `eval-baseline` regression, or `L8` rejection, abort `am` if needed, `git reset --hard <base>`, run `rollback-wave` (deleting stale non-`PASSED` `qc_layers` rows and resetting `eval_passed=0`), and call `factory_state.py fail-task --error <summary>` for culprit task(s) so only failing tasks escalate tiers cleanly.
 3. On parent/worker web taint, uncontracted scope expansion, `max_total_invocations` ceiling, or `ESCALATED` blockers, leave completed waves clean on disk, capture `--snapshot`, stop `factory_control_plane.py`, and report the exact blocking condition in `wakeup-report`.

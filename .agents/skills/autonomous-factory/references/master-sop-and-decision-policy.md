@@ -4,7 +4,7 @@ Operational playbook for transforming a large multi-module project into a sealed
 
 ## Upfront 5-Block Discovery Interview
 
-1. Run Stage 0 `comprehend-problem` (`structural_graph_polyfill.py` and `logical_z3_polyfill.py`) first so known repository facts are never asked again.
+1. Run Stage 0 `comprehend-problem` (`structural_graph_polyfill.py` and `logical_z3_polyfill.py`) and `repo_profiler.py --repo-root <repo> --out <scratch>/repo_profile.md --json` first so existing manifests, `>= 3`-importer Hot Hubs, and repository boundaries are mapped (`UNTRUSTED_UNTIL_SEALED`) before asking questions.
 2. Send **one** batched `ask_question` call (never drip-feed follow-up prompts once execution starts) covering at most `5` orthogonal blocks:
    - **Architecture & Modularity**: Service/module boundaries, storage engine, and tech-stack constraints.
    - **Scope & Out-of-Scope Boundaries**: Contracted `allowed_write_globs` vs. forbidden `out_of_scope` paths or frozen interfaces.
@@ -24,12 +24,14 @@ Seal the approved `implementation_plan.md` and Stage 3 receipt into SQLite WAL v
 
 ```powershell
 python <skill_dir>/scripts/factory_state.py init --db <scratch>/factory_state.sqlite --run-id <run_id> --repo-root <repo> --max-waves 12 --max-total-invocations 400
-python <skill_dir>/scripts/factory_state.py register-contract --db <scratch>/factory_state.sqlite --run-id <run_id> --plan-path <artifact_dir>/implementation_plan.md --stage3-receipt-path <scratch>/stage3_<topic>.md --allowed-write-globs '["src/**","tests/**"]' --out-of-scope '["src/locked/**"]'
+python <skill_dir>/scripts/factory_state.py register-contract --db <scratch>/factory_state.sqlite --run-id <run_id> --plan-path <artifact_dir>/implementation_plan.md --stage3-receipt-path <scratch>/stage3_<topic>.md --allowed-write-globs '["src/**","tests/**"]' --out-of-scope '["src/locked/**"]' --policy '{"require_baseline":1,"test_cmd":["python","-m","unittest"],"lint_cmd":[],"allow_app_scripts":0}'
+python <skill_dir>/scripts/factory_state.py preflight-repo --db <scratch>/factory_state.sqlite --run-id <run_id> --repo-root <repo> --scratch-dir <scratch>
+python <skill_dir>/scripts/factory_state.py capture-baseline --db <scratch>/factory_state.sqlite --run-id <run_id> --branch factory/<run_id> --base-commit <sha> --clean-verified 1 --test-exit 0 --lint-exit 0 --failing-tests '[]' --total-tests <n> --passed-tests <m> --lint-warnings 0
 ```
 
-- **Schema Reference**: Match `resources/contract_schema.json` (`run_id`, `plan_sha256`, `stage3_receipt_sha256`, `allowed_write_globs`, `out_of_scope`, `waves`).
+- **Schema & Policy Reference**: Match `resources/contract_schema.json` (`run_id`, `plan_sha256`, `stage3_receipt_sha256`, `allowed_write_globs`, `out_of_scope`, `policy`, `waves`). When `policy.require_baseline == 1`, `preflight-repo` verifies a clean git tree (rejecting detached `HEAD`) and isolates work on `factory/<run_id>` without mutating `main`/`master`; `capture-baseline` stays immutable once execution `phase >= 2`.
 - **Disjoint Wave DAG**: Register sequential waves with `add-wave` and tasks with `add-task --write-globs ... --deps ...`, then run `validate-dag`. Fail if any two tasks inside the same `wave_idx` share overlapping write globs or if dependencies form a cycle.
-- **Immutability After Proceed**: Once the user clicks **Proceed** on `implementation_plan.md`, treat `allowed_write_globs` and `out_of_scope` as read-only contract law. Any newly discovered dependency outside `allowed_write_globs` triggers an immediate halt.
+- **Wave Rollback & Immutability**: Wrap each wave in `start-wave` -> parallel branch workers -> `verify-patch` -> sequential `git am --3way` -> `eval-baseline` -> `record-invocation` + `L8` audit -> `complete-wave`. On apply conflict or baseline regression, run `git am --abort`, `git reset --hard <base>`, `rollback-wave`, and `fail-task` for culprit task(s). Any dependency outside `allowed_write_globs` triggers an immediate halt.
 
 ## Delegated Decision Policy and BRC Boundary
 

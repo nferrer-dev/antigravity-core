@@ -64,6 +64,9 @@ jobs:
       - name: Run autonomous-factory control plane self-test
         run: python .agents/skills/autonomous-factory/scripts/factory_control_plane.py --self-test
 
+      - name: Run autonomous-factory repo profiler self-test
+        run: python .agents/skills/autonomous-factory/scripts/repo_profiler.py --self-test
+
       - name: Run Stage 5 coherence bake gate self-test
         run: python .agents/skills/coherence-bake/scripts/coherence_bake_gate.py --self-test
 

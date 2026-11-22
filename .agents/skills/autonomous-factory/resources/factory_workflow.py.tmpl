@@ -1,19 +1,25 @@
-"""Antigravity run_workflow DAG runner rendered from factory_state.py."""
+"""Antigravity run_workflow brownfield/greenfield DAG runner rendered from factory_state.py."""
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 RUN_ID = __RUN_ID__
 DB_PATH = __DB_PATH__
-STATE_CLI = str(
-    Path(WORKSPACES[0]) / ".agents" / "skills" / "autonomous-factory" / "scripts" / "factory_state.py"
-)
-if not Path(STATE_CLI).is_file():
-    STATE_CLI = str(
-        Path.home() / ".gemini" / "config" / "skills" / "autonomous-factory" / "scripts" / "factory_state.py"
-    )
+
+
+def _resolve_tool(rel_path: str) -> str:
+    ws_path = Path(WORKSPACES[0]) / ".agents" / rel_path
+    if ws_path.is_file():
+        return str(ws_path)
+    return str(Path.home() / ".gemini" / "config" / rel_path)
+
+
+STATE_CLI = _resolve_tool("skills/autonomous-factory/scripts/factory_state.py")
+PROFILER_CLI = _resolve_tool("skills/autonomous-factory/scripts/repo_profiler.py")
+RUBRIC_CLI = _resolve_tool("skills/comprehend-problem/scripts/rubric_grade_gate.py")
 
 _TIER_MODELS = {0: "flash_lite", 1: "flash", 2: "pro", 3: "inherit"}
 _RESULT_SCHEMA = {
@@ -30,62 +36,268 @@ _RESULT_SCHEMA = {
 
 
 def _cli(*args: str) -> dict | list:
-    proc = subprocess.run(
-        [sys.executable, STATE_CLI, *args],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
+    proc = subprocess.run([sys.executable, STATE_CLI, *args], capture_output=True, text=True, check=True)
     return json.loads(proc.stdout)
 
 
-def _worker_prompt(task: dict) -> str:
+def _git(repo_root: str, args: list[str], env: dict | None = None, check: bool = True) -> str:
+    cmd = ["git", "--no-pager", "-C", repo_root, "-c", "user.name=Factory", "-c", "user.email=factory@local", *args]
+    proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+    if check and proc.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args[:2])} failed: {proc.stderr.strip() or proc.stdout.strip()}")
+    return proc.stdout.strip()
+
+
+def _is_str_list(val: object) -> bool:
+    return isinstance(val, list) and all(isinstance(x, str) and bool(x) for x in val)
+
+
+def _validate_sealed_cmds(policy: dict) -> tuple[list[str], list[str]]:
+    test_cmd = policy.get("test_cmd") or []
+    lint_cmd = policy.get("lint_cmd") or []
+    if not _is_str_list(test_cmd) or not _is_str_list(lint_cmd):
+        raise RuntimeError("contract policy test_cmd and lint_cmd must be lists of non-empty strings")
+    if not test_cmd and not policy.get("allow_empty_tests"):
+        raise RuntimeError("sealed policy.test_cmd required unless allow_empty_tests=1")
+    return test_cmd, lint_cmd
+
+
+def _run_sealed_metrics(
+    test_cmd: list[str], lint_cmd: list[str], repo_root: str, scratch_dir: str, tag: str
+) -> dict:
+    sc = Path(scratch_dir)
+    t_log = sc / f"{tag}_test.log"
+    t_rc = 0
+    if test_cmd:
+        tp = subprocess.run(test_cmd, cwd=repo_root, capture_output=True, text=True, check=False)
+        t_log.write_text((tp.stdout or "") + "\n" + (tp.stderr or ""), encoding="utf-8")
+        t_rc = tp.returncode
+    else:
+        t_log.write_text("", encoding="utf-8")
+    p_args = [sys.executable, PROFILER_CLI, "parse-metrics", "--test-log", str(t_log), "--test-exit", str(t_rc)]
+    l_rc = 0
+    if lint_cmd:
+        l_log = sc / f"{tag}_lint.log"
+        lp = subprocess.run(lint_cmd, cwd=repo_root, capture_output=True, text=True, check=False)
+        l_log.write_text((lp.stdout or "") + "\n" + (lp.stderr or ""), encoding="utf-8")
+        l_rc = lp.returncode
+        p_args.extend(["--lint-log", str(l_log)])
+    pm_proc = subprocess.run(p_args, capture_output=True, text=True, check=True)
+    pm = json.loads(pm_proc.stdout)
+    pm["test_exit"] = t_rc
+    pm["lint_exit"] = l_rc
+    return pm
+
+
+def _prewave_setup() -> tuple[str, str, list[str], list[str], str]:
+    st = _cli("status", "--db", DB_PATH, "--run-id", RUN_ID)
+    repo_root = st["run"]["repo_root"]
+    scratch_dir = str(Path(DB_PATH).parent)
+    policy = (st.get("contract") or {}).get("policy") or {}
+    test_cmd, lint_cmd = _validate_sealed_cmds(policy)
+    prof_md = str(Path(scratch_dir) / "repo_profile.md")
+    subprocess.run(
+        [sys.executable, PROFILER_CLI, "--repo-root", repo_root, "--out", prof_md, "--json"],
+        capture_output=True, text=True, check=True,
+    )
+    pf = _cli(
+        "preflight-repo", "--db", DB_PATH, "--run-id", RUN_ID,
+        "--repo-root", repo_root, "--scratch-dir", scratch_dir,
+    )
+    if st.get("baseline") is None or int(st["run"]["phase"]) < 2:
+        pm = _run_sealed_metrics(test_cmd, lint_cmd, repo_root, scratch_dir, "base")
+        if pm["collection_error"]:
+            raise RuntimeError("baseline test command failed with collection error")
+        _cli(
+            "capture-baseline", "--db", DB_PATH, "--run-id", RUN_ID,
+            "--branch", pf["branch"], "--base-commit", pf["base_commit"],
+            "--clean-verified", "1", "--test-exit", str(pm["test_exit"]),
+            "--lint-exit", str(pm["lint_exit"]), "--failing-tests", json.dumps(pm["failing_tests"]),
+            "--total-tests", str(pm["total_tests"]), "--passed-tests", str(pm["passed_tests"]),
+            "--lint-warnings", str(pm["lint_warnings"]),
+        )
+    return repo_root, scratch_dir, test_cmd, lint_cmd, prof_md
+
+
+def _worker_prompt(task: dict, profile_path: str) -> str:
     return (
         f"Task {task['task_id']}: {task['title']}\n"
         f"Allowed write globs: {task['write_globs_json']}\n"
-        "Rules: Work solely in your branched worktree. Do NOT call read_url_content or WebFetch.\n"
-        "Run Agentic TDD + local tests ONCE, commit, generate a format-patch file, and call finish "
-        "with task_id, status='READY_FOR_QC', patch_path, worker_scratch, and summary."
+        f"Repo profile path: {profile_path}\n"
+        "Rules: Work solely in your branched worktree. Do NOT read raw internet URLs or search the web.\n"
+        "Preserve untouched existing files cleanly. Run Agentic TDD + local tests ONCE, commit,\n"
+        "generate a format-patch file, and return task_id, status='READY_FOR_QC', patch_path, "
+        "worker_scratch, and summary."
     )
 
 
-async def _run_single_task(task: dict) -> dict:
-    claimed = _cli(
-        "claim-task", "--db", DB_PATH, "--run-id", RUN_ID,
-        "--task-id", task["task_id"], "--owner", f"wf-{task['task_id']}",
+async def _run_single_task(task: dict, profile_path: str) -> dict:
+    tid = task["task_id"]
+    try:
+        claimed = _cli(
+            "claim-task", "--db", DB_PATH, "--run-id", RUN_ID,
+            "--task-id", tid, "--owner", f"wf-{tid}",
+        )
+        model_name = _TIER_MODELS.get(int(claimed["current_tier"]), "inherit")
+        return await agent(
+            _worker_prompt(claimed, profile_path),
+            schema=_RESULT_SCHEMA,
+            role=f"Factory {tid}",
+            type_name="self",
+            workspace="branch",
+            model=model_name,
+        )
+    except Exception as exc:
+        return {"task_id": tid, "status": "BLOCKED", "patch_path": "", "worker_scratch": "", "summary": str(exc)}
+
+
+def _record_local_qc(tid: str, wave_idx: int) -> None:
+    for lyr in ("L1_brc_taint", "L2_patch_firewall", "L3_static_lint", "L4_tdd_integrity"):
+        _cli(
+            "record-qc", "--db", DB_PATH, "--run-id", RUN_ID,
+            "--task-id", tid, "--wave-idx", str(wave_idx),
+            "--layer", lyr, "--status", "PASS", "--exit-code", "0", "--detail", "ok",
+        )
+
+
+def _stage_and_apply_patches(results: list[dict], wave_idx: int, repo_root: str, culprits: list[str]) -> None:
+    am_env = {**os.environ, "GIT_EDITOR": "true"}
+    for item in results:
+        tid = item["task_id"]
+        culprits[:] = [tid]
+        _cli(
+            "verify-patch", "--db", DB_PATH, "--run-id", RUN_ID,
+            "--task-id", tid, "--patch-path", item["patch_path"],
+            "--worker-scratch", item["worker_scratch"],
+        )
+        _record_local_qc(tid, wave_idx)
+        chk = subprocess.run(
+            ["git", "-C", repo_root, "apply", "--check", item["patch_path"]],
+            capture_output=True, text=True, check=False,
+        )
+        if chk.returncode != 0:
+            raise RuntimeError(f"git apply --check failed for {tid}: {chk.stderr.strip()}")
+    for item in results:
+        culprits[:] = [item["task_id"]]
+        _git(repo_root, ["am", "--3way", item["patch_path"]], env=am_env, check=True)
+    culprits.clear()
+
+
+def _eval_wave_regression(
+    batch: list[dict], wave_idx: int, repo_root: str, scratch_dir: str,
+    test_cmd: list[str], lint_cmd: list[str],
+) -> None:
+    pm = _run_sealed_metrics(test_cmd, lint_cmd, repo_root, scratch_dir, f"wave_{wave_idx}")
+    allow_ref = 1 if batch and all(int(t.get("allow_test_refactor", 0)) == 1 for t in batch) else 0
+    ev = _cli(
+        "eval-baseline", "--db", DB_PATH, "--run-id", RUN_ID,
+        "--test-exit", str(pm["test_exit"]), "--lint-exit", str(pm["lint_exit"]),
+        "--failing-tests", json.dumps(pm["failing_tests"]),
+        "--total-tests", str(pm["total_tests"]), "--passed-tests", str(pm["passed_tests"]),
+        "--lint-warnings", str(pm["lint_warnings"]), "--allow-test-refactor", str(allow_ref),
     )
-    model_name = _TIER_MODELS.get(int(claimed["current_tier"]), "inherit")
+    if not ev.get("passed"):
+        raise RuntimeError(f"baseline regression: {ev.get('reasons')}")
+    for t in batch:
+        _cli(
+            "record-qc", "--db", DB_PATH, "--run-id", RUN_ID,
+            "--task-id", t["task_id"], "--wave-idx", str(wave_idx),
+            "--layer", "L7_wave_integration", "--status", "PASS", "--exit-code", "0", "--detail", "ok",
+        )
+
+
+def _audit_text(res: object) -> str:
+    if isinstance(res, str):
+        return res
+    return json.dumps(res)
+
+
+async def _run_wave_l8_audit(batch: list[dict], wave_idx: int, repo_root: str, scratch_dir: str) -> None:
+    _cli(
+        "record-invocation", "--db", DB_PATH, "--run-id", RUN_ID,
+        "--reason", f"L8_audit_wave_{wave_idx}", "--scratch-dir", scratch_dir,
+    )
+    audit_md = Path(scratch_dir) / f"l8_wave_{wave_idx}.md"
     res = await agent(
-        _worker_prompt(claimed),
-        schema=_RESULT_SCHEMA,
-        role=f"Factory {claimed['task_id']}",
-        type_name="self",
-        workspace="branch",
-        model=model_name,
+        f"Audit wave {wave_idx} changes in {repo_root} for tasks {[t['task_id'] for t in batch]}.",
+        role=f"Stage4 Wave {wave_idx}",
+        type_name="stage4-code-auditor",
+        workspace="inherit",
     )
-    return res
+    audit_md.write_text(_audit_text(res), encoding="utf-8")
+    gate_proc = subprocess.run([sys.executable, RUBRIC_CLI, str(audit_md)], capture_output=True, text=True, check=False)
+    if gate_proc.returncode != 0:
+        raise RuntimeError(f"L8 rubric gate failed: {gate_proc.stderr.strip() or gate_proc.stdout.strip()}")
+    gate = json.loads(gate_proc.stdout)
+    if gate.get("status") != "VALID" or gate.get("verdict") != "APPROVE":
+        raise RuntimeError(f"L8 auditor rejected wave {wave_idx}: {gate}")
+    for t in batch:
+        _cli(
+            "record-qc", "--db", DB_PATH, "--run-id", RUN_ID,
+            "--task-id", t["task_id"], "--wave-idx", str(wave_idx),
+            "--layer", "L8_stage4_audit", "--status", "PASS", "--exit-code", "0", "--detail", "ok",
+        )
 
+
+def _rollback_and_fail(
+    batch: list[dict], culprits: list[str], wave_idx: int, wave_base: str, repo_root: str, err: Exception
+) -> None:
+    if (Path(repo_root) / ".git" / "rebase-apply").exists():
+        _git(repo_root, ["am", "--abort"], check=False)
+    _git(repo_root, ["reset", "--hard", wave_base], check=True)
+    _cli("rollback-wave", "--db", DB_PATH, "--run-id", RUN_ID, "--wave-idx", str(wave_idx), "--reason", str(err)[:200])
+    targets = culprits or [t["task_id"] for t in batch]
+    for tid in targets:
+        try:
+            _cli("fail-task", "--db", DB_PATH, "--run-id", RUN_ID, "--task-id", tid, "--error", str(err)[:400])
+        except subprocess.CalledProcessError:
+            pass
+
+
+async def _execute_wave(
+    batch: list[dict], repo_root: str, scratch_dir: str, test_cmd: list[str], lint_cmd: list[str], prof_md: str
+) -> None:
+    wave_idx = int(batch[0]["wave_idx"])
+    wave_base = _git(repo_root, ["rev-parse", "HEAD"])
+    _cli("start-wave", "--db", DB_PATH, "--run-id", RUN_ID, "--wave-idx", str(wave_idx), "--base-commit", wave_base)
+    results = await parallel(batch, lambda t: _run_single_task(t, prof_md))
+    culprits: list[str] = []
+    try:
+        blocked = [r["task_id"] for r in results if r.get("status") != "READY_FOR_QC"]
+        if blocked:
+            culprits = blocked
+            raise RuntimeError(f"blocked task(s): {blocked}")
+        _stage_and_apply_patches(results, wave_idx, repo_root, culprits)
+        _eval_wave_regression(batch, wave_idx, repo_root, scratch_dir, test_cmd, lint_cmd)
+        await _run_wave_l8_audit(batch, wave_idx, repo_root, scratch_dir)
+        _cli("complete-wave", "--db", DB_PATH, "--run-id", RUN_ID, "--wave-idx", str(wave_idx))
+    except Exception as exc:
+        log(f"Wave {wave_idx} rolled back: {exc}")
+        _rollback_and_fail(batch, culprits, wave_idx, wave_base, repo_root, exc)
+
+
+def _safe_next_batch() -> list[dict]:
+    try:
+        st = _cli("status", "--db", DB_PATH, "--run-id", RUN_ID)
+        status = str(st["run"]["status"])
+        if status == "COMPLETED" or status.startswith("HALTED_"):
+            return []
+        return _cli("next-batch", "--db", DB_PATH, "--run-id", RUN_ID)
+    except subprocess.CalledProcessError as exc:
+        log(f"Stopping wave dispatch: {exc}")
+        return []
+
+
+phase("Pre-Wave 0 Profile & Clean Baseline")
+_REPO_ROOT, _SCRATCH_DIR, _TEST_CMD, _LINT_CMD, _PROFILE_MD = _prewave_setup()
 
 phase("Execute Autonomous Waves")
 while True:
-    batch = _cli("next-batch", "--db", DB_PATH, "--run-id", RUN_ID)
+    batch = _safe_next_batch()
     if not batch:
         break
     log(f"Dispatching {len(batch)} disjoint task(s) in wave {batch[0]['wave_idx']}")
-    results = await parallel(batch, _run_single_task)
-    for item in results:
-        if item["status"] != "READY_FOR_QC":
-            _cli(
-                "fail-task", "--db", DB_PATH, "--run-id", RUN_ID,
-                "--task-id", item["task_id"], "--error", item["summary"],
-            )
-            continue
-        vp = _cli(
-            "verify-patch", "--db", DB_PATH, "--run-id", RUN_ID,
-            "--task-id", item["task_id"], "--patch-path", item["patch_path"],
-            "--worker-scratch", item["worker_scratch"],
-        )
-        log(f"Patch verified for {item['task_id']}: {vp['patch_sha256'][:12]}")
+    await _execute_wave(batch, _REPO_ROOT, _SCRATCH_DIR, _TEST_CMD, _LINT_CMD, _PROFILE_MD)
 
 phase("Wake-Up Report")
 report = _cli("wakeup-report", "--db", DB_PATH, "--run-id", RUN_ID)

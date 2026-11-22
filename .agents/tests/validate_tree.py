@@ -1585,6 +1585,7 @@ def _check_rubric_schema_and_script_parity(root):
     shared_scripts = (
         "skills/autonomous-factory/scripts/factory_state.py",
         "skills/autonomous-factory/scripts/factory_control_plane.py",
+        "skills/autonomous-factory/scripts/repo_profiler.py",
         "skills/coherence-bake/scripts/coherence_bake_gate.py",
         "skills/comprehend-problem/scripts/logical_z3_polyfill.py",
         "skills/comprehend-problem/scripts/rubric_grade_gate.py",

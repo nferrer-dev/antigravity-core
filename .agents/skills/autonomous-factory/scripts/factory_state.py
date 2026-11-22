@@ -11,9 +11,11 @@ import hashlib
 import json
 import math
 import os
+import posixpath
 import random
 import re
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -30,18 +32,35 @@ _REJECT_MARKER_RE = re.compile(
     r"(?i)(?:\bREJECT\b|\bHALT\b|<REJECTION_" r"EVIDENCE>)"
 )
 _ASSERT_LINE_RE = re.compile(
-    r"^\s*(?:assert\b|self\.assert[A-Za-z0-9_]*\s*\(|pytest\.raises\s*\()"
+    r"^\s*(?:assert\b|self\.assert\w*\s*\(|pytest\.raises\s*\(|"
+    r"expect\s*\(|expectLater\s*\(|fail\s*\(|"
+    r"t\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\(|"
+    r"(?:assert|require)\.[A-Za-z0-9_]+\s*\(|"
+    r"assert(?:_eq|_ne)?!\s*\(|"
+    r"Assertions\.[A-Za-z0-9_]+\s*\(|Assert\.[A-Za-z0-9_]+\s*\(|"
+    r"assert(?:Equals|True|False|Throws|NotNull|Null)\s*\()"
 )
+_SKIP_LINE_RE = re.compile(
+    r"^\s*(?:@unittest\.skip|@pytest\.mark\.(?:skip|xfail)|"
+    r"(?:it|test|describe)\.skip\s*\(|t\.Skip(?:f)?\s*\(|"
+    r"#\[ignore(?:\s*\(|\]|\s|$)|@Disabled\b|@Ignore\b|skip\s*:\s*true\b)"
+)
+_JS_TEST_RE = re.compile(r"\.(?:test|spec)\.(?:[cm]?js|jsx|[cm]?ts|tsx)$")
+_JAVA_TEST_RE = re.compile(r"(?:Test|Tests|TestCase|IT|Spec)\.java$")
 _GENERIC_ASSIGN_RE = re.compile(
     r'(?i)(?:["\']|\b)(?:api[_-]?key|secret|token|password|client[_-]?secret)["\']?'
     r"\s*(?:[:=]\s*['\"]?)([A-Za-z0-9/+_.-]{20,})"
 )
+_HEX_TOKEN_RE = re.compile(r"^[0-9a-fA-F]{24,}$")
+_INVISIBLE_CHAR_RE = re.compile(r"[\u00ad\ufeff\u200b-\u206f\U000e0000-\U000e007f]")
 _WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
 class _CommittedHaltError(RuntimeError):
     """Sentinel error whose DB halt status and audit event must commit before raising."""
+
+
 _SECRET_PATTERNS = (
     ("openai", re.compile(r"\bsk-(?:proj|svcacct|live)-[A-Za-z0-9_-]{20,}\b")),
     ("anthropic", re.compile(r"\bsk-ant-api03-[A-Za-z0-9_-]{20,}\b")),
@@ -58,6 +77,9 @@ _SECRET_PATTERNS = (
     ("npm", re.compile(r"\bnpm_[A-Za-z0-9]{36}\b")),
     ("pypi", re.compile(r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}\b")),
     ("sendgrid", re.compile(r"\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b")),
+    ("url-userinfo", re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@'\"]+:[^\s/@'\"]+@")),
+    ("bearer", re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._-]{16,}")),
+    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")),
     (
         "private-key",
         re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"),
@@ -74,8 +96,6 @@ _TIER_NAMES = ("flash_lite", "flash", "pro", "inherit")
 _SAFE_ENV_SUFFIXES = (".example", ".sample", ".template", ".dist", ".schema")
 _BLOCKED_DIRECTIVES = (
     "GIT binary patch",
-    "rename from ",
-    "rename to ",
     "copy from ",
     "copy to ",
 )
@@ -87,9 +107,16 @@ _MODE_PREFIXES = (
     "old mode ",
     "new mode ",
 )
-_BAD_EXTS = (
-    ".ps1", ".sh", ".bat", ".cmd", ".pem", ".key",
-    ".p12", ".pfx", ".p8", ".keystore", ".jks",
+_CRED_EXTS = (".pem", ".key", ".p12", ".pfx", ".p8", ".keystore", ".jks")
+_SCRIPT_EXTS = (".ps1", ".sh", ".bat", ".cmd")
+_TOP_BUILD_ROOTS = ("dist", "build", "out", ".next", "target", ".venv", "venv")
+_HARNESS_CONFIG_LEAVES = (
+    "settings.json",
+    "settings.local.json",
+    "config.toml",
+    "hooks.json",
+    "plugin.json",
+    "mcp_config.json",
 )
 _SCHEMA_STMTS = (
     """CREATE TABLE IF NOT EXISTS runs (
@@ -180,6 +207,20 @@ _SCHEMA_STMTS = (
         chain8 TEXT NOT NULL,
         ts TEXT NOT NULL
     )""",
+    """CREATE TABLE IF NOT EXISTS baselines (
+        run_id TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE,
+        branch_name TEXT NOT NULL DEFAULT '',
+        base_commit TEXT NOT NULL DEFAULT '',
+        clean_verified INTEGER NOT NULL CHECK(clean_verified IN (0, 1)),
+        test_exit INTEGER NOT NULL DEFAULT 0,
+        lint_exit INTEGER NOT NULL DEFAULT 0,
+        failing_tests_json TEXT NOT NULL DEFAULT '[]',
+        total_tests INTEGER NOT NULL DEFAULT 0,
+        passed_tests INTEGER NOT NULL DEFAULT 0,
+        lint_warnings INTEGER NOT NULL DEFAULT 0,
+        eval_passed INTEGER NOT NULL DEFAULT 0 CHECK(eval_passed IN (0, 1)),
+        captured_at TEXT NOT NULL
+    )""",
 )
 
 
@@ -211,7 +252,7 @@ def _redact_generic_match(match: re.Match[str]) -> str:
     val = match.group(1)
     if any(tok in val for tok in ("REDACTED", "EXAMPLE", "PLACEHOLDER")):
         return match.group(0)
-    if _shannon_entropy(val) <= 4.2:
+    if not _HEX_TOKEN_RE.fullmatch(val) and _shannon_entropy(val) <= 4.2:
         return match.group(0)
     return match.group(0).replace(val, _fingerprint(val))
 
@@ -288,12 +329,14 @@ def _append_event(
     task_id: str | None,
     event_type: str,
     payload: dict[str, Any],
+    prev_chain: str | None = None,
 ) -> str:
-    row = conn.execute(
-        "SELECT chain8 FROM events WHERE run_id = ? ORDER BY seq DESC LIMIT 1",
-        (run_id,),
-    ).fetchone()
-    prev_chain = row["chain8"] if row else "00000000"
+    if prev_chain is None:
+        row = conn.execute(
+            "SELECT chain8 FROM events WHERE run_id = ? ORDER BY seq DESC LIMIT 1",
+            (run_id,),
+        ).fetchone()
+        prev_chain = row["chain8"] if row else "00000000"
     scrubbed, _ = redact_secrets(json.dumps(payload, sort_keys=True))
     ts = _now_iso()
     body = f"{run_id}|{task_id or ''}|{event_type}|{scrubbed}|{ts}"
@@ -437,6 +480,8 @@ def register_contract(
     plan_sha = hashlib.sha256(p_file.read_bytes()).hexdigest()
     s3_sha = _verify_stage3_receipt(stage3_receipt_path)
     out_list = out_of_scope or []
+    if policy is not None and not isinstance(policy, dict):
+        raise ValueError("policy must be JSON object")
     pol_dict = policy or {}
     c_body = json.dumps(
         {
@@ -641,7 +686,24 @@ def _raise_committed_halt(
     raise _CommittedHaltError(msg)
 
 
-def _enforce_run_guards(conn: sqlite3.Connection, run_id: str, scratch: Path | None) -> sqlite3.Row:
+def _get_contract_policy(conn: sqlite3.Connection, run_id: str) -> dict[str, Any]:
+    ctr = conn.execute(
+        "SELECT policy_json FROM contracts WHERE run_id=? ORDER BY sealed_at DESC LIMIT 1",
+        (run_id,),
+    ).fetchone()
+    return json.loads(ctr["policy_json"]) if ctr else {}
+
+
+def _check_baseline_guard(conn: sqlite3.Connection, run_id: str) -> None:
+    pol = _get_contract_policy(conn, run_id)
+    if not pol.get("require_baseline"):
+        return
+    base = conn.execute("SELECT clean_verified FROM baselines WHERE run_id=?", (run_id,)).fetchone()
+    if base is None or base["clean_verified"] != 1:
+        raise RuntimeError("baseline with clean_verified=1 required before task dispatch")
+
+
+def _enforce_core_guards(conn: sqlite3.Connection, run_id: str, scratch: Path | None) -> sqlite3.Row:
     run = conn.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
     if run is None:
         raise ValueError(f"unknown run {run_id}")
@@ -659,6 +721,12 @@ def _enforce_run_guards(conn: sqlite3.Connection, run_id: str, scratch: Path | N
             conn, run_id, "HALTED_QUOTA", "HALT_QUOTA",
             "halted: max_total_invocations ceiling reached",
         )
+    return run
+
+
+def _enforce_run_guards(conn: sqlite3.Connection, run_id: str, scratch: Path | None) -> sqlite3.Row:
+    run = _enforce_core_guards(conn, run_id, scratch)
+    _check_baseline_guard(conn, run_id)
     return run
 
 
@@ -742,66 +810,513 @@ def claim_task(
     return _run_tx(db_path, _op)
 
 
+def _run_git(repo: Path, args: list[str]) -> str:
+    res = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True, text=True, check=False,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed: {res.stderr.strip()}")
+    return res.stdout.rstrip("\r\n")
+
+
+def _ignorable_paths(db_path: str, repo: Path, scratch_dir: str | None) -> tuple[set[Path], Path | None]:
+    db_res = Path(db_path).resolve()
+    exact = {
+        db_res,
+        Path(f"{db_res}-wal"),
+        Path(f"{db_res}-shm"),
+        repo / "repo_profile.md",
+        db_res.parent / "repo_profile.md",
+    }
+    sc_root: Path | None = None
+    if scratch_dir:
+        cand = Path(scratch_dir).resolve()
+        if cand != repo and cand.is_relative_to(repo):
+            sc_root = cand
+    return exact, sc_root
+
+
+def _is_ignorable_dirty_entry(entry: str, repo: Path, exact: set[Path], sc_root: Path | None) -> bool:
+    if len(entry) < 4 or entry[:2] != "??":
+        return False
+    cand = (repo / entry[3:].rstrip("/")).resolve()
+    if cand in exact:
+        return True
+    return sc_root is not None and (cand == sc_root or cand.is_relative_to(sc_root))
+
+
+def _assert_clean_git(repo: Path, db_path: str, scratch_dir: str | None) -> None:
+    res = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "-z", "-uall"],
+        capture_output=True, text=True, check=False,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"git status failed: {res.stderr.strip()}")
+    exact, sc_root = _ignorable_paths(db_path, repo, scratch_dir)
+    dirty: list[str] = []
+    for rec in res.stdout.split("\0"):
+        if rec and not _is_ignorable_dirty_entry(rec, repo, exact, sc_root):
+            dirty.append(rec)
+    if dirty:
+        raise RuntimeError(f"repo has uncommitted changes before preflight: {dirty[:5]}")
+
+
+def _switch_or_create_branch(
+    conn: sqlite3.Connection, repo: Path, branch: str, base_commit: str, run_id: str
+) -> None:
+    exists = subprocess.run(
+        ["git", "-C", str(repo), "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
+        check=False,
+    )
+    if exists.returncode != 0:
+        _run_git(repo, ["checkout", "-b", branch])
+        return
+    base = conn.execute("SELECT clean_verified FROM baselines WHERE run_id=?", (run_id,)).fetchone()
+    ref_sha = _run_git(repo, ["rev-parse", f"refs/heads/{branch}"]).strip()
+    if base is None or base["clean_verified"] != 1 or ref_sha != base_commit:
+        raise RuntimeError(f"branch {branch} already exists")
+    _run_git(repo, ["checkout", branch])
+
+
+def _ensure_factory_branch(conn: sqlite3.Connection, repo: Path, run_id: str) -> tuple[str, str]:
+    cur = _run_git(repo, ["branch", "--show-current"]).strip()
+    if not cur:
+        raise RuntimeError("detached HEAD blocked before preflight")
+    base_commit = _run_git(repo, ["rev-parse", "HEAD"]).strip()
+    branch = f"factory/{run_id}"
+    if cur != branch:
+        _switch_or_create_branch(conn, repo, branch, base_commit, run_id)
+    return branch, base_commit
+
+
+def preflight_repo(
+    db_path: str, run_id: str, repo_root: str | None = None, scratch_dir: str | None = None
+) -> dict[str, Any]:
+    """Verify clean git working tree and isolate execution on factory/<run-id>."""
+    scratch = Path(scratch_dir) if scratch_dir else Path(db_path).parent
+
+    def _op(conn: sqlite3.Connection) -> dict[str, Any]:
+        run = _enforce_core_guards(conn, run_id, scratch)
+        repo = Path(repo_root or run["repo_root"]).resolve()
+        _assert_clean_git(repo, db_path, scratch_dir)
+        branch, base_commit = _ensure_factory_branch(conn, repo, run_id)
+        _append_event(conn, run_id, None, "PREFLIGHT_OK", {"branch": branch, "base_commit": base_commit})
+        return {"run_id": run_id, "branch": branch, "base_commit": base_commit, "repo_root": str(repo)}
+
+    return _run_tx(db_path, _op)
+
+
+def _validate_baseline_counts(pol: dict[str, Any], total_tests: int, passed_tests: int) -> None:
+    if not (0 <= passed_tests <= total_tests):
+        raise ValueError("invalid passed_tests count relative to total_tests")
+    if total_tests <= 0 and not pol.get("allow_empty_tests"):
+        raise ValueError("baseline total_tests=0 blocked unless allow_empty_tests=1")
+
+
+def _validate_baseline_inputs(
+    pol: dict[str, Any], clean_verified: int, test_exit: int,
+    failing_tests: list[str], total_tests: int, passed_tests: int,
+) -> list[str]:
+    if clean_verified != 1:
+        raise ValueError("clean_verified=1 required before capturing baseline")
+    if test_exit != 0 and not failing_tests:
+        raise ValueError("non-zero test_exit requires non-empty failing_tests")
+    _validate_baseline_counts(pol, total_tests, passed_tests)
+    return sorted(set(failing_tests))
+
+
+def capture_baseline(
+    db_path: str,
+    run_id: str,
+    branch: str,
+    base_commit: str,
+    clean_verified: int,
+    test_exit: int,
+    lint_exit: int,
+    failing_tests: list[str],
+    total_tests: int,
+    passed_tests: int,
+    lint_warnings: int,
+) -> dict[str, Any]:
+    """Record pre-wave brownfield test and lint baseline metrics."""
+
+    def _op(conn: sqlite3.Connection) -> dict[str, Any]:
+        run = _enforce_core_guards(conn, run_id, None)
+        if int(run["phase"]) >= 2:
+            raise RuntimeError("baseline is immutable once execution phase >= 2")
+        pol = _get_contract_policy(conn, run_id)
+        fails = _validate_baseline_inputs(pol, clean_verified, test_exit, failing_tests, total_tests, passed_tests)
+        now = _now_iso()
+        conn.execute(
+            "INSERT INTO baselines(run_id, branch_name, base_commit, clean_verified, test_exit, lint_exit, "
+            "failing_tests_json, total_tests, passed_tests, lint_warnings, eval_passed, captured_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?) "
+            "ON CONFLICT(run_id) DO UPDATE SET branch_name=excluded.branch_name, "
+            "base_commit=excluded.base_commit, clean_verified=excluded.clean_verified, "
+            "test_exit=excluded.test_exit, lint_exit=excluded.lint_exit, "
+            "failing_tests_json=excluded.failing_tests_json, total_tests=excluded.total_tests, "
+            "passed_tests=excluded.passed_tests, lint_warnings=excluded.lint_warnings, "
+            "eval_passed=0, captured_at=excluded.captured_at",
+            (
+                run_id, branch, base_commit, clean_verified, test_exit, lint_exit,
+                json.dumps(fails), total_tests, passed_tests, lint_warnings, now,
+            ),
+        )
+        _append_event(
+            conn, run_id, None, "BASELINE_CAPTURED",
+            {"branch": branch, "base_commit": base_commit, "total": total_tests, "passed": passed_tests},
+        )
+        return {"run_id": run_id, "branch": branch, "base_commit": base_commit, "total_tests": total_tests}
+
+    return _run_tx(db_path, _op)
+
+
+def _collect_test_regressions(
+    base: sqlite3.Row, test_exit: int, failing_tests: list[str], total_tests: int, passed_tests: int
+) -> list[str]:
+    reasons: list[str] = []
+    if test_exit != 0 and not failing_tests:
+        reasons.append("unenumerated_test_failure")
+    if not (0 <= passed_tests <= total_tests):
+        reasons.append("invalid_test_counts")
+    if passed_tests < base["passed_tests"]:
+        reasons.append("passed_tests_dropped")
+    return reasons
+
+
+def _has_lint_regression(base: sqlite3.Row, lint_exit: int, lint_warnings: int) -> str | None:
+    if lint_exit > base["lint_exit"] or (lint_exit != 0 and lint_warnings == 0):
+        return "lint_exit_regression"
+    if lint_warnings > base["lint_warnings"]:
+        return "lint_warnings_increased"
+    return None
+
+
+def _collect_lint_and_fail_regressions(
+    base: sqlite3.Row, lint_exit: int, failing_tests: list[str],
+    total_tests: int, lint_warnings: int, allow_test_refactor: int,
+) -> list[str]:
+    reasons: list[str] = []
+    if not allow_test_refactor and total_tests < base["total_tests"]:
+        reasons.append("total_tests_dropped")
+    base_fail = set(json.loads(base["failing_tests_json"]))
+    new_fails = sorted(set(failing_tests) - base_fail)
+    if new_fails:
+        reasons.append(f"new_failing_tests:{','.join(new_fails[:5])}")
+    lint_err = _has_lint_regression(base, lint_exit, lint_warnings)
+    if lint_err:
+        reasons.append(lint_err)
+    return reasons
+
+
+def eval_baseline(
+    db_path: str,
+    run_id: str,
+    test_exit: int,
+    lint_exit: int,
+    failing_tests: list[str],
+    total_tests: int,
+    passed_tests: int,
+    lint_warnings: int,
+    allow_test_refactor: int = 0,
+) -> dict[str, Any]:
+    """Compare current wave metrics against captured baseline using anti-gaming checks."""
+
+    def _op(conn: sqlite3.Connection) -> dict[str, Any]:
+        _enforce_core_guards(conn, run_id, None)
+        base = conn.execute("SELECT * FROM baselines WHERE run_id=?", (run_id,)).fetchone()
+        if base is None:
+            raise RuntimeError("cannot evaluate baseline before capture_baseline")
+        reasons = _collect_test_regressions(base, test_exit, failing_tests, total_tests, passed_tests)
+        reasons.extend(
+            _collect_lint_and_fail_regressions(
+                base, lint_exit, failing_tests, total_tests, lint_warnings, allow_test_refactor
+            )
+        )
+        passed = len(reasons) == 0
+        conn.execute("UPDATE baselines SET eval_passed=? WHERE run_id=?", (1 if passed else 0, run_id))
+        _append_event(conn, run_id, None, "BASELINE_EVALUATED", {"passed": passed, "reasons": reasons})
+        return {"run_id": run_id, "passed": passed, "reasons": reasons}
+
+    return _run_tx(db_path, _op)
+
+
+def start_wave(db_path: str, run_id: str, wave_idx: int, base_commit: str) -> dict[str, Any]:
+    """Mark a wave RUNNING with its rollback base commit and reset wave baseline evaluation."""
+
+    def _op(conn: sqlite3.Connection) -> dict[str, Any]:
+        run = _enforce_run_guards(conn, run_id, None)
+        if conn.execute("SELECT 1 FROM waves WHERE run_id=? AND wave_idx=?", (run_id, wave_idx)).fetchone() is None:
+            raise ValueError(f"unknown wave {wave_idx}")
+        now = _now_iso()
+        conn.execute(
+            "UPDATE waves SET status='RUNNING', base_commit=?, started_at=? WHERE run_id=? AND wave_idx=?",
+            (base_commit, now, run_id, wave_idx),
+        )
+        conn.execute("UPDATE baselines SET eval_passed=0 WHERE run_id=?", (run_id,))
+        conn.execute(
+            "UPDATE runs SET phase=?, status='RUNNING', updated_at=? WHERE run_id=?",
+            (max(2, run["phase"]), now, run_id),
+        )
+        _append_event(conn, run_id, None, "WAVE_STARTED", {"wave_idx": wave_idx, "base_commit": base_commit})
+        return {"run_id": run_id, "wave_idx": wave_idx, "status": "RUNNING", "base_commit": base_commit}
+
+    return _run_tx(db_path, _op)
+
+
+def _assert_baseline_completed(conn: sqlite3.Connection, run_id: str) -> None:
+    pol = _get_contract_policy(conn, run_id)
+    if not pol.get("require_baseline"):
+        return
+    base = conn.execute("SELECT clean_verified, eval_passed FROM baselines WHERE run_id=?", (run_id,)).fetchone()
+    if base is None or base["clean_verified"] != 1 or base["eval_passed"] != 1:
+        raise RuntimeError("baseline clean_verified=1 and eval_passed=1 required")
+
+
+def _assert_latest_qc(latest: dict[str, str], require_l7: bool = False) -> None:
+    needed = _MANDATORY_QC_LAYERS + (("L7_wave_integration",) if require_l7 else ())
+    missing = [k for k in needed if latest.get(k) != "PASS"]
+    if missing:
+        raise RuntimeError(f"mandatory QC layers incomplete or failed: {missing}")
+
+
+def _load_wave_qc_map(
+    conn: sqlite3.Connection, run_id: str, task_ids: list[str]
+) -> dict[str, dict[str, str]]:
+    if not task_ids:
+        return {}
+    placeholders = ",".join("?" for _ in task_ids)
+    sql = (
+        f"SELECT task_id, layer_name, status FROM qc_layers "
+        f"WHERE run_id=? AND task_id IN ({placeholders}) ORDER BY qc_id ASC"
+    )
+    grouped: dict[str, dict[str, str]] = {}
+    for row in conn.execute(sql, (run_id, *task_ids)).fetchall():
+        grouped.setdefault(row["task_id"], {})[row["layer_name"]] = row["status"]
+    return grouped
+
+
+def _validate_wave_pending(
+    conn: sqlite3.Connection, run_id: str, pending: list[sqlite3.Row], require_l7: bool
+) -> None:
+    qc_map = _load_wave_qc_map(conn, run_id, [t["task_id"] for t in pending])
+    for t in pending:
+        if not t["patch_sha256"]:
+            raise RuntimeError(f"task {t['task_id']} missing verified patch_sha256")
+        _assert_latest_qc(qc_map.get(t["task_id"], {}), require_l7)
+
+
+def _complete_wave_tasks(
+    conn: sqlite3.Connection, run_id: str, wave_idx: int, now: str, require_l7: bool
+) -> None:
+    pending = conn.execute(
+        "SELECT * FROM tasks WHERE run_id=? AND wave_idx=? AND status != 'PASSED' ORDER BY task_id",
+        (run_id, wave_idx),
+    ).fetchall()
+    if not pending:
+        return
+    _validate_wave_pending(conn, run_id, pending, require_l7)
+    conn.executemany(
+        "UPDATE tasks SET status='PASSED', lease_owner='', lease_expires_at='', "
+        "updated_at=? WHERE task_id=?",
+        [(now, t["task_id"]) for t in pending],
+    )
+    row = conn.execute(
+        "SELECT chain8 FROM events WHERE run_id=? ORDER BY seq DESC LIMIT 1", (run_id,)
+    ).fetchone()
+    prev = row["chain8"] if row else "00000000"
+    for t in pending:
+        prev = _append_event(
+            conn, run_id, t["task_id"], "TASK_PASSED",
+            {"patch_sha256": t["patch_sha256"]}, prev_chain=prev,
+        )
+
+
+def complete_wave(db_path: str, run_id: str, wave_idx: int) -> dict[str, Any]:
+    """Commit PASSED state across all tasks in wave after L7/baseline/L8 verification."""
+
+    def _op(conn: sqlite3.Connection) -> dict[str, Any]:
+        _enforce_run_guards(conn, run_id, None)
+        _assert_baseline_completed(conn, run_id)
+        if conn.execute("SELECT 1 FROM waves WHERE run_id=? AND wave_idx=?", (run_id, wave_idx)).fetchone() is None:
+            raise ValueError(f"unknown wave {wave_idx}")
+        now = _now_iso()
+        req_l7 = bool(_get_contract_policy(conn, run_id).get("require_baseline"))
+        _complete_wave_tasks(conn, run_id, wave_idx, now, req_l7)
+        conn.execute(
+            "UPDATE waves SET status='PASSED', finished_at=? WHERE run_id=? AND wave_idx=?",
+            (now, run_id, wave_idx),
+        )
+        rem = conn.execute("SELECT COUNT(*) FROM tasks WHERE run_id=? AND status != 'PASSED'", (run_id,)).fetchone()[0]
+        if rem == 0:
+            conn.execute("UPDATE runs SET phase=3, status='COMPLETED', updated_at=? WHERE run_id=?", (now, run_id))
+        else:
+            conn.execute("UPDATE baselines SET eval_passed=0 WHERE run_id=?", (run_id,))
+        _append_event(conn, run_id, None, "WAVE_PASSED", {"wave_idx": wave_idx, "remaining": rem})
+        return {"run_id": run_id, "wave_idx": wave_idx, "status": "PASSED", "remaining": rem}
+
+    return _run_tx(db_path, _op)
+
+
+def rollback_wave(db_path: str, run_id: str, wave_idx: int, reason: str) -> dict[str, Any]:
+    """Reset wave state cleanly after git rollback, deleting stale non-PASSED qc_layers rows."""
+    scrubbed, _ = redact_secrets(reason)
+
+    def _op(conn: sqlite3.Connection) -> dict[str, Any]:
+        if conn.execute("SELECT 1 FROM runs WHERE run_id=?", (run_id,)).fetchone() is None:
+            raise ValueError(f"unknown run {run_id}")
+        if conn.execute("SELECT 1 FROM waves WHERE run_id=? AND wave_idx=?", (run_id, wave_idx)).fetchone() is None:
+            raise ValueError(f"unknown wave {wave_idx}")
+        now = _now_iso()
+        conn.execute(
+            "DELETE FROM qc_layers WHERE run_id=? AND wave_idx=? "
+            "AND task_id IN (SELECT task_id FROM tasks WHERE run_id=? AND wave_idx=? AND status != 'PASSED')",
+            (run_id, wave_idx, run_id, wave_idx),
+        )
+        conn.execute(
+            "UPDATE tasks SET status='PENDING', lease_owner='', lease_expires_at='', "
+            "patch_path='', patch_sha256='', updated_at=? "
+            "WHERE run_id=? AND wave_idx=? AND status NOT IN ('PASSED', 'ESCALATED')",
+            (now, run_id, wave_idx),
+        )
+        conn.execute("UPDATE baselines SET eval_passed=0 WHERE run_id=?", (run_id,))
+        conn.execute("UPDATE waves SET status='FAILED' WHERE run_id=? AND wave_idx=?", (run_id, wave_idx))
+        _append_event(conn, run_id, None, "WAVE_ROLLED_BACK", {"wave_idx": wave_idx, "reason": scrubbed[:200]})
+        return {"run_id": run_id, "wave_idx": wave_idx, "status": "FAILED", "reason": scrubbed[:200]}
+
+    return _run_tx(db_path, _op)
+
+
+def record_invocation(
+    db_path: str, run_id: str, reason: str, scratch_dir: str | None = None
+) -> dict[str, Any]:
+    """Enforce taint and quota guards and charge 1 invocation for non-worker calls such as L8."""
+    scratch = Path(scratch_dir) if scratch_dir else Path(db_path).parent
+    scrubbed, _ = redact_secrets(reason)
+
+    def _op(conn: sqlite3.Connection) -> dict[str, Any]:
+        run = _enforce_core_guards(conn, run_id, scratch)
+        new_count = int(run["total_invocations"]) + 1
+        conn.execute(
+            "UPDATE runs SET total_invocations=?, updated_at=? WHERE run_id=?",
+            (new_count, _now_iso(), run_id),
+        )
+        _append_event(conn, run_id, None, "INVOCATION_RECORDED", {"reason": scrubbed[:120], "count": new_count})
+        return {
+            "run_id": run_id,
+            "total_invocations": new_count,
+            "max_total_invocations": run["max_total_invocations"],
+        }
+
+    return _run_tx(db_path, _op)
+
+
 def _protected_exact_names() -> set[str]:
     cl_md = "CLAUDE" + ".md"
     ag_md = "AGENTS" + ".md"
     cx_md = "CODEX" + ".md"
     return {
-        ag_md, cl_md, cx_md, "hooks.json", "settings.json", "settings.local.json",
-        "brc-guard.ps1", "telemetry-append.ps1", ".pre-commit-config.yaml",
-        "mcp_config.json", ".mcp.json", "plugin.json", "config.toml",
-        "antigravity.rules", "agentic_telemetry.md", ".gitignore", ".gitmodules",
-        ".npmrc", ".pypirc", ".netrc", ".git-credentials",
-        "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+        ag_md, cl_md, cx_md, "brc-guard.ps1", "telemetry-append.ps1",
+        ".pre-commit-config.yaml", "antigravity.rules", "agentic_telemetry.md",
+        ".gitignore", ".gitmodules", ".npmrc", ".pypirc", ".netrc",
+        ".git-credentials", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
     }
 
 
+def _harness_roots() -> tuple[str, ...]:
+    ag = "." + "agents/"
+    cl = "." + "claude/"
+    cx = "." + "codex/"
+    gm = "." + "gemini/"
+    return (ag, cl, cx, gm)
+
+
 def _protected_prefixes() -> tuple[str, ...]:
+    ag, cl, cx, _ = _harness_roots()
     return (
-        "." + "agents/agents/",
-        "." + "claude/agents/",
-        "." + "codex/agents/",
-        ".github/workflows/",
-        ".git/",
-        ".aws/",
-        ".kube/",
+        f"{ag}hooks/", f"{cl}hooks/", f"{cx}hooks/",
+        f"{ag}scripts/", f"{cl}scripts/", f"{cx}scripts/",
+        f"{ag}agents/", f"{cl}agents/", f"{cx}agents/",
+        ".git/hooks/", ".github/workflows/", ".husky/",
+        ".githooks/", ".aws/", ".kube/", ".ssh/", ".docker/",
     )
 
 
-def _is_protected_path(rel_path: str) -> bool:
-    norm = _strip_dot_slash(rel_path)
-    low = norm.lower()
-    base = low.rsplit("/", 1)[-1]
-    if base in {x.lower() for x in _protected_exact_names()}:
+def _is_harness_config_path(low: str, base: str) -> bool:
+    if low in ("hooks.json", "plugin.json", ".mcp.json"):
         return True
-    if any(low.startswith(p) for p in _protected_prefixes()):
-        return True
-    if set(low.split("/")) & {"hooks", "scripts", "dist", "build", ".git"}:
-        return True
-    return _is_protected_ext_or_env(low, base)
+    if base not in _HARNESS_CONFIG_LEAVES:
+        return False
+    return low.startswith(_harness_roots() + (".vscode/",))
 
 
-def _is_protected_ext_or_env(low: str, base: str) -> bool:
-    if any(low.endswith(ext) for ext in _BAD_EXTS):
+def _is_protected_ext_or_env(low: str, base: str, policy: dict[str, Any] | None = None) -> bool:
+    if low.endswith(_CRED_EXTS):
         return True
-    if base == ".env" or (base.startswith(".env.") and not any(base.endswith(s) for s in _SAFE_ENV_SUFFIXES)):
+    if low.endswith(_SCRIPT_EXTS):
+        return not bool((policy or {}).get("allow_app_scripts"))
+    if base == ".env" or (base.startswith(".env.") and not base.endswith(_SAFE_ENV_SUFFIXES)):
         return True
     return low.endswith(".docker/config.json")
 
 
+def _is_protected_path(rel_path: str, policy: dict[str, Any] | None = None) -> bool:
+    norm = _strip_dot_slash(rel_path.replace("\\", "/"))
+    low = norm.lower()
+    segs = low.split("/")
+    base = segs[-1]
+    if base in {x.lower() for x in _protected_exact_names()}:
+        return True
+    if low.startswith(_protected_prefixes()) or _is_harness_config_path(low, base):
+        return True
+    if segs[0] in _TOP_BUILD_ROOTS or bool(set(segs) & {".git", "node_modules", "__pycache__"}):
+        return True
+    return _is_protected_ext_or_env(low, base, policy)
+
+
 def _has_unsafe_path_chars(raw_path: str) -> bool:
-    if not raw_path or raw_path.startswith('"'):
+    if not raw_path or raw_path.startswith('"') or _INVISIBLE_CHAR_RE.search(raw_path):
         return True
     return any(ord(c) < 32 for c in raw_path)
 
 
-def _validate_rel_diff_path(raw_path: str) -> str:
+def _strip_leading_dot_slash(norm: str) -> str:
+    while norm.startswith("./"):
+        norm = norm[2:]
+    while "//" in norm:
+        norm = norm.replace("//", "/")
+    return norm
+
+
+def _normalize_canon_segs(norm: str, raw_path: str) -> str:
+    segs = norm.split("/")
+    if not norm or "." in segs or ".." in segs:
+        raise ValueError(f"dot segment blocked: {raw_path}")
+    canon = posixpath.normpath(norm)
+    if canon in (".", "..") or canon.startswith(("/", "../")):
+        raise ValueError(f"path traversal blocked: {raw_path}")
+    return canon
+
+
+def _canonicalize_rel_path(raw_path: str) -> str:
     if _has_unsafe_path_chars(raw_path):
         raise ValueError("invalid or C-quoted path in patch")
-    norm = raw_path.replace("\\", "/")
-    if norm.startswith("/") or _WIN_DRIVE_RE.match(norm) or ".." in norm.split("/"):
+    stripped = _strip_leading_dot_slash(raw_path.replace("\\", "/"))
+    if stripped.startswith("/") or _WIN_DRIVE_RE.match(stripped):
         raise ValueError(f"path traversal blocked: {raw_path}")
-    return norm
+    return _normalize_canon_segs(stripped, raw_path)
+
+
+class _DiffCtx:
+    __slots__ = ("pa", "pb", "seen_from", "seen_to", "hunk_rem")
+
+    def __init__(self, pa: str, pb: str) -> None:
+        self.pa = pa
+        self.pb = pb
+        self.seen_from = ""
+        self.seen_to = ""
+        self.hunk_rem = (0, 0)
 
 
 def _parse_hunk_counts(line: str) -> tuple[int, int] | None:
@@ -826,106 +1341,140 @@ def _advance_hunk(line: str, rem: tuple[int, int]) -> tuple[int, int]:
     raise ValueError("malformed hunk body line")
 
 
-def _verify_unified_header(rhs: str, prefix: str, cur_diff_b: str | None) -> None:
-    if cur_diff_b is None:
-        raise ValueError("unified diff header before diff --git")
+def _verify_unified_header(rhs: str, prefix: str, expected: str, is_rename: bool) -> None:
     if rhs == "/dev/null":
+        if is_rename:
+            raise ValueError("rename diff cannot target /dev/null")
         return
-    path_val = _validate_rel_diff_path(rhs[2:] if rhs.startswith(prefix) else "")
-    if path_val != cur_diff_b:
+    path_val = _canonicalize_rel_path(rhs[2:] if rhs.startswith(prefix) else "")
+    if path_val != expected:
         raise ValueError("diff --git vs unified header mismatch")
+
+
+def _is_blocked_mode_line(line: str) -> bool:
+    if line.startswith("index "):
+        return line.rstrip().endswith((" 120000", " 160000"))
+    return line.startswith(_MODE_PREFIXES) and any(m in line for m in _BLOCKED_MODES)
 
 
 def _check_patch_directives(line: str) -> None:
     if line.startswith(_BLOCKED_DIRECTIVES):
         raise ValueError(f"blocked patch directive: {line[:40]}")
-    if line.startswith(_MODE_PREFIXES) and any(m in line for m in _BLOCKED_MODES):
+    if _is_blocked_mode_line(line):
         raise ValueError(f"blocked file mode in patch: {line}")
 
 
-def _extract_patch_files(lines: list[str]) -> list[str]:
-    files: list[str] = []
-    cur_diff_b: str | None = None
-    hunk_rem = (0, 0)
-    for line in lines:
-        if hunk_rem != (0, 0):
-            hunk_rem = _advance_hunk(line, hunk_rem)
-            continue
-        _check_patch_directives(line)
-        nxt_hunk = _parse_hunk_counts(line)
-        if nxt_hunk is not None:
-            hunk_rem = nxt_hunk
-            continue
-        cur_diff_b, files = _consume_diff_header_line(line, cur_diff_b, files)
-    if hunk_rem != (0, 0):
+def _is_rust_or_jvm_test(low: str, base_raw: str) -> bool:
+    if low.endswith("_test.rs") or ("/tests/" in f"/{low}" and low.endswith(".rs")):
+        return True
+    return bool(_JAVA_TEST_RE.search(base_raw) or ("/src/test/" in f"/{low}" and low.endswith((".java", ".kt"))))
+
+
+def _is_test_filename(cur_file: str) -> bool:
+    norm = cur_file.replace("\\", "/")
+    low = norm.lower()
+    base_raw = norm.rsplit("/", 1)[-1]
+    base = low.rsplit("/", 1)[-1]
+    if (base.startswith("test_") and base.endswith(".py")) or base.endswith(("_test.py", "_test.go", "_test.dart")):
+        return True
+    if _JS_TEST_RE.search(low) or "/__tests__/" in f"/{low}":
+        return True
+    return _is_rust_or_jvm_test(low, base_raw)
+
+
+def _check_ctx_rename_parity(ctx: _DiffCtx, allow_refactor: int) -> list[str]:
+    if ctx.seen_from != ctx.pa or ctx.seen_to != ctx.pb:
+        raise ValueError("rename diff missing matching rename from/to headers")
+    if allow_refactor == 0 and _is_test_filename(ctx.pa) and not _is_test_filename(ctx.pb):
+        raise ValueError(f"blocked test-to-non-test rename: {ctx.pa} -> {ctx.pb}")
+    return [ctx.pa, ctx.pb]
+
+
+def _finalize_diff_ctx(ctx: _DiffCtx | None, allow_refactor: int) -> list[str]:
+    if ctx is None:
+        return []
+    if ctx.hunk_rem != (0, 0):
         raise ValueError("incomplete hunk in patch")
-    if not files:
-        raise ValueError("patch modifies zero files")
-    return files
+    if ctx.pa == ctx.pb:
+        if ctx.seen_from or ctx.seen_to:
+            raise ValueError("unexpected rename header for non-rename diff")
+        return [ctx.pb]
+    return _check_ctx_rename_parity(ctx, allow_refactor)
 
 
-def _parse_diff_git_line(line: str) -> str:
+def _parse_diff_git_pair(line: str) -> tuple[str, str]:
     parts = line.split(" ")
     if len(parts) != 4 or not parts[2].startswith("a/") or not parts[3].startswith("b/"):
         raise ValueError("malformed diff --git header")
-    pa = _validate_rel_diff_path(parts[2][2:])
-    pb = _validate_rel_diff_path(parts[3][2:])
-    if pa != pb:
-        raise ValueError("cross-path diff header mismatch")
-    return pb
+    return _canonicalize_rel_path(parts[2][2:]), _canonicalize_rel_path(parts[3][2:])
 
 
-def _consume_diff_header_line(
-    line: str, cur_diff_b: str | None, files: list[str]
-) -> tuple[str | None, list[str]]:
-    if line.startswith("diff --git "):
-        pb = _parse_diff_git_line(line)
-        files.append(pb)
-        return pb, files
-    if line.startswith("--- "):
-        _verify_unified_header(line[4:].strip(), "a/", cur_diff_b)
+def _apply_header_meta(line: str, ctx: _DiffCtx) -> None:
+    if line.startswith("rename from "):
+        ctx.seen_from = _canonicalize_rel_path(line[12:].strip())
+    elif line.startswith("rename to "):
+        ctx.seen_to = _canonicalize_rel_path(line[10:].strip())
+    elif line.startswith("--- "):
+        _verify_unified_header(line[4:].strip(), "a/", ctx.pa, ctx.pa != ctx.pb)
     elif line.startswith("+++ "):
-        _verify_unified_header(line[4:].strip(), "b/", cur_diff_b)
-    return cur_diff_b, files
+        _verify_unified_header(line[4:].strip(), "b/", ctx.pb, ctx.pa != ctx.pb)
+
+
+def _consume_outside_hunk(
+    line: str, ctx: _DiffCtx | None, files: list[str], allow_refactor: int
+) -> _DiffCtx | None:
+    _check_patch_directives(line)
+    if line.startswith("diff --git "):
+        files.extend(_finalize_diff_ctx(ctx, allow_refactor))
+        pa, pb = _parse_diff_git_pair(line)
+        return _DiffCtx(pa, pb)
+    nxt_hunk = _parse_hunk_counts(line)
+    if nxt_hunk is not None:
+        if ctx is None:
+            raise ValueError("hunk header before diff --git")
+        ctx.hunk_rem = nxt_hunk
+        return ctx
+    if line.startswith(("rename from ", "rename to ", "--- ", "+++ ")):
+        if ctx is None:
+            raise ValueError("diff header before diff --git")
+        _apply_header_meta(line, ctx)
+    return ctx
+
+
+def _check_added_hunk_line(line: str, pb: str, is_test: bool, allow_refactor: int) -> None:
+    if redact_secrets(line[1:])[1]:
+        raise ValueError("secret token detected in added patch line")
+    if allow_refactor == 0 and is_test and _SKIP_LINE_RE.match(line[1:]):
+        raise ValueError(f"blocked test skip addition in {pb}")
+
+
+def _check_hunk_body_line(line: str, ctx: _DiffCtx, allow_refactor: int) -> None:
+    is_test = _is_test_filename(ctx.pa) or _is_test_filename(ctx.pb)
+    if line.startswith("+"):
+        _check_added_hunk_line(line, ctx.pb, is_test, allow_refactor)
+    elif line.startswith("-") and allow_refactor == 0 and is_test:
+        if _ASSERT_LINE_RE.match(line[1:]):
+            raise ValueError(f"blocked test assertion deletion in {ctx.pa}")
+
+
+def _inspect_unified_patch(lines: list[str], allow_refactor: int) -> list[str]:
+    files: list[str] = []
+    ctx: _DiffCtx | None = None
+    for line in lines:
+        if ctx is not None and ctx.hunk_rem != (0, 0):
+            _check_hunk_body_line(line, ctx, allow_refactor)
+            ctx.hunk_rem = _advance_hunk(line, ctx.hunk_rem)
+            continue
+        ctx = _consume_outside_hunk(line, ctx, files, allow_refactor)
+    files.extend(_finalize_diff_ctx(ctx, allow_refactor))
+    if not files:
+        raise ValueError("patch modifies zero files")
+    return list(dict.fromkeys(files))
 
 
 def _matches_any_glob(path_str: str, globs: list[str]) -> bool:
     norm_p = os.path.normcase(_strip_dot_slash(path_str))
     return any(fnmatch.fnmatchcase(norm_p, _norm_glob(g)) for g in globs)
-
-
-def _is_test_filename(cur_file: str) -> bool:
-    base = cur_file.rsplit("/", 1)[-1]
-    return base.startswith("test_") or base.endswith("_test.py")
-
-
-def _check_added_secret(line: str) -> None:
-    if line.startswith("+") and not line.startswith("+++"):
-        if redact_secrets(line[1:])[1]:
-            raise ValueError("secret token detected in added patch line")
-
-
-def _check_deleted_assert(line: str, cur_file: str, allow_test_refactor: int) -> None:
-    if allow_test_refactor != 0 or not (line.startswith("-") and not line.startswith("---")):
-        return
-    if _is_test_filename(cur_file) and _ASSERT_LINE_RE.match(line[1:]):
-        raise ValueError(f"blocked test assertion deletion in {cur_file}")
-
-
-def _check_patch_line_item(line: str, cur_file: str, allow_test_refactor: int) -> None:
-    _check_added_secret(line)
-    _check_deleted_assert(line, cur_file, allow_test_refactor)
-
-
-def _check_patch_lines(lines: list[str], allow_test_refactor: int) -> None:
-    cur_file = ""
-    for line in lines:
-        if line.startswith("diff --git "):
-            cur_file = _parse_diff_git_line(line).lower()
-        elif line.startswith("+++ b/"):
-            cur_file = line[6:].strip().lower()
-        elif not line.startswith(("--- ", "+++ ", "index ")):
-            _check_patch_line_item(line, cur_file, allow_test_refactor)
 
 
 def _apply_verified_patch(
@@ -952,7 +1501,7 @@ def verify_patch(
     patch_path: str,
     worker_scratch: str | None = None,
 ) -> dict[str, Any]:
-    """Fail-closed pre-merge patch firewall checking web taint, modes, paths, secrets, and tests."""
+    """Fail-closed pre-merge patch firewall checking taint, renames, scopes, secrets, and tests."""
     p_file = Path(patch_path)
     if not p_file.is_file():
         raise ValueError("missing patch file")
@@ -961,7 +1510,6 @@ def verify_patch(
         raise RuntimeError("halted: web taint marker found in parent or worker scratch")
     raw = p_file.read_bytes()
     lines = raw.decode("utf-8", errors="strict").splitlines()
-    files = _extract_patch_files(lines)
 
     def _op(conn: sqlite3.Connection) -> dict[str, Any]:
         task = conn.execute("SELECT * FROM tasks WHERE run_id=? AND task_id=?", (run_id, task_id)).fetchone()
@@ -971,19 +1519,22 @@ def verify_patch(
         ).fetchone()
         if task is None or ctr is None:
             raise ValueError("missing task or sealed contract")
-        _assert_files_in_scope(files, task, ctr)
-        _check_patch_lines(lines, task["allow_test_refactor"])
+        pol = json.loads(ctr["policy_json"])
+        files = _inspect_unified_patch(lines, int(task["allow_test_refactor"]))
+        _assert_files_in_scope(files, task, ctr, policy=pol)
         return _apply_verified_patch(conn, run_id, task_id, p_file, raw, files)
 
     return _run_tx(db_path, _op)
 
 
-def _assert_files_in_scope(files: list[str], task: sqlite3.Row, ctr: sqlite3.Row) -> None:
+def _assert_files_in_scope(
+    files: list[str], task: sqlite3.Row, ctr: sqlite3.Row, policy: dict[str, Any] | None = None
+) -> None:
     t_globs = json.loads(task["write_globs_json"])
     c_globs = json.loads(ctr["allowed_write_globs_json"])
     oos_globs = json.loads(ctr["out_of_scope_json"])
     for f_rel in files:
-        if _is_protected_path(f_rel) or _matches_any_glob(f_rel, oos_globs):
+        if _is_protected_path(f_rel, policy=policy) or _matches_any_glob(f_rel, oos_globs):
             raise ValueError(f"protected or out-of-scope file blocked: {f_rel}")
         if not _matches_any_glob(f_rel, t_globs) or not _matches_any_glob(f_rel, c_globs):
             raise ValueError(f"file outside task or contract write_globs: {f_rel}")
@@ -1013,21 +1564,36 @@ def record_qc(
     return _run_tx(db_path, _op)
 
 
-def _assert_qc_complete(conn: sqlite3.Connection, run_id: str, task_id: str) -> None:
+def _assert_qc_complete(
+    conn: sqlite3.Connection, run_id: str, task_id: str, require_l7: bool = False
+) -> None:
     qc_rows = conn.execute(
         "SELECT layer_name, status FROM qc_layers WHERE run_id=? AND task_id=? ORDER BY qc_id ASC",
         (run_id, task_id),
     ).fetchall()
-    latest = {r["layer_name"]: r["status"] for r in qc_rows}
-    missing = [k for k in _MANDATORY_QC_LAYERS if latest.get(k) != "PASS"]
-    if missing:
-        raise RuntimeError(f"mandatory QC layers incomplete or failed: {missing}")
+    _assert_latest_qc({r["layer_name"]: r["status"] for r in qc_rows}, require_l7)
+
+
+def _finalize_wave_and_run(conn: sqlite3.Connection, run_id: str, wave_idx: int, now: str) -> int:
+    w_rem = conn.execute(
+        "SELECT COUNT(*) FROM tasks WHERE run_id=? AND wave_idx=? AND status != 'PASSED'",
+        (run_id, wave_idx),
+    ).fetchone()[0]
+    if w_rem == 0:
+        conn.execute(
+            "UPDATE waves SET status='PASSED', finished_at=? WHERE run_id=? AND wave_idx=?",
+            (now, run_id, wave_idx),
+        )
+    rem = conn.execute("SELECT COUNT(*) FROM tasks WHERE run_id=? AND status != 'PASSED'", (run_id,)).fetchone()[0]
+    if rem == 0:
+        conn.execute("UPDATE runs SET phase=3, status='COMPLETED', updated_at=? WHERE run_id=?", (now, run_id))
+    return rem
 
 
 def complete_task(
     db_path: str, run_id: str, task_id: str, patch_sha256: str | None = None
 ) -> dict[str, Any]:
-    """Transition a task to PASSED only if patch_sha256 and all mandatory QC layers passed."""
+    """Transition a task to PASSED only if patch_sha256, QC layers, and baseline eval passed."""
 
     def _op(conn: sqlite3.Connection) -> dict[str, Any]:
         task = conn.execute("SELECT * FROM tasks WHERE run_id=? AND task_id=?", (run_id, task_id)).fetchone()
@@ -1035,16 +1601,16 @@ def complete_task(
             raise RuntimeError("cannot complete task without verified patch_sha256")
         if patch_sha256 and task["patch_sha256"] != patch_sha256:
             raise RuntimeError("patch_sha256 mismatch")
-        _assert_qc_complete(conn, run_id, task_id)
+        req_l7 = bool(_get_contract_policy(conn, run_id).get("require_baseline"))
+        _assert_qc_complete(conn, run_id, task_id, require_l7=req_l7)
+        _assert_baseline_completed(conn, run_id)
         now = _now_iso()
         conn.execute(
             "UPDATE tasks SET status='PASSED', lease_owner='', lease_expires_at='', "
             "updated_at=? WHERE task_id=?",
             (now, task_id),
         )
-        rem = conn.execute("SELECT COUNT(*) FROM tasks WHERE run_id=? AND status != 'PASSED'", (run_id,)).fetchone()[0]
-        if rem == 0:
-            conn.execute("UPDATE runs SET phase=3, status='COMPLETED', updated_at=? WHERE run_id=?", (now, run_id))
+        rem = _finalize_wave_and_run(conn, run_id, task["wave_idx"], now)
         _append_event(conn, run_id, task_id, "TASK_PASSED", {"patch_sha256": task["patch_sha256"]})
         return {"task_id": task_id, "status": "PASSED", "remaining": rem}
 
@@ -1162,34 +1728,40 @@ def _extract_literal_assigns(tree: ast.Module) -> dict[str, Any]:
     return found
 
 
+def _rows_as_dicts(conn: sqlite3.Connection, sql: str, run_id: str) -> list[dict[str, Any]]:
+    return [dict(r) for r in conn.execute(sql, (run_id,)).fetchall()]
+
+
+def _contract_dict(conn: sqlite3.Connection, run_id: str) -> dict[str, Any] | None:
+    ctr = conn.execute(
+        "SELECT * FROM contracts WHERE run_id=? ORDER BY sealed_at DESC LIMIT 1", (run_id,)
+    ).fetchone()
+    if ctr is None:
+        return None
+    out = dict(ctr)
+    out["policy"] = json.loads(out["policy_json"])
+    return out
+
+
+def _baseline_dict(conn: sqlite3.Connection, run_id: str) -> dict[str, Any] | None:
+    base = conn.execute("SELECT * FROM baselines WHERE run_id=?", (run_id,)).fetchone()
+    return dict(base) if base else None
+
+
 def get_status(db_path: str, run_id: str) -> dict[str, Any]:
-    """Return full run status, tasks, decisions, and QC summary."""
+    """Return full run status, contract, baseline, tasks, decisions, and QC summary."""
     with contextlib.closing(_connect(db_path)) as conn:
         run = conn.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
         if run is None:
             raise ValueError(f"unknown run {run_id}")
-        tasks = [
-            dict(r)
-            for r in conn.execute(
-                "SELECT * FROM tasks WHERE run_id=? ORDER BY wave_idx, task_id",
-                (run_id,),
-            ).fetchall()
-        ]
-        decs = [
-            dict(r)
-            for r in conn.execute(
-                "SELECT * FROM decisions WHERE run_id=? ORDER BY created_at",
-                (run_id,),
-            ).fetchall()
-        ]
-        qc = [
-            dict(r)
-            for r in conn.execute(
-                "SELECT * FROM qc_layers WHERE run_id=? ORDER BY qc_id",
-                (run_id,),
-            ).fetchall()
-        ]
-    return {"run": dict(run), "tasks": tasks, "decisions": decs, "qc_layers": qc}
+        return {
+            "run": dict(run),
+            "contract": _contract_dict(conn, run_id),
+            "baseline": _baseline_dict(conn, run_id),
+            "tasks": _rows_as_dicts(conn, "SELECT * FROM tasks WHERE run_id=? ORDER BY wave_idx, task_id", run_id),
+            "decisions": _rows_as_dicts(conn, "SELECT * FROM decisions WHERE run_id=? ORDER BY created_at", run_id),
+            "qc_layers": _rows_as_dicts(conn, "SELECT * FROM qc_layers WHERE run_id=? ORDER BY qc_id", run_id),
+        }
 
 
 def wakeup_report(db_path: str, run_id: str) -> str:
@@ -1254,6 +1826,8 @@ def _build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd")
     _add_core_subparsers(sub)
     _add_exec_subparsers(sub)
+    _add_baseline_subparsers(sub)
+    _add_wave_subparsers(sub)
     return p
 
 
@@ -1272,6 +1846,7 @@ def _add_core_subparsers(sub: Any) -> None:
     p_ctr.add_argument("--stage3-receipt-path", required=True)
     p_ctr.add_argument("--allowed-write-globs", required=True)
     p_ctr.add_argument("--out-of-scope", default="[]")
+    p_ctr.add_argument("--policy", default="{}")
 
     p_w = sub.add_parser("add-wave")
     p_w.add_argument("--db", required=True)
@@ -1346,6 +1921,63 @@ def _add_exec_subparsers(sub: Any) -> None:
     p_rw.add_argument("--out", required=True)
 
 
+def _add_baseline_subparsers(sub: Any) -> None:
+    p_pf = sub.add_parser("preflight-repo")
+    p_pf.add_argument("--db", required=True)
+    p_pf.add_argument("--run-id", required=True)
+    p_pf.add_argument("--repo-root")
+    p_pf.add_argument("--scratch-dir")
+
+    p_cb = sub.add_parser("capture-baseline")
+    p_cb.add_argument("--db", required=True)
+    p_cb.add_argument("--run-id", required=True)
+    p_cb.add_argument("--branch", required=True)
+    p_cb.add_argument("--base-commit", required=True)
+    p_cb.add_argument("--clean-verified", type=int, required=True)
+    p_cb.add_argument("--test-exit", type=int, required=True)
+    p_cb.add_argument("--lint-exit", type=int, required=True)
+    p_cb.add_argument("--failing-tests", default="[]")
+    p_cb.add_argument("--total-tests", type=int, required=True)
+    p_cb.add_argument("--passed-tests", type=int, required=True)
+    p_cb.add_argument("--lint-warnings", type=int, default=0)
+
+    p_eb = sub.add_parser("eval-baseline")
+    p_eb.add_argument("--db", required=True)
+    p_eb.add_argument("--run-id", required=True)
+    p_eb.add_argument("--test-exit", type=int, required=True)
+    p_eb.add_argument("--lint-exit", type=int, required=True)
+    p_eb.add_argument("--failing-tests", default="[]")
+    p_eb.add_argument("--total-tests", type=int, required=True)
+    p_eb.add_argument("--passed-tests", type=int, required=True)
+    p_eb.add_argument("--lint-warnings", type=int, default=0)
+    p_eb.add_argument("--allow-test-refactor", type=int, default=0)
+
+
+def _add_wave_subparsers(sub: Any) -> None:
+    p_sw = sub.add_parser("start-wave")
+    p_sw.add_argument("--db", required=True)
+    p_sw.add_argument("--run-id", required=True)
+    p_sw.add_argument("--wave-idx", type=int, required=True)
+    p_sw.add_argument("--base-commit", required=True)
+
+    p_cw = sub.add_parser("complete-wave")
+    p_cw.add_argument("--db", required=True)
+    p_cw.add_argument("--run-id", required=True)
+    p_cw.add_argument("--wave-idx", type=int, required=True)
+
+    p_rb = sub.add_parser("rollback-wave")
+    p_rb.add_argument("--db", required=True)
+    p_rb.add_argument("--run-id", required=True)
+    p_rb.add_argument("--wave-idx", type=int, required=True)
+    p_rb.add_argument("--reason", required=True)
+
+    p_ri = sub.add_parser("record-invocation")
+    p_ri.add_argument("--db", required=True)
+    p_ri.add_argument("--run-id", required=True)
+    p_ri.add_argument("--reason", required=True)
+    p_ri.add_argument("--scratch-dir")
+
+
 _CLI_HANDLERS = {
     "init": lambda a: init_run(a.db, a.run_id, a.repo_root, a.max_waves, a.max_total_invocations),
     "register-contract": lambda a: register_contract(
@@ -1355,6 +1987,7 @@ _CLI_HANDLERS = {
         a.stage3_receipt_path,
         json.loads(a.allowed_write_globs),
         json.loads(a.out_of_scope),
+        policy=json.loads(a.policy),
     ),
     "add-wave": lambda a: add_wave(a.db, a.run_id, a.wave_idx, a.base_commit),
     "add-task": lambda a: add_task(
@@ -1369,6 +2002,19 @@ _CLI_HANDLERS = {
         allow_test_refactor=a.allow_test_refactor,
     ),
     "validate-dag": lambda a: validate_dag(a.db, a.run_id),
+    "preflight-repo": lambda a: preflight_repo(a.db, a.run_id, a.repo_root, a.scratch_dir),
+    "capture-baseline": lambda a: capture_baseline(
+        a.db, a.run_id, a.branch, a.base_commit, a.clean_verified, a.test_exit, a.lint_exit,
+        json.loads(a.failing_tests), a.total_tests, a.passed_tests, a.lint_warnings,
+    ),
+    "eval-baseline": lambda a: eval_baseline(
+        a.db, a.run_id, a.test_exit, a.lint_exit, json.loads(a.failing_tests),
+        a.total_tests, a.passed_tests, a.lint_warnings, a.allow_test_refactor,
+    ),
+    "start-wave": lambda a: start_wave(a.db, a.run_id, a.wave_idx, a.base_commit),
+    "complete-wave": lambda a: complete_wave(a.db, a.run_id, a.wave_idx),
+    "rollback-wave": lambda a: rollback_wave(a.db, a.run_id, a.wave_idx, a.reason),
+    "record-invocation": lambda a: record_invocation(a.db, a.run_id, a.reason, a.scratch_dir),
     "next-batch": lambda a: next_batch(a.db, a.run_id, a.scratch_dir),
     "claim-task": lambda a: claim_task(a.db, a.run_id, a.task_id, a.owner, a.ttl_sec, a.scratch_dir),
     "verify-patch": lambda a: verify_patch(a.db, a.run_id, a.task_id, a.patch_path, a.worker_scratch),
