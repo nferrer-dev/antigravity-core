@@ -44,10 +44,11 @@ three-part formula:
 
 ### 2.2 Separating User Slash Workflows from Internal Subagent Rubrics
 
-Out of the 20 skills in `antigravity-core`, 10 are interactive orchestration
-workflows (`comprehend-problem`, `brainstorm-solutions`, `technical-debate`,
-`debate`, `design-validate`, `iterative-implement`, `coherence-bake`,
-`harness-scaffold`, `reverse-engineer-anything`, `restart-phone-ui`) and **10
+Out of the 24 skills in `antigravity-core`, interactive orchestration
+workflows include `comprehend-problem`, `brainstorm-solutions`,
+`technical-debate`, `debate`, `design-validate`, `iterative-implement`,
+`coherence-bake`, `autonomous-factory`, `harness-scaffold`,
+`reverse-engineer-anything`, and `restart-phone-ui`, while **10
 are internal specialist rubrics** (`style-python`, `style-cpp`, `style-go`,
 `style-java`, `style-js`, `style-rust`, `markdown-style-expert`,
 `security-auditor`, `skill-evolve`, `cortex-librarian`).

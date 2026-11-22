@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AutonomousFactoryContractAndDAG",
+  "type": "object",
+  "required": [
+    "run_id",
+    "plan_sha256",
+    "stage3_receipt_sha256",
+    "allowed_write_globs",
+    "out_of_scope",
+    "waves"
+  ],
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]+$"
+    },
+    "plan_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "stage3_receipt_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "allowed_write_globs": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "out_of_scope": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "max_waves": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 64
+    },
+    "max_total_invocations": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2000
+    },
+    "waves": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["wave_idx", "tasks"],
+        "properties": {
+          "wave_idx": { "type": "integer", "minimum": 0 },
+          "tasks": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["task_id", "title", "write_globs", "deps"],
+              "properties": {
+                "task_id": { "type": "string", "minLength": 1 },
+                "title": { "type": "string", "minLength": 1 },
+                "write_globs": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 }
+                },
+                "deps": {
+                  "type": "array",
+                  "items": { "type": "string" }
+                },
+                "min_tier": { "type": "integer", "minimum": 0, "maximum": 3 },
+                "allow_test_refactor": { "type": "integer", "enum": [0, 1] }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

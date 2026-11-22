@@ -51,6 +51,7 @@ CLAUDE_MD_MAX_BYTES = 18000
 SKILL_MD_MAX_LINES = 500
 
 EXPECTED_CLAUDE_SKILLS = (
+    "autonomous-factory",
     "brainstorm-solutions",
     "coherence-bake",
     "comprehend-problem",
@@ -742,6 +743,7 @@ def check_inv7_edge_cases(root):
     suffix = "-edge-cases.md"
     skills_dir = root / ".claude" / "skills"
     for skill in (
+        "autonomous-factory",
         "coherence-bake",
         "comprehend-problem",
         "debate",
@@ -1028,6 +1030,8 @@ def _find_unused_upper_constants(tree):
 def _check_rubric_schema_and_script_parity(root):
     violations = []
     shared_scripts = (
+        "skills/autonomous-factory/scripts/factory_state.py",
+        "skills/autonomous-factory/scripts/factory_control_plane.py",
         "skills/coherence-bake/scripts/coherence_bake_gate.py",
         "skills/comprehend-problem/scripts/logical_z3_polyfill.py",
         "skills/comprehend-problem/scripts/rubric_grade_gate.py",

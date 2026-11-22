@@ -71,6 +71,7 @@ DELIMITER_CELL_RE = re.compile(r":?-{3,}:?")
 TELEMETRY_CHAIN_RE = re.compile(r"^(.*)\s\[chain:([0-9a-fA-F]{8})\]$")
 
 EXPECTED_CODEX_SKILLS = (
+    "autonomous-factory",
     "brainstorm-solutions",
     "coherence-bake",
     "comprehend-problem",
@@ -825,6 +826,7 @@ def check_inv7_edge_cases(root):
     suffix = "-edge-cases.md"
     skills_dir = root / ".codex" / "skills"
     for skill in (
+        "autonomous-factory",
         "coherence-bake",
         "comprehend-problem",
         "debate",
@@ -1112,6 +1114,8 @@ def _find_unused_upper_constants(tree):
 def _check_rubric_schema_and_script_parity(root):
     violations = []
     shared_scripts = (
+        "skills/autonomous-factory/scripts/factory_state.py",
+        "skills/autonomous-factory/scripts/factory_control_plane.py",
         "skills/coherence-bake/scripts/coherence_bake_gate.py",
         "skills/comprehend-problem/scripts/logical_z3_polyfill.py",
         "skills/comprehend-problem/scripts/rubric_grade_gate.py",

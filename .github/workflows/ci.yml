@@ -58,6 +58,12 @@ jobs:
       - name: Run universal rubric grade gate self-test
         run: python .agents/skills/comprehend-problem/scripts/rubric_grade_gate.py --self-test
 
+      - name: Run autonomous-factory state self-test
+        run: python .agents/skills/autonomous-factory/scripts/factory_state.py --self-test
+
+      - name: Run autonomous-factory control plane self-test
+        run: python .agents/skills/autonomous-factory/scripts/factory_control_plane.py --self-test
+
       - name: Run Stage 5 coherence bake gate self-test
         run: python .agents/skills/coherence-bake/scripts/coherence_bake_gate.py --self-test
 

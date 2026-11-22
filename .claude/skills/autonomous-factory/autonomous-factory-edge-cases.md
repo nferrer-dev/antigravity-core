@@ -1,0 +1,6 @@
+# Edge Cases & Heuristics: autonomous-factory
+
+- **Single-Writer SQLite WAL Discipline**: Never let parallel worker subagents write directly to `factory_state.sqlite`; workers execute strictly in detached git worktrees and return patches while only the coordinator mutates SQLite via `BEGIN IMMEDIATE` in `factory_state.py`.
+- **Stage 2 Web-Taint Isolation**: Run pre-contract web research exclusively in an isolated read-only research subagent so parent scratch never acquires `.untrusted_web_taint.json`, forbid web-fetch tools inside execution-wave worker prompts, and verify zero worker taint before merging patches.
+- **Pre-Merge Patch Firewall First**: Always execute `factory_state.py verify-patch` on every generated `.patch` before `git apply --check` and `git am --3way`, blocking symlinks, submodules, executable mode changes, C-quoted/traversal paths, protected governance files, secrets, and deleted test assertions.
+- **Connection-Scoped SQLite Pragmas & Read-Only Dashboard**: Reapply `foreign_keys=ON`, `synchronous=NORMAL`, and `busy_timeout=5000` on every connection, and point `factory_control_plane.py` to an existing DB with `PRAGMA query_only=ON` (never `?mode=ro` on Windows WAL).

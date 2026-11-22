@@ -61,6 +61,7 @@ Whenever you execute or finalize code changes, invoke the implementation committ
 
 1. **Bounded Pre-Flight Gate**: Actively search for and run standard linters or unit tests on the modified files exactly ONCE. Do not enter an unmanaged test-and-fix loop. Inject the test output into the committee prompts (piped to a scratchpad file if large, per the MVC protocol).
 2. **TDD Integration**: For complex business logic, features, and complex bug fixes, the Agentic TDD Protocol (`tdd.md`) supplies the test that this gate runs.
+3. **Single Upfront Contract Execution (`autonomous-factory`)**: On large multi-module builds approved at Stage 3, seal the scope and disjoint wave DAG in SQLite WAL via `autonomous-factory` before dispatching unattended worktree workers.
 
 ## Evidence-Based Architecture Protocol
 

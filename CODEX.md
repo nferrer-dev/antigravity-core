@@ -92,6 +92,10 @@ Apply `plain-writing` for clear prose/deslopifying and `iso-24495` for reader-ou
 3. **Keep Harness Terms Backstage**: Keep `Stage 0–5` gate names, `AIRTIGHT_HALT`, SHA-256 hashes, and private helper names in `scratch/` receipts or a compact bottom table—never as the main explanation.
 4. **Explain Numbers & Ask Concrete Questions**: Whenever reporting metrics, say whether that is good or bad relative to the goal; whenever asking a question, state the concrete options and their real-world trade-off in plain English.
 
+## Autonomous Factory Execution
+
+For large multi-module builds under a Single Upfront Contract, run `autonomous-factory` after Stage 3 approval to seal the contract in SQLite WAL and execute disjoint detached-worktree waves with automated 10-layer QC and monotonic model cascading.
+
 ## Rules (Always Loaded)
 
 The core invariants above are self-contained in this file; deep-dive reference modules live under `.codex/rules/` (and `~/.codex/rules/` globally):

@@ -1,0 +1,92 @@
+"""Antigravity run_workflow DAG runner rendered from factory_state.py."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+RUN_ID = __RUN_ID__
+DB_PATH = __DB_PATH__
+STATE_CLI = str(
+    Path(WORKSPACES[0]) / ".agents" / "skills" / "autonomous-factory" / "scripts" / "factory_state.py"
+)
+if not Path(STATE_CLI).is_file():
+    STATE_CLI = str(
+        Path.home() / ".gemini" / "config" / "skills" / "autonomous-factory" / "scripts" / "factory_state.py"
+    )
+
+_TIER_MODELS = {0: "flash_lite", 1: "flash", 2: "pro", 3: "inherit"}
+_RESULT_SCHEMA = {
+    "type": "object",
+    "required": ["task_id", "status", "patch_path", "worker_scratch", "summary"],
+    "properties": {
+        "task_id": {"type": "string"},
+        "status": {"type": "string", "enum": ["READY_FOR_QC", "BLOCKED"]},
+        "patch_path": {"type": "string"},
+        "worker_scratch": {"type": "string"},
+        "summary": {"type": "string"},
+    },
+}
+
+
+def _cli(*args: str) -> dict | list:
+    proc = subprocess.run(
+        [sys.executable, STATE_CLI, *args],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def _worker_prompt(task: dict) -> str:
+    return (
+        f"Task {task['task_id']}: {task['title']}\n"
+        f"Allowed write globs: {task['write_globs_json']}\n"
+        "Rules: Work solely in your branched worktree. Do NOT call read_url_content or WebFetch.\n"
+        "Run Agentic TDD + local tests ONCE, commit, generate a format-patch file, and call finish "
+        "with task_id, status='READY_FOR_QC', patch_path, worker_scratch, and summary."
+    )
+
+
+async def _run_single_task(task: dict) -> dict:
+    claimed = _cli(
+        "claim-task", "--db", DB_PATH, "--run-id", RUN_ID,
+        "--task-id", task["task_id"], "--owner", f"wf-{task['task_id']}",
+    )
+    model_name = _TIER_MODELS.get(int(claimed["current_tier"]), "inherit")
+    res = await agent(
+        _worker_prompt(claimed),
+        schema=_RESULT_SCHEMA,
+        role=f"Factory {claimed['task_id']}",
+        type_name="self",
+        workspace="branch",
+        model=model_name,
+    )
+    return res
+
+
+phase("Execute Autonomous Waves")
+while True:
+    batch = _cli("next-batch", "--db", DB_PATH, "--run-id", RUN_ID)
+    if not batch:
+        break
+    log(f"Dispatching {len(batch)} disjoint task(s) in wave {batch[0]['wave_idx']}")
+    results = await parallel(batch, _run_single_task)
+    for item in results:
+        if item["status"] != "READY_FOR_QC":
+            _cli(
+                "fail-task", "--db", DB_PATH, "--run-id", RUN_ID,
+                "--task-id", item["task_id"], "--error", item["summary"],
+            )
+            continue
+        vp = _cli(
+            "verify-patch", "--db", DB_PATH, "--run-id", RUN_ID,
+            "--task-id", item["task_id"], "--patch-path", item["patch_path"],
+            "--worker-scratch", item["worker_scratch"],
+        )
+        log(f"Patch verified for {item['task_id']}: {vp['patch_sha256'][:12]}")
+
+phase("Wake-Up Report")
+report = _cli("wakeup-report", "--db", DB_PATH, "--run-id", RUN_ID)
+log(report["report"])

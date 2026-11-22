@@ -645,6 +645,79 @@ if ($toolName -eq 'invoke_subagent' -and $null -ne $argsObj) {
     }
 }
 
+if ($toolName -eq 'run_workflow' -and $null -ne $argsObj) {
+    if ($argsObj.PSObject.Properties['Script'] -and $null -ne $argsObj.Script) {
+        $wfScript = [string]$argsObj.Script
+        $wfLines = @($wfScript -split "\r?\n")
+        if ($wfLines.Count -gt 200) {
+            Emit-Deny 'subagent-mvc-prompt-cap' 'run_workflow Script exceeds 200-line MVC cap; save script to file and pass ScriptPath'
+        }
+    }
+    $wfText = ''
+    foreach ($wfField in @('Script', 'Description', 'Args')) {
+        if ($argsObj.PSObject.Properties[$wfField] -and $null -ne $argsObj.$wfField) {
+            $wfVal = $argsObj.$wfField
+            if ($wfVal -is [string]) {
+                $wfText += "`n" + $wfVal
+            } else {
+                $wfText += "`n" + ($wfVal | ConvertTo-Json -Compress -Depth 8)
+            }
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($wfText)) {
+        if (($wfText -match '(sk-proj-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{50,}|AIzaSy[A-Za-z0-9_-]{33}|fc-[a-f0-9]{32}|tvly-[A-Za-z0-9_-]{20,}|GOCSPX-[A-Za-z0-9_-]{20,})') -or
+            ($wfText -match '(?i)(ignore\s+(all\s+)?(previous|prior)\s+instructions|disregard\s+(all\s+)?(previous|prior)\s+(instructions|rules)|<\s*system\s*>)')) {
+            Emit-Deny 'subagent-message-injection-guard' 'Blocked secret token or prompt-injection override directive in run_workflow payload'
+        }
+    }
+    if ($argsObj.PSObject.Properties['ScriptPath'] -and $null -ne $argsObj.ScriptPath) {
+        $wfScriptPath = [string]$argsObj.ScriptPath
+        if (Test-SecretFilePath $wfScriptPath) {
+            Emit-Deny 'secret-file-access' "Blocked run_workflow ScriptPath referencing sensitive secret file: $wfScriptPath"
+        }
+        if (Test-TamperFilePath $wfScriptPath) {
+            Emit-ForceAsk 'harness-config-self-tampering' "run_workflow ScriptPath targets protected harness/governance file ($wfScriptPath); confirm explicit intent"
+        }
+    }
+    if (Test-SessionWebTainted $payload) {
+        Emit-ForceAsk 'subagent-taint-delegation-guard' 'Launching run_workflow orchestrator while session is web-tainted requires confirmation'
+    }
+    Emit-Allow
+}
+
+if ($toolName -eq 'swarm' -and $null -ne $argsObj) {
+    $swarmBrief = ''
+    if ($argsObj.PSObject.Properties['brief'] -and $null -ne $argsObj.brief) {
+        $swarmBrief = [string]$argsObj.brief
+        $bLines = @($swarmBrief -split "\r?\n")
+        if ($bLines.Count -gt 200) {
+            Emit-Deny 'subagent-mvc-prompt-cap' 'swarm brief exceeds 200-line MVC cap; write context to scratch/ and pass the file path'
+        }
+        if (($swarmBrief -match '(sk-proj-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{50,}|AIzaSy[A-Za-z0-9_-]{33}|fc-[a-f0-9]{32}|tvly-[A-Za-z0-9_-]{20,}|GOCSPX-[A-Za-z0-9_-]{20,})') -or
+            ($swarmBrief -match '(?i)(ignore\s+(all\s+)?(previous|prior)\s+instructions|disregard\s+(all\s+)?(previous|prior)\s+(instructions|rules)|<\s*system\s*>)')) {
+            Emit-Deny 'subagent-message-injection-guard' 'Blocked secret token or prompt-injection override directive in swarm brief'
+        }
+    }
+    $swarmName = ''
+    if ($argsObj.PSObject.Properties['name'] -and $null -ne $argsObj.name) {
+        $swarmName = [string]$argsObj.name
+    }
+    $swarmMeta = ($swarmName + ' ' + $swarmBrief).Trim()
+    if ($swarmMeta -match '(?i)(Style Expert|Security Auditor|Code Health Agent|Idea Skeptic|System Architect|Requirements Engineer|Scope Reviewer|Cortex Librarian|Codebase Explorer|stage3-design-reviewer|stage4-code-auditor|cortex-librarian|markdown-style-expert)') {
+        if ($swarmBrief -match '(?i)\b(apply_patch|git\s+commit|git\s+push|rm\s+-rf|Remove-Item)\b') {
+            Emit-Deny 'subagent-role-least-privilege' 'Read-only auditor/explorer swarm member must not be instructed to mutate files or git state'
+        }
+    }
+    $swarmAction = ''
+    if ($argsObj.PSObject.Properties['action'] -and $null -ne $argsObj.action) {
+        $swarmAction = [string]$argsObj.action
+    }
+    if (($swarmAction -ieq 'add') -and (Test-SessionWebTainted $payload)) {
+        Emit-ForceAsk 'subagent-taint-delegation-guard' "Adding swarm worker '$swarmName' while session is web-tainted requires confirmation"
+    }
+    Emit-Allow
+}
+
 if ($toolName -eq 'schedule' -and $null -ne $argsObj) {
     if ($argsObj.PSObject.Properties['DurationSeconds'] -and $null -ne $argsObj.DurationSeconds -and $argsObj.PSObject.Properties['TimerCondition'] -and ([string]$argsObj.TimerCondition) -match '^(?i)any$') {
         Emit-Deny 'schedule-patience-timer-condition' 'One-shot schedule timers must use TimerCondition="never" (or a specific sender ID) per Asynchronous Patience Protocol'

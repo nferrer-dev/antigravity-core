@@ -130,6 +130,7 @@ EXPECTED_AGENTS_SKILLS = (
     "skill-creator",
     "plain-writing",
     "iso-24495",
+    "autonomous-factory",
 )
 
 AGENTS_MD_MAX_BYTES = 18000
@@ -629,6 +630,8 @@ KNOWN_AGENT_TOOLS = {
     "read_resource",
     "grep_search",
     "find_by_name",
+    "run_workflow",
+    "swarm",
 }
 
 
@@ -1273,6 +1276,7 @@ def check_inv7_edge_cases(root):
     suffix = "-edge-cases.md"
     skills_dir = root / ".agents" / "skills"
     for skill in (
+        "autonomous-factory",
         "coherence-bake",
         "comprehend-problem",
         "debate",
@@ -1579,6 +1583,8 @@ def _check_rubric_schema_and_script_parity(root):
                 if k not in ag_txt:
                     violations.append("INV-10: %s: missing required <RUBRIC_SCORE> schema key %s" % (_rel(root, ag_path), k))
     shared_scripts = (
+        "skills/autonomous-factory/scripts/factory_state.py",
+        "skills/autonomous-factory/scripts/factory_control_plane.py",
         "skills/coherence-bake/scripts/coherence_bake_gate.py",
         "skills/comprehend-problem/scripts/logical_z3_polyfill.py",
         "skills/comprehend-problem/scripts/rubric_grade_gate.py",

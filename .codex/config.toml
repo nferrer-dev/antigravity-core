@@ -108,3 +108,7 @@ enabled = false
 [[skills.config]]
 path = ".agents/skills/plain-writing/SKILL.md"
 enabled = false
+
+[[skills.config]]
+path = ".agents/skills/autonomous-factory/SKILL.md"
+enabled = false

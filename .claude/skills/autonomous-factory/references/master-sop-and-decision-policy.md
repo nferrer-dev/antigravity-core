@@ -1,0 +1,54 @@
+# Master SOP & Delegated Decision Policy (`autonomous-factory`)
+
+Operational playbook for transforming a large multi-module project into a sealed Single Upfront Contract and executing unattended waves under safety gates.
+
+## Upfront 5-Block Discovery Interview
+
+1. Run Stage 0 `comprehend-problem` (`structural_graph_polyfill.py` and `logical_z3_polyfill.py`) first so known repository facts are never asked again.
+2. Send **one** batched discovery prompt (never drip-feed follow-up prompts once execution starts) covering at most `5` orthogonal blocks:
+   - **Architecture & Modularity**: Service/module boundaries, storage engine, and tech-stack constraints.
+   - **Scope & Out-of-Scope Boundaries**: Contracted `allowed_write_globs` vs. forbidden `out_of_scope` paths or frozen interfaces.
+   - **Verification Oracle**: Exact build, lint, unit, and integration test commands defining task completion.
+   - **Budget & Escalation Thresholds**: `max_waves`, `max_total_invocations`, lease TTL (`ttl_sec`), and optional external-tool gates.
+   - **Live Monitoring Preference**: Ephemeral loopback dashboard (`factory_control_plane.py` on `127.0.0.1:0`) vs. headless CLI/snapshot (`--snapshot`).
+
+## Stage 2 Web-Taint Isolation
+
+1. Whenever external documentation verification is needed during Stage 2, delegate `WebFetch` exclusively to an isolated read-only subagent with its own scratch path.
+2. Parent `scratch/` must never accumulate `.untrusted_web_taint.json`; `factory_state.py next-batch`, `claim-task`, and `verify-patch` fail closed if either parent `scratch/` or `worker_scratch` contains `.untrusted_web_taint.json`.
+3. Never grant `WebFetch` instructions inside worker prompts generated for execution waves.
+
+## Single Upfront Contract Schema
+
+Seal the approved `implementation_plan.md` and Stage 3 receipt into SQLite WAL via `scripts/factory_state.py`:
+
+```bash
+python <skill_dir>/scripts/factory_state.py init --db <scratch>/factory_state.sqlite --run-id <run_id> --repo-root <repo> --max-waves 12 --max-total-invocations 400
+python <skill_dir>/scripts/factory_state.py register-contract --db <scratch>/factory_state.sqlite --run-id <run_id> --plan-path <artifact_dir>/implementation_plan.md --stage3-receipt-path <scratch>/stage3_<topic>.md --allowed-write-globs '["src/**","tests/**"]' --out-of-scope '["src/locked/**"]'
+```
+
+- **Schema Reference**: Match `resources/contract_schema.json` (`run_id`, `plan_sha256`, `stage3_receipt_sha256`, `allowed_write_globs`, `out_of_scope`, `waves`).
+- **Disjoint Wave DAG**: Register sequential waves with `add-wave` and tasks with `add-task --write-globs ... --deps ...`, then run `validate-dag`. Fail if any two tasks inside the same `wave_idx` share overlapping write globs or if dependencies form a cycle.
+- **Immutability After Approval**: Once the user approves `implementation_plan.md`, treat `allowed_write_globs` and `out_of_scope` as read-only contract law. Any newly discovered dependency outside `allowed_write_globs` triggers an immediate halt.
+
+## Delegated Decision Policy and BRC Boundary
+
+| Decision Category | Autonomous Action | Mandatory Human Halt |
+| --- | --- | --- |
+| Intra-module refactoring & helpers | Allowed inside task `write_globs` | Any file outside `allowed_write_globs` or inside `out_of_scope` |
+| Adding local unit tests | Allowed via dedicated test tasks | Deleting existing assertions when `allow_test_refactor = 0` |
+| Selecting local UI/algo variants | Allowed with BARS `record-decision` (`min_score >= 2`, `cobb_douglas >= 0.75`) | New runtime/external dependencies not in `implementation_plan.md` |
+| Retry on deterministic QC fail | Automatic tier upgrade across `attempts 1..4` | Exhausting attempt 4 (`ESCALATED`) or `max_total_invocations` |
+| Security, hooks, & global config | Never mutated by factory workers | Any `brc-guard.ps1` block, High-BRC action, or web taint |
+
+## Optional Swarm and Live Control Plane
+
+- **Worktree Wave Execution**: Dispatch disjoint wave tasks concurrently with `Agent` workers (`isolation: worktree`) executing `Bash` / `Read` / `Write` / `Edit` inside their isolated checkout and returning committed `.patch` paths.
+- **Optional Swarm Coordination**: When coordinating multiple specialist agents, keep each `Agent` scoped strictly to its SQLite `write_globs` ledger entry and share read-only progress via the local state database.
+- **Loopback Control Plane**: Launch `python <skill_dir>/scripts/factory_control_plane.py --db <scratch>/factory_state.sqlite --host 127.0.0.1 --port 0 --pid-file <scratch>/cp.pid --token-file <scratch>/cp.tok` for read-only `/api/state` and CSP-hardened `/` monitoring, or generate an offline `< 500px` status card with `--snapshot <scratch>/snapshot.html --run-id <run_id>`.
+
+## Wake-Up Report Protocol
+
+1. Stop the background control plane cleanly so `--pid-file` and `--token-file` are unlinked.
+2. Run `factory_state.py verify-event-chain` and `factory_state.py wakeup-report` after terminal QC finishes.
+3. Lead the final user message with a concise 2–4 sentence plain-English takeaway covering tasks completed, escalated blockers (if any), and exact verification results before linking artifacts.

@@ -143,9 +143,9 @@ flowchart TD
 
 ---
 
-## 🛠️ The Ecosystem (20 Skills & Declarative Subagents)
+## 🛠️ The Ecosystem (24 Skills & Declarative Subagents)
 
-Antigravity executes these protocols via the 20 dynamic skills in
+Antigravity executes these protocols via the 24 dynamic skills in
 `.agents/skills/` and declarative read-only subagent manifests in
 `.agents/agents/` (`stage3-design-reviewer.md`, `stage4-code-auditor.md`):
 
@@ -165,6 +165,11 @@ Antigravity executes these protocols via the 20 dynamic skills in
 - `coherence-bake`: Stage 5 full-system coherence, system design, optimization,
   and SOTA benchmark bake with a deterministic diminishing-returns gate
   (`coherence_bake_gate.py`).
+- `autonomous-factory`: Large-project orchestrator executing sealed Single
+  Upfront Contracts across disjoint worktree waves with SQLite WAL state
+  tracking (`factory_state.py`), a loopback read-only control plane
+  (`factory_control_plane.py`), 10-layer automated QC, and monotonic model
+  cascading.
 
 ### Governance, Security & Linter Experts
 
