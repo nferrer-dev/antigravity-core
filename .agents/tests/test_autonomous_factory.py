@@ -3,7 +3,6 @@
 import ast
 import contextlib
 import hashlib
-import http.client
 import importlib.util
 import json
 import os
@@ -11,7 +10,6 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -94,7 +92,9 @@ class AutonomousFactoryTest(unittest.TestCase):
             self.assertEqual(ag_bytes, (CX_SKILL / rel).read_bytes(), rel)
 
         for script_name in ("factory_state.py", "factory_control_plane.py", "repo_profiler.py"):
-            src = (AG_SKILL / "scripts" / script_name).read_text(encoding="utf-8")
+            shim_src = (AG_SKILL / "scripts" / script_name).read_text(encoding="utf-8")
+            self.assertLessEqual(len(shim_src.splitlines()), 13, f"Shim {script_name} > 13 LOC")
+            src = (REPO_ROOT / "harness_core" / script_name).read_text(encoding="utf-8")
             tree = ast.parse(src)
             for idx, ln in enumerate(src.splitlines(), start=1):
                 self.assertLessEqual(len(ln), 120, f"{script_name}:{idx} exceeds 120 chars")
@@ -396,109 +396,49 @@ class AutonomousFactoryTest(unittest.TestCase):
             self.assertEqual(literals["RUN_ID"], "run-3")
             self.assertEqual(literals["DB_PATH"], str(db_path.resolve()))
 
-    def test_control_plane_hardening_and_snapshot(self):
+    def test_control_plane_static_snapshot(self):
         fs = _load_module("factory_state", AG_SKILL / "scripts" / "factory_state.py")
         cp = _load_module("factory_control_plane", AG_SKILL / "scripts" / "factory_control_plane.py")
 
-        with self.assertRaises(ValueError):
-            cp.validate_bind_host("0.0.0.0")
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             missing_db = tmp_dir / "missing.sqlite"
             with self.assertRaises(FileNotFoundError):
-                cp.create_server(str(missing_db), host="127.0.0.1", port=0)
+                cp.write_static_snapshot(str(missing_db), "missing", str(tmp_dir / "out.html"))
 
             db_path = tmp_dir / "state.sqlite"
             fs.init_run(str(db_path), "run-cp", str(tmp_dir))
-            pid_file = tmp_dir / "cp.pid"
-            tok_file = tmp_dir / "cp.tok"
             snap_file = tmp_dir / "snapshot.html"
-
-            cp.write_static_snapshot(str(db_path), "run-cp", str(snap_file))
+            out_path = cp.write_static_snapshot(str(db_path), "run-cp", str(snap_file))
+            self.assertEqual(Path(out_path), snap_file)
             snap_html = snap_file.read_text(encoding="utf-8")
             self.assertNotIn("100vh", snap_html)
             self.assertIn("run-cp", snap_html)
 
-            httpd, token = cp.create_server(
-                str(db_path),
-                host="127.0.0.1",
-                port=0,
-                pid_file=str(pid_file),
-                token_file=str(tok_file),
+            xss_file = tmp_dir / "xss.html"
+            cp.write_static_snapshot(str(db_path), "run-cp<script>", str(xss_file))
+            xss_html = xss_file.read_text(encoding="utf-8")
+            self.assertIn("run-cp&lt;script&gt;", xss_html)
+            self.assertNotIn("<script>", xss_html)
+
+            cli_snap = tmp_dir / "cli_snapshot.html"
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(AG_SKILL / "scripts" / "factory_control_plane.py"),
+                    "--db",
+                    str(db_path),
+                    "--run-id",
+                    "run-cp",
+                    "--snapshot",
+                    str(cli_snap),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
             )
-            port = httpd.server_address[1]
-            t = threading.Thread(target=httpd.serve_forever, daemon=True)
-            t.start()
-            try:
-                self.assertTrue(pid_file.is_file())
-                self.assertEqual(tok_file.read_text(encoding="utf-8").strip(), token)
-
-                with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as conn:
-                    conn.request("GET", "/healthz", headers={"Host": f"127.0.0.1:{port}"})
-                    with conn.getresponse() as r_hz:
-                        self.assertEqual(r_hz.status, 200)
-                        self.assertEqual(json.loads(r_hz.read().decode("utf-8")), {"status": "ok"})
-                        self.assertIn("default-src 'none'", r_hz.getheader("Content-Security-Policy"))
-
-                    conn.request("GET", "/api/state", headers={"Host": f"127.0.0.1:{port}"})
-                    with conn.getresponse() as r_unauth:
-                        r_unauth.read()
-                        self.assertEqual(r_unauth.status, 401)
-
-                    conn.request(
-                        "GET",
-                        "/api/state",
-                        headers={"Host": f"127.0.0.1:{port}", "Authorization": f"Bearer {token}"},
-                    )
-                    with conn.getresponse() as r_ok:
-                        self.assertEqual(r_ok.status, 200)
-                        self.assertIn("run-cp", r_ok.read().decode("utf-8"))
-
-                    conn.request(
-                        "POST",
-                        "/api/state",
-                        headers={"Host": f"127.0.0.1:{port}", "Authorization": f"Bearer {token}"},
-                    )
-                    with conn.getresponse() as r_post:
-                        r_post.read()
-                        self.assertEqual(r_post.status, 405)
-
-                    conn.request(
-                        "GET",
-                        "/api/state",
-                        headers={
-                            "Host": "evil.example:8080",
-                            "Authorization": f"Bearer {token}",
-                        },
-                    )
-                    with conn.getresponse() as r_host:
-                        r_host.read()
-                        self.assertEqual(r_host.status, 403)
-
-                    conn.request(
-                        "GET",
-                        "/api/state",
-                        headers={
-                            "Host": f"127.0.0.1:{port}",
-                            "Sec-Fetch-Site": "cross-site",
-                            "Authorization": f"Bearer {token}",
-                        },
-                    )
-                    with conn.getresponse() as r_sec:
-                        r_sec.read()
-                        self.assertEqual(r_sec.status, 403)
-
-                    conn.request("GET", "/app.js", headers={"Host": f"127.0.0.1:{port}"})
-                    with conn.getresponse() as r_js:
-                        js_body = r_js.read().decode("utf-8")
-                        self.assertIn("history.replaceState", js_body)
-                        self.assertIn("textContent", js_body)
-                        self.assertNotIn("innerHTML", js_body)
-            finally:
-                cp.shutdown_server(httpd, str(pid_file), str(tok_file))
-                t.join(timeout=3)
-            self.assertFalse(pid_file.exists())
-            self.assertFalse(tok_file.exists())
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertTrue(cli_snap.is_file())
 
     def test_hooks_guard_covers_run_workflow_and_swarm(self):
         hooks_cfg = json.loads((REPO_ROOT / ".agents" / "hooks.json").read_text(encoding="utf-8"))

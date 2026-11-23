@@ -14,6 +14,7 @@ import hashlib
 import json
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -297,6 +298,37 @@ def _copy_skills_and_runtime_scripts(agents_dir, output_dir):
     return []
 
 
+def _copy_harness_core(repo_root, output_dir):
+    """Vendor top-level harness_core/ into output_dir/harness_core with LF endings."""
+    hc_src = Path(repo_root) / "harness_core"
+    if not hc_src.is_dir():
+        return []
+    hc_dst = Path(output_dir) / "harness_core"
+    shutil.copytree(hc_src, hc_dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"))
+    for p in sorted(hc_dst.rglob("*")):
+        if p.is_file() and p.suffix in {".py", ".json", ".md"}:
+            p.write_bytes(p.read_bytes().replace(b"\r\n", b"\n"))
+    return []
+
+
+def _run_prepack_validate_tree(repo_root):
+    """Enforce .agents/tests/validate_tree.py passes before emitting a bundle."""
+    vt_path = Path(repo_root) / ".agents" / "tests" / "validate_tree.py"
+    if not vt_path.is_file():
+        return []
+    proc = subprocess.run(
+        [sys.executable, str(vt_path)],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stdout + "\n" + proc.stderr).strip()
+        return ["Pre-pack validate_tree.py failed (rc=%d): %s" % (proc.returncode, detail)]
+    return []
+
+
 def build_plugin_bundle(repo_root, output_dir, enable=True):
     """Materialize the complete antigravity-core plugin bundle into output_dir."""
     repo_root = Path(repo_root)
@@ -309,6 +341,10 @@ def build_plugin_bundle(repo_root, output_dir, enable=True):
             "Refusing to overwrite repository, ancestor, or in-repo source manifest directory: %s"
             % output_dir
         ]
+
+    gate_errs = _run_prepack_validate_tree(repo_root)
+    if gate_errs:
+        return 1, gate_errs
 
     manifest_src = plugin_src_dir / "plugin.json"
     if not manifest_src.is_file():
@@ -333,6 +369,10 @@ def build_plugin_bundle(repo_root, output_dir, enable=True):
         step_errs = step_fn(agents_dir, output_dir)
         if step_errs:
             return 1, step_errs
+
+    hc_errs = _copy_harness_core(repo_root, output_dir)
+    if hc_errs:
+        return 1, hc_errs
 
     generate_integrity_manifest(output_dir)
     return 0, ["Packaged antigravity-core plugin bundle at %s" % output_dir]
@@ -442,6 +482,32 @@ def _check_bundle_encoding_and_tamper(target):
     return []
 
 
+def _check_bundled_external_execution(repo_root, target):
+    """Verify vendored harness_core and bundled shims execute from an external cwd."""
+    if (Path(repo_root) / "harness_core").is_dir():
+        for req in ("__init__.py", "validate_core.py", "contract_schema.json"):
+            if not (target / "harness_core" / req).is_file():
+                return ["Self-test failed: missing bundled harness_core/%s" % req]
+    with tempfile.TemporaryDirectory() as ext_cwd:
+        for rel_script in (
+            "skills/harness-scaffold/scripts/secret_scan.py",
+            "skills/comprehend-problem/scripts/rubric_grade_gate.py",
+        ):
+            script_path = target / rel_script
+            if not script_path.is_file():
+                continue
+            proc = subprocess.run(
+                [sys.executable, str(script_path), "--self-test"],
+                cwd=ext_cwd,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            if proc.returncode != 0:
+                return ["Self-test failed: external cwd %s rc=%d (%s)" % (rel_script, proc.returncode, proc.stderr)]
+    return []
+
+
 def run_self_test(repo_root):
     """Run an in-memory/tempdir self-test of the plugin bundler."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -456,6 +522,7 @@ def run_self_test(repo_root):
             lambda: _check_bundled_manifest_and_rules(repo_root, target),
             lambda: _check_bundled_agents_and_scripts(repo_root, target),
             lambda: _check_bundle_encoding_and_tamper(target),
+            lambda: _check_bundled_external_execution(repo_root, target),
         ):
             errs = check_fn()
             if errs:

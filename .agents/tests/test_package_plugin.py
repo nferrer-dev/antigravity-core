@@ -93,12 +93,13 @@ class TestPackagePlugin(unittest.TestCase):
             for excluded in (
                 "package_plugin.py",
                 "sync_global_config.py",
-                "remediate_legacy_mcp.py",
             ):
                 self.assertFalse(
                     (out_dir / "scripts" / excluded).exists(),
                     f"Repo-only script must not be bundled: {excluded}",
                 )
+            for req in ("__init__.py", "validate_core.py", "contract_schema.json"):
+                self.assertTrue((out_dir / "harness_core" / req).is_file())
 
     def test_package_plugin_rejects_in_place_and_ancestor_dirs(self):
         in_place_dir = REPO_ROOT / ".agents" / "plugins" / "antigravity-core"

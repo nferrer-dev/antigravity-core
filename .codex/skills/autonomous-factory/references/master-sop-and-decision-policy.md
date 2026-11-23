@@ -10,7 +10,7 @@ Operational playbook for transforming a large multi-module project into a sealed
    - **Scope & Out-of-Scope Boundaries**: Contracted `allowed_write_globs` vs. forbidden `out_of_scope` paths or frozen interfaces.
    - **Verification Oracle**: Exact build, lint, unit, and integration test commands defining task completion.
    - **Budget & Escalation Thresholds**: `max_waves`, `max_total_invocations`, lease TTL (`ttl_sec`), and optional external-tool gates.
-   - **Live Monitoring Preference**: Ephemeral loopback dashboard (`factory_control_plane.py` on `127.0.0.1:0`) vs. headless CLI/snapshot (`--snapshot`).
+   - **Monitoring Preference**: Headless CLI status reports vs. static HTML snapshots (`factory_control_plane.py --snapshot`).
 
 ## Stage 2 Web-Taint Isolation
 
@@ -47,10 +47,10 @@ python <skill_dir>/scripts/factory_state.py capture-baseline --db <scratch>/fact
 
 - **Detached Worktree Wave Execution**: Provision one detached git worktree per task (`git worktree add --detach`) via `exec_command`, then fan out `spawn_agent` (`fork_context=false`), coordinate via `send_input` / `wait_agent`, and retire each worker cleanly with `close_agent`.
 - **Single-Writer Ledger Discipline**: Keep all SQLite writes serialized in the coordinator process so parallel workers only mutate their own detached git checkout and return `.patch` files.
-- **Loopback Control Plane**: Launch `python <skill_dir>/scripts/factory_control_plane.py --db <scratch>/factory_state.sqlite --host 127.0.0.1 --port 0 --pid-file <scratch>/cp.pid --token-file <scratch>/cp.tok` for read-only `/api/state` and CSP-hardened `/` monitoring, or generate an offline `< 500px` status card with `--snapshot <scratch>/snapshot.html --run-id <run_id>`.
+- **Static Snapshot Control Plane**: Generate an offline `< 500px` status card with `python <skill_dir>/scripts/factory_control_plane.py --db <scratch>/factory_state.sqlite --run-id <run_id> --snapshot <scratch>/snapshot.html`.
 
 ## Wake-Up Report Protocol
 
-1. Stop the background control plane cleanly so `--pid-file` and `--token-file` are unlinked.
+1. Render a final `--snapshot` HTML status card if enabled.
 2. Run `factory_state.py verify-event-chain` and `factory_state.py wakeup-report` after terminal QC finishes.
 3. Lead the final user message with a concise 2–4 sentence plain-English takeaway covering tasks completed, escalated blockers (if any), and exact verification results before linking artifacts.

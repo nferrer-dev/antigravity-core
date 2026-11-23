@@ -167,7 +167,7 @@ Antigravity executes these protocols via the 24 dynamic skills in
   (`coherence_bake_gate.py`).
 - `autonomous-factory`: Large-project orchestrator executing sealed Single
   Upfront Contracts across disjoint worktree waves with SQLite WAL state
-  tracking (`factory_state.py`), a loopback read-only control plane
+  tracking (`factory_state.py`), static HTML status snapshots
   (`factory_control_plane.py`), 10-layer automated QC, and monotonic model
   cascading.
 

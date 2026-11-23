@@ -1,4 +1,4 @@
-"""Unit tests for mcp_keyring_launcher.py and remediate_legacy_mcp.py."""
+"""Unit tests for mcp_keyring_launcher.py."""
 import json
 import sys
 import tempfile
@@ -125,64 +125,11 @@ class TestMcpKeyringLauncher(unittest.TestCase):
                 "Expected plaintext secret error, got %r" % errs_dirty,
             )
 
+    def test_resolve_service_server_scoping(self):
+        import mcp_keyring_launcher as mkl
 
-class TestRemediateLegacyMcp(unittest.TestCase):
-    def test_scrubs_and_migrates_without_leaking_values(self):
-        import remediate_legacy_mcp as rlm
-
-        fake_oai = "sk-proj-" + "testvalue1234567890abcdef"
-        fake_tvly = "tvly-" + "testsecret9876543210"
-        sample_config = {
-            "mcpServers": {
-                "openai-server": {
-                    "command": "npx",
-                    "args": ["-y", "openai-mcp"],
-                    "env": {
-                        "OPENAI_API_KEY": fake_oai,
-                        "NON_SECRET_MODE": "production",
-                    },
-                },
-                "tavily-remote": {
-                    "url": "https://mcp.tavily.com/mcp/?tavilyApiKey=" + fake_tvly
-                },
-            }
-        }
-
-        stored = {}
-
-        def fake_set(service, key, val):
-            stored[(service, key)] = val
-
-        def fake_get(service, key):
-            return stored.get((service, key))
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp_path = Path(tmpdir)
-            legacy_file = tmp_path / "mcp_config.json"
-            legacy_file.write_text(json.dumps(sample_config, indent=2), encoding="utf-8")
-
-            with mock.patch.object(rlm, "store_in_vault", side_effect=fake_set), mock.patch.object(
-                rlm, "read_from_vault", side_effect=fake_get
-            ):
-                report = rlm.remediate_config_file(legacy_file, service="antigravity-mcp")
-
-            # Original plaintext file must be unlinked
-            self.assertFalse(legacy_file.exists())
-
-            # Redacted archive must exist and contain zero raw secrets
-            redacted_path = tmp_path / "mcp_config.json.deprecated-redacted"
-            self.assertTrue(redacted_path.is_file())
-            redacted_text = redacted_path.read_text(encoding="utf-8")
-            self.assertNotIn(fake_oai, redacted_text)
-            self.assertNotIn(fake_tvly, redacted_text)
-            self.assertIn("__REDACTED_IN_WINVAULT__", redacted_text)
-
-            # Report must contain key names and sha256 prefixes, never raw values
-            report_json = json.dumps(report)
-            self.assertNotIn(fake_oai, report_json)
-            self.assertNotIn(fake_tvly, report_json)
-            key_names = {entry["key_name"] for entry in report["migrated_keys"]}
-            self.assertEqual(key_names, {"OPENAI_API_KEY", "tavilyApiKey"})
+        self.assertEqual(mkl.resolve_service("antigravity-mcp", None), "antigravity-mcp")
+        self.assertEqual(mkl.resolve_service("antigravity-mcp", "rea"), "antigravity-mcp:rea")
 
 
 if __name__ == "__main__":

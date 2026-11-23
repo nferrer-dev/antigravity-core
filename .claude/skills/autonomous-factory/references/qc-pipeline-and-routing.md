@@ -49,4 +49,4 @@ Deterministic verification funnel and bounded escalation ladder protecting unatt
 
 1. Never delete or loosen failing tests (or add skip annotations / rename tests away) to force green QC.
 2. On wave apply conflict, `eval-baseline` regression, or `L8` rejection, abort `am` if needed, `git reset --hard <base>`, run `rollback-wave` (deleting stale non-`PASSED` `qc_layers` rows and resetting `eval_passed=0`), and call `factory_state.py fail-task --error <summary>` for culprit task(s) via `Read` on logs so only failing tasks escalate tiers cleanly.
-3. On parent/worker web taint, uncontracted scope expansion, `max_total_invocations` ceiling, or `ESCALATED` blockers, leave completed waves clean on disk, capture `--snapshot`, stop `factory_control_plane.py`, and report the exact blocking condition in `wakeup-report`.
+3. On parent/worker web taint, uncontracted scope expansion, `max_total_invocations` ceiling, or `ESCALATED` blockers, leave completed waves clean on disk, capture `--snapshot` via `factory_control_plane.py`, and report the exact blocking condition in `wakeup-report`.

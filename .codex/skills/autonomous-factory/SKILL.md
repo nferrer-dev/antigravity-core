@@ -1,6 +1,6 @@
 ---
 name: autonomous-factory
-description: Orchestrates large multi-wave software and content projects from a single batched discovery interview and Master SOP approval through disjoint-scope parallel waves, monotonic tiered model cascading, SQLite WAL state tracking, loopback live monitoring, and 10-layer automated QC. Use when automating end-to-end Tier 1 or Tier 2 multi-module builds under a Single Upfront Contract. Do not use for trivial Tier 0 edits or single-turn exploratory questions.
+description: Orchestrates large multi-wave software and content projects from a single batched discovery interview and Master SOP approval through disjoint-scope parallel waves, monotonic tiered model cascading, SQLite WAL state tracking, static HTML status snapshots, and 10-layer automated QC. Use when automating end-to-end Tier 1 or Tier 2 multi-module builds under a Single Upfront Contract. Do not use for trivial Tier 0 edits or single-turn exploratory questions.
 ---
 
 # Autonomous Large-Project Factory (`autonomous-factory`)
@@ -9,7 +9,7 @@ Converts open-ended, multi-module projects into deterministic, unattended execut
 
 ## Overview
 
-- **State, Profiler & Control Plane**: Uses `scripts/factory_state.py` (single-writer SQLite WAL ledger + `baselines` table in `scratch/`), pure-stdlib `scripts/repo_profiler.py` (`--repo-root`, `--out`, `--json`, `parse-metrics`), and `scripts/factory_control_plane.py` (`127.0.0.1:0` read-only loopback dashboard with Bearer auth and `--snapshot` export).
+- **State, Profiler & Control Plane**: Uses `scripts/factory_state.py` (single-writer SQLite WAL ledger + `baselines` table in `scratch/`), pure-stdlib `scripts/repo_profiler.py` (`--repo-root`, `--out`, `--json`, `parse-metrics`), and `scripts/factory_control_plane.py` (`--snapshot` offline static HTML status export).
 - **Detail Playbooks**: Load [references/master-sop-and-decision-policy.md](./references/master-sop-and-decision-policy.md) for the batched interview and contract rules, and [references/qc-pipeline-and-routing.md](./references/qc-pipeline-and-routing.md) for the 10-layer QC funnel and model cascade.
 
 ## Phase 1: Batched Upfront Discovery
@@ -25,7 +25,7 @@ Converts open-ended, multi-module projects into deterministic, unattended execut
 
 ## Phase 3: Disjoint-Scope Wave Execution
 
-1. Optionally start `factory_control_plane.py --db <db> --pid-file <pid> --token-file <tok>` for read-only live monitoring (never binding `0.0.0.0` or port `3000`).
+1. Optionally render an offline progress snapshot via `factory_control_plane.py --db <db> --run-id <run_id> --snapshot <scratch>/snapshot.html` between waves.
 2. Dispatch each disjoint wave via `start-wave`, `next-batch`, `claim-task`, and parallel `spawn_agent` workers (`fork_context=false`) executing in detached git worktrees (`git worktree add --detach`) referencing `repo_profile.md`, followed by `verify-patch`, sequential `git am --3way`, `eval-baseline`, `record-invocation` + `L8` audit, and `complete-wave`.
 3. Forbid external web fetches in all worker prompts; inspect every returned `.patch` with `factory_state.py verify-patch --worker-scratch <dir>` before `git apply --check` and sequential `git am --3way`. On any apply conflict, regression, or `L8` failure, run `git am --abort`, `git reset --hard <base>`, `rollback-wave`, and `fail-task` ONLY for culprit tasks.
 4. Halt immediately for human input ONLY on High-BRC actions, `brc-guard.ps1` `deny`/block, parent/worker web taint, uncontracted scope drift, or `max_total_invocations` exhaustion.
@@ -35,9 +35,9 @@ Converts open-ended, multi-module projects into deterministic, unattended execut
 1. Route leaf/boilerplate tasks at `tier 0 (flash_lite)`, progressing monotonically across attempts `1..4` (`flash_lite -> flash -> pro -> inherit`) on deterministic QC failures via `factory_state.py fail-task`, and escalate to `ESCALATED` at `attempt >= 5`.
 2. Record all mandatory per-task QC layers (`L1_brc_taint`, `L2_patch_firewall`, `L3_static_lint`, `L4_tdd_integrity`, `L8_stage4_audit` after `record-invocation`, plus `L7_wave_integration` when `require_baseline = 1`) via `record-qc` and pass `eval-baseline` before `complete-wave`/`complete-task`, then run terminal `coherence-bake`.
 
-## Phase 5: Wake-Up Report, Control Plane Shutdown, and Consolidation
+## Phase 5: Wake-Up Report, Snapshot Export, and Consolidation
 
-1. Stop the loopback dashboard (`SIGINT`/`SIGTERM` removing `--pid-file` and `--token-file`), emit `factory_state.py wakeup-report` in plain English, and store durable non-secret lessons in optional `cortex` if configured.
+1. Render a final static snapshot via `factory_control_plane.py --snapshot <scratch>/snapshot.html` if enabled, emit `factory_state.py wakeup-report` in plain English, and store durable non-secret lessons in optional `cortex` if configured.
 
 ## Quarantined Edge Cases
 

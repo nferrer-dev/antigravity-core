@@ -160,8 +160,9 @@ function Test-TamperPath {
     if ([string]::IsNullOrWhiteSpace($PathStr)) { return $false }
     $norm = $PathStr.Replace('/', '\').Trim()
     if ($norm -match '(?i)(^|\\)(scratch|tmp|temp)(\\|$)') { return $false }
-    if (($norm -match '(?i)(^|\\)(hooks\.json|settings\.json|config\.toml|antigravity\.rules|brc-guard\.ps1|telemetry-append\.ps1|\.pre-commit-config\.yaml|mcp_config\.json|\.mcp\.json|plugin\.json|CODEX\.md|CLAUDE\.md|AGENTS\.md|agentic_telemetry\.md)$') -or
-        ($norm -match '(?i)(^|\\)(\.agents|\.claude|\.codex)\\agents\\[A-Za-z0-9_-]+\.(md|toml)$')) {
+    if (($norm -match '(?i)(^|\\)harness_core\\') -or
+        ($norm -match '(?i)(^|\\)(hooks\.json|settings\.json|config\.toml|antigravity\.rules|brc-guard\.ps1|telemetry-append\.ps1|ag_guard\.py|telemetry_append\.py|validate_tree\.py|validate_core\.py|\.pre-commit-config\.yaml|mcp_config\.json|\.mcp\.json|plugin\.json|CODEX\.md|CLAUDE\.md|AGENTS\.md|agentic_telemetry\.md)$') -or
+        ($norm -match '(?i)(^|\\)(\.agents|\.claude|\.codex)\\(agents\\[A-Za-z0-9_-]+\.(md|toml)|skills\\[A-Za-z0-9_-]+\\scripts\\[^\\]+\.py)$')) {
         return $true
     }
     return $false
@@ -727,7 +728,7 @@ foreach ($evalCmd in $candidates) {
     }
 
     if (($evalCmd -notmatch '(?i)[/\\](scratch|tmp|temp)[/\\]') -and
-        ($evalCmd -match '(>|>>|\bOut-File\b|\bSet-Content\b|\bAdd-Content\b|\bCopy-Item\b|\bMove-Item\b|\bRemove-Item\b|\bcp\b|\bmv\b|\brm\b|\bdel\b|\btee\b|WriteAllText|WriteAllLines|AppendAllText)[^\r\n]*?(hooks\.json|settings\.json|config\.toml|antigravity\.rules|brc-guard\.ps1|telemetry-append\.ps1|\.pre-commit-config\.yaml|mcp_config\.json|\.mcp\.json|plugin\.json|CODEX\.md|CLAUDE\.md|AGENTS\.md|agentic_telemetry\.md)')) {
+        ($evalCmd -match '(>|>>|\bOut-File\b|\bSet-Content\b|\bAdd-Content\b|\bCopy-Item\b|\bMove-Item\b|\bRemove-Item\b|\bcp\b|\bmv\b|\brm\b|\bdel\b|\btee\b|WriteAllText|WriteAllLines|AppendAllText)[^\r\n]*?(hooks\.json|settings\.json|config\.toml|antigravity\.rules|brc-guard\.ps1|telemetry-append\.ps1|\.pre-commit-config\.yaml|mcp_config\.json|\.mcp\.json|plugin\.json|CODEX\.md|CLAUDE\.md|AGENTS\.md|agentic_telemetry\.md|harness_core[/\\]|ag_guard\.py|telemetry_append\.py|validate_(?:core|tree)\.py|(?:\.agents|\.claude|\.codex)[/\\](?:agents[/\\][A-Za-z0-9_-]+\.(?:md|toml)|skills[/\\][A-Za-z0-9_-]+[/\\]scripts[/\\][^/\\]+\.py))')) {
         Deny 'harness-config-self-tampering' $evalCmd
     }
 

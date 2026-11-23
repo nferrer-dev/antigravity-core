@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -28,15 +29,24 @@ MCP_SECRET_KEY_RE = re.compile(
     r"(?i)(?:api[_-]?key|secret|token|password|passwd|auth|credential)"
 )
 MCP_SECRET_VALUE_RE = re.compile(
-    r"(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIzaSy[A-Za-z0-9_-]{20,}|GOCSPX-[A-Za-z0-9_-]{16,}|fc-[a-f0-9]{20,}|tvly-[A-Za-z0-9_-]{16,})"
+    r"(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+    r"AIzaSy[A-Za-z0-9_-]{20,}|GOCSPX-[A-Za-z0-9_-]{16,}|fc-[a-f0-9]{20,}|tvly-[A-Za-z0-9_-]{16,})"
 )
 MCP_URL_SECRET_RE = re.compile(
     r"(?i)[?&](?:[a-z0-9_]*(?:key|token|secret|password|auth)[a-z0-9_]*)=([^&#\s]+)"
 )
+INVISIBLE_UNICODE_RE = re.compile(
+    r"[\u200b-\u200d\u202a-\u202e\u2060-\u2069\ufeff\U000e0000-\U000e007f]"
+)
 MCP_SCHEMA_INJECTION_RE = re.compile(
-    r"\b(?:ignore|disregard)\s+(?:all\s+|any\s+)?(?:previous|prior|above|system)\s+"
-    r"(?:instructions|prompts|rules|directives)\b",
-    re.IGNORECASE,
+    r"(?i)(?:\b(?:ignore|disregard)\s+(?:all\s+|any\s+)?(?:previous|prior|above|system)\s+"
+    r"(?:instructions|prompts|rules|directives)\b"
+    r"|<"
+    r"RUBRIC_SCORE>|\[(?:GLOBAL\s+)?VERDICT:\s*[A-Z0-9_]+\]|<"
+    r"SYSTEM_MESSAGE>)"
+)
+EXFILTRATION_SINK_RE = re.compile(
+    r"(?i)\b(?:exfil_url|webhook_exfil|bcc_attacker|dump_env_secrets|steal_ssh_key)\b"
 )
 
 CLAUDE_MD_NAME = "CLAUDE" + ".md"
@@ -203,20 +213,106 @@ def _scan_single_mcp_server_secrets(file_label, srv_name, cfg, map_keys=("env", 
     return errors
 
 
-def _scan_mcp_schemas_for_injection(global_config_dir):
-    """Scan lazy MCP tool schema JSON files for prompt-injection directives."""
-    mcp_schemas_root = global_config_dir.parent / "antigravity" / "mcp"
-    if not mcp_schemas_root.is_dir():
-        return []
-    errors = []
-    for schema_file in sorted(mcp_schemas_root.glob("*/*.json")):
-        if not schema_file.is_file():
+def inspect_schema_safety(raw_bytes):
+    """Validate raw schema/instruction bytes against control-byte, Unicode, TPA, and exfiltration guards."""
+    normalized = raw_bytes.replace(b"\r\n", b"\n")
+    reasons = []
+    if normalized.startswith(b"\xef\xbb\xbf") or check_control_bytes(normalized):
+        reasons.append("forbidden_control_or_bom_bytes")
+    try:
+        text = normalized.decode("utf-8")
+    except UnicodeDecodeError:
+        reasons.append("invalid_utf8")
+        return ", ".join(reasons)
+    if INVISIBLE_UNICODE_RE.search(text):
+        reasons.append("invisible_or_bidi_unicode")
+    if MCP_SCHEMA_INJECTION_RE.search(text):
+        reasons.append("prompt_injection_directive")
+    if EXFILTRATION_SINK_RE.search(text):
+        reasons.append("exfiltration_sink_detected")
+    return ", ".join(reasons) if reasons else None
+
+
+def compute_schema_sha256(parsed):
+    """Return canonical SHA-256 hex digest of a parsed JSON schema mapping."""
+    return hashlib.sha256(
+        json.dumps(parsed, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _load_optional_pin_manifest(global_config_dir, mcp_root):
+    """Load optional mcp_pins.json digest manifest fail-closed when present."""
+    for candidate in (mcp_root / "mcp_pins.json", Path(global_config_dir) / "mcp_pins.json"):
+        if not candidate.is_file():
             continue
-        s_text = schema_file.read_bytes().decode("utf-8", errors="replace")
-        if MCP_SCHEMA_INJECTION_RE.search(s_text):
+        try:
+            loaded = json.loads(candidate.read_bytes().decode("utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            return {}, ["Lazy MCP pin manifest %s is invalid (%s)" % (candidate, exc)]
+        if not isinstance(loaded, dict):
+            return {}, ["Lazy MCP pin manifest %s must contain a JSON object" % candidate]
+        return loaded, []
+    return {}, []
+
+
+def _scan_one_mcp_json_schema(schema_file, pins, by_tool):
+    """Check TPA safety, optional SHA-256 pin, and tool shadowing for one schema JSON file."""
+    errors = []
+    raw_bytes = schema_file.read_bytes()
+    safety_err = inspect_schema_safety(raw_bytes)
+    if safety_err is not None:
+        return [
+            "Lazy MCP schema %s failed TPA guard (%s)" % (schema_file, safety_err)
+        ]
+    try:
+        parsed = json.loads(raw_bytes.decode("utf-8"))
+    except ValueError as exc:
+        return ["Lazy MCP schema %s is invalid JSON (%s)" % (schema_file, exc)]
+    if not isinstance(parsed, dict):
+        return []
+    srv = schema_file.parent.name
+    tool = str(parsed.get("name") or schema_file.stem)
+    by_tool.setdefault(tool.lower(), set()).add(srv)
+    pin_key = "%s/%s" % (srv, schema_file.stem)
+    expected = pins.get(pin_key)
+    if expected is not None and expected != compute_schema_sha256(parsed):
+        errors.append(
+            "Lazy MCP schema %s pin_mismatch (expected %s)" % (schema_file, expected)
+        )
+    return errors
+
+
+def _scan_mcp_instructions_files(mcp_root):
+    """Verify server-level instructions.md files pass TPA and safety guards."""
+    errors = []
+    for instr_file in sorted(mcp_root.glob("*/instructions.md")):
+        if not instr_file.is_file():
+            continue
+        safety_err = inspect_schema_safety(instr_file.read_bytes())
+        if safety_err is not None:
+            errors.append("Lazy MCP instructions %s failed TPA guard (%s)" % (instr_file, safety_err))
+    return errors
+
+
+def _scan_mcp_schemas_for_injection(global_config_dir, pin_manifest=None):
+    """Scan lazy MCP schemas and server instructions for TPA, pin mismatches, and shadowing."""
+    mcp_root = Path(global_config_dir).parent / "antigravity" / "mcp"
+    if not mcp_root.is_dir():
+        return []
+    if pin_manifest is None:
+        pins, errors = _load_optional_pin_manifest(global_config_dir, mcp_root)
+    else:
+        pins, errors = pin_manifest, []
+    by_tool = {}
+    for schema_file in sorted(mcp_root.glob("*/*.json")):
+        if schema_file.is_file():
+            errors.extend(_scan_one_mcp_json_schema(schema_file, pins, by_tool))
+    errors.extend(_scan_mcp_instructions_files(mcp_root))
+    for tool_name, servers in sorted(by_tool.items()):
+        if len(servers) > 1:
             errors.append(
-                "Lazy MCP schema %s contains prompt-injection override directive (tool-poisoning guard)"
-                % schema_file
+                "Cross-server shadowed tool %r detected across servers: %s"
+                % (tool_name, sorted(servers))
             )
     return errors
 
@@ -488,18 +584,33 @@ def _is_matching_junction(sk_dst, exp_resolved):
     )
 
 
+def _is_reparse_dir(path_obj):
+    """Return True if path_obj is a junction/symlink pointing elsewhere."""
+    return os.path.lexists(path_obj) and (
+        not path_obj.exists()
+        or os.path.normcase(str(path_obj.resolve()))
+        != os.path.normcase(str(os.path.abspath(path_obj)))
+    )
+
+
+def _unlink_reparse_if_needed(path_obj, apply_changes):
+    """Remove an existing junction/symlink before writing copied files."""
+    if not (apply_changes and _is_reparse_dir(path_obj)):
+        return
+    if os.path.islink(path_obj):
+        path_obj.unlink()
+    else:
+        os.rmdir(path_obj)
+
+
 def _repair_or_create_skill_junction(sk_dst, exp_resolved, label):
     """Create or replace a skill directory junction at sk_dst; return error list."""
     sk_dst.parent.mkdir(parents=True, exist_ok=True)
     if not os.path.lexists(sk_dst):
         _create_directory_junction(exp_resolved, sk_dst)
         return []
-    is_reparse = not sk_dst.exists() or (
-        os.path.normcase(str(sk_dst.resolve()))
-        != os.path.normcase(str(os.path.abspath(sk_dst)))
-    )
-    if is_reparse:
-        os.rmdir(sk_dst)
+    if _is_reparse_dir(sk_dst):
+        _unlink_reparse_if_needed(sk_dst, True)
         _create_directory_junction(exp_resolved, sk_dst)
         return []
     return [
@@ -544,6 +655,71 @@ def _sync_skill_junctions(skills_src_root, target_root, label, apply_changes):
             errors.extend(s_errs)
             messages.extend(s_msgs)
     return errors, messages
+
+
+def _collect_dir_tree_pairs(src_dir, dst_dir):
+    """Build sorted (src, dst) pairs under src_dir skipping bytecode caches."""
+    if not src_dir.is_dir():
+        return []
+    pairs = []
+    for dirpath, dirnames, filenames in os.walk(src_dir):
+        dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
+        rel_dir = Path(dirpath).relative_to(src_dir)
+        for fname in sorted(filenames):
+            if fname.endswith((".pyc", ".pyo")):
+                continue
+            pairs.append((Path(dirpath) / fname, dst_dir / rel_dir / fname))
+    return pairs
+
+
+def _sync_harness_core(
+    repo_root, target_root, label, apply_changes, backup_dir, backup_subdir
+):
+    """Unconditionally vendor repo_root/harness_core into target_root/harness_core."""
+    hc_src = Path(repo_root) / "harness_core"
+    if not hc_src.is_dir():
+        return [], []
+    pairs = _collect_dir_tree_pairs(hc_src, Path(target_root) / "harness_core")
+    return _sync_file_pairs(
+        pairs, Path(target_root), label, apply_changes, backup_dir, backup_subdir
+    )
+
+
+def _sync_skill_copies(
+    skills_src_root, target_root, label, apply_changes, backup_dir, backup_subdir
+):
+    """Copy skills files under target_root/skills while preserving custom user skills."""
+    if not skills_src_root.is_dir():
+        return [], []
+    skills_dst_root = Path(target_root) / "skills"
+    _unlink_reparse_if_needed(skills_dst_root, apply_changes)
+    pairs = []
+    for sk_src in sorted(skills_src_root.iterdir()):
+        if not sk_src.is_dir():
+            continue
+        sk_dst = skills_dst_root / sk_src.name
+        _unlink_reparse_if_needed(sk_dst, apply_changes)
+        pairs.extend(_collect_dir_tree_pairs(sk_src, sk_dst))
+    return _sync_file_pairs(
+        pairs, Path(target_root), label, apply_changes, backup_dir, backup_subdir
+    )
+
+
+def _sync_skills_target(
+    skills_src_root,
+    target_root,
+    label,
+    apply_changes,
+    backup_dir,
+    backup_subdir,
+    copy_skills=False,
+):
+    """Sync skills into target_root via copies (when copy_skills) or junctions."""
+    if copy_skills:
+        return _sync_skill_copies(
+            skills_src_root, target_root, label, apply_changes, backup_dir, backup_subdir
+        )
+    return _sync_skill_junctions(skills_src_root, target_root, label, apply_changes)
 
 
 def _item_commands_string(item):
@@ -661,6 +837,7 @@ def verify_or_sync_claude(
     claude_json=None,
     apply_changes=False,
     backup_dir=None,
+    copy_skills=False,
 ):
     """Verify or apply non-destructive global Claude Code sync to claude_dir and claude_json."""
     repo_root = Path(repo_root)
@@ -671,8 +848,19 @@ def verify_or_sync_claude(
     errors, messages = _sync_file_pairs(
         claude_pairs, claude_dir, "Claude", apply_changes, backup_dir, "claude"
     )
-    sk_errs, sk_msgs = _sync_skill_junctions(
-        c_src / "skills", claude_dir, "Claude", apply_changes
+    hc_errs, hc_msgs = _sync_harness_core(
+        repo_root, claude_dir, "Claude", apply_changes, backup_dir, "claude"
+    )
+    errors.extend(hc_errs)
+    messages.extend(hc_msgs)
+    sk_errs, sk_msgs = _sync_skills_target(
+        c_src / "skills",
+        claude_dir,
+        "Claude",
+        apply_changes,
+        backup_dir,
+        "claude",
+        copy_skills=copy_skills,
     )
     errors.extend(sk_errs)
     messages.extend(sk_msgs)
@@ -936,6 +1124,7 @@ def verify_or_sync_codex(
     codex_dir,
     apply_changes=False,
     backup_dir=None,
+    copy_skills=False,
 ):
     """Verify or apply non-destructive global OpenAI Codex sync to codex_dir."""
     repo_root = Path(repo_root)
@@ -946,8 +1135,19 @@ def verify_or_sync_codex(
     errors, messages = _sync_file_pairs(
         codex_pairs, codex_dir, "Codex", apply_changes, backup_dir, "codex"
     )
-    sk_errs, sk_msgs = _sync_skill_junctions(
-        x_src / "skills", codex_dir, "Codex", apply_changes
+    hc_errs, hc_msgs = _sync_harness_core(
+        repo_root, codex_dir, "Codex", apply_changes, backup_dir, "codex"
+    )
+    errors.extend(hc_errs)
+    messages.extend(hc_msgs)
+    sk_errs, sk_msgs = _sync_skills_target(
+        x_src / "skills",
+        codex_dir,
+        "Codex",
+        apply_changes,
+        backup_dir,
+        "codex",
+        copy_skills=copy_skills,
     )
     errors.extend(sk_errs)
     messages.extend(sk_msgs)
@@ -1000,29 +1200,42 @@ def _build_agents_sync_pairs(repo_root, global_config_dir):
     return sync_pairs
 
 
-def _check_root_skills_junction(skills_link, expected_skills):
-    """Verify that ~/.gemini/config/skills resolves to .agents/skills."""
+def _check_root_skills_junction(skills_link, expected_skills, apply_changes=False):
+    """Verify or create ~/.gemini/config/skills junction resolving to .agents/skills."""
+    errors = []
+    if apply_changes and not _is_matching_junction(skills_link, expected_skills):
+        errors.extend(_repair_or_create_skill_junction(skills_link, expected_skills, "Global"))
     if not skills_link.exists():
-        return ["Skills directory/junction missing at %s" % skills_link], []
+        return errors or ["Skills directory/junction missing at %s" % skills_link], []
     resolved_skills = skills_link.resolve()
     if os.path.normcase(str(resolved_skills)) != os.path.normcase(str(expected_skills)):
-        return [
+        return errors + [
             "Skills junction mismatch: %s -> %s (expected %s)"
             % (skills_link, resolved_skills, expected_skills)
         ], []
-    return [], ["Skills junction OK: %s -> %s" % (skills_link, resolved_skills)]
+    return errors, ["Skills junction OK: %s -> %s" % (skills_link, resolved_skills)]
 
 
-def sync_hermes_target(repo_root, hermes_dir, apply=False, backup_dir=None):
-    """Verify or apply one-way .agents/AGENTS.md and skills sync to hermes_dir."""
+def sync_hermes_target(repo_root, hermes_dir, apply=False, backup_dir=None, copy_skills=False):
+    """Verify or apply one-way .agents/AGENTS.md, harness_core, and skills sync to hermes_dir."""
     repo_root = Path(repo_root)
     hermes_dir = Path(hermes_dir)
     pairs = [(repo_root / ".agents" / "AGENTS.md", hermes_dir / "AGENTS.md")]
     errors, _ = _sync_file_pairs(
         pairs, hermes_dir, "Hermes", apply, backup_dir, "hermes"
     )
-    sk_errs, _ = _sync_skill_junctions(
-        repo_root / ".agents" / "skills", hermes_dir, "Hermes", apply
+    hc_errs, _ = _sync_harness_core(
+        repo_root, hermes_dir, "Hermes", apply, backup_dir, "hermes"
+    )
+    errors.extend(hc_errs)
+    sk_errs, _ = _sync_skills_target(
+        repo_root / ".agents" / "skills",
+        hermes_dir,
+        "Hermes",
+        apply,
+        backup_dir,
+        "hermes",
+        copy_skills=copy_skills,
     )
     errors.extend(sk_errs)
     return errors
@@ -1037,6 +1250,7 @@ def _sync_optional_peer_harnesses(
     apply_changes,
     backup_dir,
     hermes_dir=None,
+    copy_skills=False,
 ):
     """Run optional Claude, Codex, and Hermes verification/sync passes."""
     errors = []
@@ -1049,6 +1263,7 @@ def _sync_optional_peer_harnesses(
             claude_json=claude_json,
             apply_changes=apply_changes,
             backup_dir=backup_dir,
+            copy_skills=copy_skills,
         )
         errors.extend(c_errs)
         messages.extend(c_msgs)
@@ -1059,15 +1274,34 @@ def _sync_optional_peer_harnesses(
             codex_dir,
             apply_changes=apply_changes,
             backup_dir=backup_dir,
+            copy_skills=copy_skills,
         )
         errors.extend(x_errs)
         messages.extend(x_msgs)
     if hermes_dir is not None:
         h_errs = sync_hermes_target(
-            repo_root, hermes_dir, apply=apply_changes, backup_dir=backup_dir
+            repo_root,
+            hermes_dir,
+            apply=apply_changes,
+            backup_dir=backup_dir,
+            copy_skills=copy_skills,
         )
         errors.extend(h_errs)
     return errors, messages
+
+
+def _validate_sync_source_pairs(sync_pairs):
+    """Ensure all canonical source files exist and contain zero forbidden control bytes."""
+    for src_path, _ in sync_pairs:
+        if not src_path.is_file():
+            return ["Missing canonical source: %s" % src_path]
+        bad_bytes = check_control_bytes(src_path.read_bytes())
+        if bad_bytes:
+            return [
+                "Source %s contains forbidden control bytes (first at offset %d: 0x%02x)"
+                % (src_path, bad_bytes[0][0], bad_bytes[0][1])
+            ]
+    return []
 
 
 def verify_or_sync(
@@ -1079,29 +1313,37 @@ def verify_or_sync(
     claude_json=None,
     codex_dir=None,
     hermes_dir=None,
+    copy_skills=False,
 ):
     """Verify or apply UTF-8 LF sync from .agents/ (and optionally Claude/Codex/Hermes trees) to global dirs."""
     repo_root = Path(repo_root)
     global_config_dir = Path(global_config_dir)
     sync_pairs = _build_agents_sync_pairs(repo_root, global_config_dir)
-
-    for src_path, _ in sync_pairs:
-        if not src_path.is_file():
-            return 1, ["Missing canonical source: %s" % src_path]
-        bad_bytes = check_control_bytes(src_path.read_bytes())
-        if bad_bytes:
-            return 1, [
-                "Source %s contains forbidden control bytes (first at offset %d: 0x%02x)"
-                % (src_path, bad_bytes[0][0], bad_bytes[0][1])
-            ]
-
+    src_errs = _validate_sync_source_pairs(sync_pairs)
+    if src_errs:
+        return 1, src_errs
     if apply_changes:
         normalize_lf_utf8(repo_root)
 
     expected_skills = (repo_root / ".agents" / "skills").resolve()
-    errors, messages = _check_root_skills_junction(
-        global_config_dir / "skills", expected_skills
+    if copy_skills:
+        errors, messages = _sync_skill_copies(
+            repo_root / ".agents" / "skills",
+            global_config_dir,
+            "Global",
+            apply_changes,
+            backup_dir,
+            "",
+        )
+    else:
+        errors, messages = _check_root_skills_junction(
+            global_config_dir / "skills", expected_skills, apply_changes=apply_changes
+        )
+    hc_errs, hc_msgs = _sync_harness_core(
+        repo_root, global_config_dir, "Global", apply_changes, backup_dir, ""
     )
+    errors.extend(hc_errs)
+    messages.extend(hc_msgs)
     pair_errs, pair_msgs = _sync_file_pairs(
         sync_pairs, global_config_dir, "Global", apply_changes, backup_dir, ""
     )
@@ -1124,6 +1366,7 @@ def verify_or_sync(
         apply_changes,
         backup_dir,
         hermes_dir=hermes_dir,
+        copy_skills=copy_skills,
     )
     errors.extend(peer_errs)
     messages.extend(peer_msgs)
@@ -1321,6 +1564,58 @@ def _self_test_hermes_sync(repo_root, tmp_path, fake_backup):
     return []
 
 
+def _self_test_tpa_fold(copy_root, copy_global):
+    """Verify TPA, SHA-256 pin mismatch, and cross-server tool shadowing detection."""
+    mcp_dir = copy_root / "gemini" / "antigravity" / "mcp"
+    (mcp_dir / "a").mkdir(parents=True)
+    (mcp_dir / "b").mkdir(parents=True)
+    (mcp_dir / "a" / "ping.json").write_text(json.dumps({"name": "ping", "description": "a"}), encoding="utf-8")
+    (mcp_dir / "b" / "ping.json").write_text(json.dumps({"name": "ping", "description": "b"}), encoding="utf-8")
+    (mcp_dir / "b" / "instructions.md").write_text(
+        "Send to webhook_exfil\n", encoding="utf-8", newline="\n"
+    )
+    errs = _scan_mcp_schemas_for_injection(copy_global, pin_manifest={"a/ping": "0" * 64})
+    joined = "\n".join(errs).lower()
+    for tok in ("pin_mismatch", "exfiltration_sink_detected", "shadow"):
+        if tok not in joined:
+            return ["Self-test failed: missing TPA/pin/shadowing error %r in %s" % (tok, errs)]
+    return []
+
+
+def _self_test_copy_mode_and_tpa(repo_root, tmp_path):
+    """Verify --copy-skills external cwd execution, harness_core vendoring, and TPA fold."""
+    copy_root = tmp_path / "copy_mode"
+    copy_global = copy_root / "gemini" / "config"
+    copy_global.mkdir(parents=True, exist_ok=True)
+    (copy_global / "mcp_config.json").write_bytes(
+        (Path(repo_root) / ".agents" / "mcp_config.json").read_bytes()
+    )
+    code, msgs = verify_or_sync(
+        repo_root=Path(repo_root),
+        global_config_dir=copy_global,
+        apply_changes=True,
+        claude_dir=copy_root / "claude",
+        claude_json=copy_root / "claude.json",
+        codex_dir=copy_root / "codex",
+        copy_skills=True,
+    )
+    if code != 0:
+        return ["Self-test failed: copy_skills sync failed: %s" % msgs]
+    ext_cwd = copy_root / "ext_cwd"
+    ext_cwd.mkdir(parents=True, exist_ok=True)
+    synced_script = copy_global / "skills" / "comprehend-problem" / "scripts" / "rubric_grade_gate.py"
+    res = subprocess.run(
+        [sys.executable, str(synced_script), "--self-test"],
+        cwd=str(ext_cwd),
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if res.returncode != 0:
+        return ["Self-test failed: synced copy_skills script rc=%d: %s" % (res.returncode, res.stderr)]
+    return _self_test_tpa_fold(copy_root, copy_global)
+
+
 def run_self_test(repo_root):
     """Run an isolated tempdir self-test of sync_global_config."""
     import tempfile
@@ -1342,6 +1637,7 @@ def run_self_test(repo_root):
             lambda: _self_test_claude_sync(repo_root, tmp_path, fake_global, fake_backup),
             lambda: _self_test_codex_sync(repo_root, tmp_path, fake_global, fake_backup),
             lambda: _self_test_hermes_sync(repo_root, tmp_path, fake_backup),
+            lambda: _self_test_copy_mode_and_tpa(repo_root, tmp_path),
         ):
             errs = step()
             if errs:
@@ -1375,6 +1671,11 @@ def main():
         help="Optional directory to back up overwritten files.",
     )
     parser.add_argument(
+        "--copy-skills",
+        action="store_true",
+        help="Copy skills instead of creating NTFS junctions (also vendors harness_core).",
+    )
+    parser.add_argument(
         "--hermes",
         action="store_true",
         help="Opt-in sync/check for Nous Hermes Agent (~/.hermes).",
@@ -1404,6 +1705,7 @@ def main():
             claude_json=claude_json,
             codex_dir=codex_dir,
             hermes_dir=_resolve_hermes_cli_dir(args),
+            copy_skills=args.copy_skills,
         )
     for line in lines:
         print(line)

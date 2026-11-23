@@ -243,7 +243,7 @@ class TestWave0Fixes(unittest.TestCase):
             "w0_lz3_tr",
             REPO_ROOT / ".agents" / "skills" / "comprehend-problem" / "scripts" / "logical_z3_polyfill.py",
         )
-        with mock.patch.object(lz3, "_MAX_TEMPORAL_STATES", 5):
+        with mock.patch.object(getattr(lz3, "_impl", lz3), "_MAX_TEMPORAL_STATES", 5):
             trunc_res = lz3.solve_spec(
                 {
                     "variables": {"state": list(range(10)), "next_state": list(range(10))},
