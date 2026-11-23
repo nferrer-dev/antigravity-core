@@ -69,6 +69,9 @@ class TestWave1Consolidation(unittest.TestCase):
         self.assertTrue((hc_dir / "__init__.py").is_file(), "Missing harness_core/__init__.py")
         self.assertTrue((hc_dir / "validate_core.py").is_file(), "Missing harness_core/validate_core.py")
         self.assertTrue((hc_dir / "contract_schema.json").is_file(), "Missing harness_core/contract_schema.json")
+        gitattr = (REPO_ROOT / ".gitattributes").read_text(encoding="utf-8")
+        self.assertIn("harness_core/** text eol=lf", gitattr)
+        self.assertIn("pyproject.toml text eol=lf", gitattr)
         for mod_name in HARNESS_CORE_MODULES:
             self.assertTrue((hc_dir / f"{mod_name}.py").is_file(), f"Missing harness_core/{mod_name}.py")
 
