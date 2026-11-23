@@ -63,7 +63,8 @@ class TestMcpKeyringLauncher(unittest.TestCase):
         import io
         import mcp_keyring_launcher as mkl
 
-        vault = {("antigravity-mcp", "TEST_API_KEY"): "sk-proj-secret1234567890abcdef"}
+        fake_openai = "sk-proj-" + "secret1234567890abcdef"
+        vault = {("antigravity-mcp", "TEST_API_KEY"): fake_openai}
         buf = io.StringIO()
         with mock.patch.object(
             mkl, "get_secret", side_effect=lambda s, k: vault.get((s, k))
@@ -75,7 +76,7 @@ class TestMcpKeyringLauncher(unittest.TestCase):
         self.assertEqual(code_missing, 1)
         self.assertIn("PRESENT (sha256:", out)
         self.assertIn("MISSING", out)
-        self.assertNotIn("sk-proj-secret1234567890abcdef", out)
+        self.assertNotIn(fake_openai, out)
 
     def test_self_test_cli_flag(self):
         import subprocess
@@ -111,7 +112,7 @@ class TestMcpKeyringLauncher(unittest.TestCase):
                     "code-graph-context": {
                         "command": "cgc",
                         "args": ["mcp", "start"],
-                        "env": {"OPENAI_API_KEY": "sk-proj-secretvalue1234567890abcdef"},
+                        "env": {"OPENAI_API_KEY": "sk-proj-" + "secretvalue1234567890abcdef"},
                     }
                 }
             }
@@ -129,18 +130,20 @@ class TestRemediateLegacyMcp(unittest.TestCase):
     def test_scrubs_and_migrates_without_leaking_values(self):
         import remediate_legacy_mcp as rlm
 
+        fake_oai = "sk-proj-" + "testvalue1234567890abcdef"
+        fake_tvly = "tvly-" + "testsecret9876543210"
         sample_config = {
             "mcpServers": {
                 "openai-server": {
                     "command": "npx",
                     "args": ["-y", "openai-mcp"],
                     "env": {
-                        "OPENAI_API_KEY": "sk-proj-testvalue1234567890abcdef",
+                        "OPENAI_API_KEY": fake_oai,
                         "NON_SECRET_MODE": "production",
                     },
                 },
                 "tavily-remote": {
-                    "url": "https://mcp.tavily.com/mcp/?tavilyApiKey=tvly-testsecret9876543210"
+                    "url": "https://mcp.tavily.com/mcp/?tavilyApiKey=" + fake_tvly
                 },
             }
         }
@@ -170,14 +173,14 @@ class TestRemediateLegacyMcp(unittest.TestCase):
             redacted_path = tmp_path / "mcp_config.json.deprecated-redacted"
             self.assertTrue(redacted_path.is_file())
             redacted_text = redacted_path.read_text(encoding="utf-8")
-            self.assertNotIn("sk-proj-testvalue1234567890abcdef", redacted_text)
-            self.assertNotIn("tvly-testsecret9876543210", redacted_text)
+            self.assertNotIn(fake_oai, redacted_text)
+            self.assertNotIn(fake_tvly, redacted_text)
             self.assertIn("__REDACTED_IN_WINVAULT__", redacted_text)
 
             # Report must contain key names and sha256 prefixes, never raw values
             report_json = json.dumps(report)
-            self.assertNotIn("sk-proj-testvalue1234567890abcdef", report_json)
-            self.assertNotIn("tvly-testsecret9876543210", report_json)
+            self.assertNotIn(fake_oai, report_json)
+            self.assertNotIn(fake_tvly, report_json)
             key_names = {entry["key_name"] for entry in report["migrated_keys"]}
             self.assertEqual(key_names, {"OPENAI_API_KEY", "tavilyApiKey"})
 

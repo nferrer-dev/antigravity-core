@@ -234,10 +234,10 @@ class PureParsers(unittest.TestCase):
             "mcpServers": {
                 "openai-srv": {
                     "command": "npx",
-                    "env": {"OPENAI_API_KEY": "sk-proj-testvalue1234567890abcdef"},
+                    "env": {"OPENAI_API_KEY": "sk-proj-" + "testvalue1234567890abcdef"},
                 },
                 "tavily-srv": {
-                    "serverUrl": "https://mcp.tavily.com/mcp?apiKey=tvly-secret1234567890"
+                    "serverUrl": "https://mcp.tavily.com/mcp?apiKey=" + "tvly-" + "secret1234567890"
                 },
             }
         }

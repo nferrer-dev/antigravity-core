@@ -6,7 +6,6 @@ behavioral hook/Starlark verification), and Meta (self-audit, coverage,
 split-literal invariant, fail-closed injection).
 """
 import ast
-import base64
 import json
 import os
 import shutil
@@ -245,7 +244,17 @@ class LiveTree(unittest.TestCase):
             self.assertEqual(res_egress_taint.returncode, 2)
             self.assertIn("untrusted-web-egress-taint", res_egress_taint.stderr)
 
-        # 5. Destructive git/shell commands & SSRF blocked
+        # 5. Destructive git/shell commands & SSRF blocked (+ telemetry column order check)
+        with tempfile.TemporaryDirectory() as tel_tmp:
+            tel_root = Path(tel_tmp)
+            (tel_root / ".codex" / "telemetry").mkdir(parents=True, exist_ok=True)
+            res_reset = self._run_codex_brc_guard(
+                {"cwd": str(tel_root), "tool_name": "Bash", "tool_input": {"command": "git reset --hard HEAD~1"}}
+            )
+            self.assertEqual(res_reset.returncode, 2)
+            tel_txt = (tel_root / ".codex" / "telemetry" / "agentic_telemetry.md").read_text(encoding="utf-8")
+            self.assertIn("| PreToolUse Guard (git-reset-hard-protected-branch) | deny |", tel_txt)
+
         for bad_cmd in (
             "git push --force origin main",
             "git reset --hard HEAD~1",
@@ -330,6 +339,19 @@ class LiveTree(unittest.TestCase):
         self.assertIn("code-graph-context", parsed_cfg.get("mcp_servers", {}))
         self.assertNotIn("cortex", parsed_cfg.get("mcp_servers", {}))
         self.assertIn("# [mcp_servers.cortex]", cfg_raw)
+        with tempfile.TemporaryDirectory() as cfg_tmp:
+            fake_root = Path(cfg_tmp)
+            shutil.copytree(REPO_ROOT / ".codex", fake_root / ".codex")
+            ag_sk = fake_root / ("." + "agents") / "skills"
+            for sk_dir in (REPO_ROOT / ("." + "agents") / "skills").iterdir():
+                if sk_dir.is_dir():
+                    (ag_sk / sk_dir.name).mkdir(parents=True, exist_ok=True)
+                    (ag_sk / sk_dir.name / "SKILL.md").write_text("---\nname: x\n---\n", encoding="utf-8")
+            (fake_root / ".codex" / "config.toml").write_text(
+                "\n".join(cfg_raw.splitlines()[:-2]) + "\n", encoding="utf-8"
+            )
+            cfg_viols = vt.check_inv2_json_toml_rules(fake_root)
+            self.assertTrue(any("skills.config" in v for v in cfg_viols), cfg_viols)
 
         # 2. CODEX.md has inline Step 0 (Stage 0 Epistemic Comprehension Router)
         codex_md = (REPO_ROOT / "CODEX.md").read_text(encoding="utf-8")

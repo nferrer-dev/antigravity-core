@@ -15,6 +15,7 @@ Usage:
 """
 import argparse
 import hashlib
+import json
 import math
 import re
 import shutil
@@ -22,7 +23,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Built-in vendor token rules (assembled so self-scans never trigger false positives)
+# Built-in vendor token rules (19 canonical rules shared with factory_state.py)
 SECRET_RULES = (
     ("openai-api-key", re.compile(r"\bsk-(?:proj|svcacct|live)-[A-Za-z0-9_-]{20,}\b")),
     ("anthropic-api-key", re.compile(r"\bsk-ant-api03-[A-Za-z0-9_-]{20,}\b")),
@@ -39,6 +40,9 @@ SECRET_RULES = (
     ("npm-access-token", re.compile(r"\bnpm_[A-Za-z0-9]{36}\b")),
     ("pypi-upload-token", re.compile(r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}\b")),
     ("sendgrid-api-key", re.compile(r"\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b")),
+    ("url-userinfo", re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@'\"]+:[^\s/@'\"]+@")),
+    ("bearer", re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._-]{16,}")),
+    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")),
     ("Private-Key-Header", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----")),
 )
 
@@ -54,8 +58,7 @@ SAFE_PLACEHOLDERS = {
     "REPLACE_ME",
     "EXAMPLE_TOKEN",
 }
-_PLACEHOLDER_SUBSTRINGS = ("REDACTED", "PLACEHOLDER", "EXAMPLE", "TEST")
-_SELF_SCAN_EXCLUDED_SUFFIXES = ("secret_scan.py", "test_mcp_keyring_launcher.py")
+_PLACEHOLDER_SUBSTRINGS = ("REDACTED", "PLACEHOLDER", "EXAMPLE")
 
 
 def shannon_entropy(text):
@@ -166,40 +169,105 @@ def _iter_scannable_files(raw_p, skip_dirs):
             yield child
 
 
-def scan_files(paths):
-    """Scan a list of file or directory paths."""
+def _find_external_scanner():
+    """Return (tool_name, binary_path) for betterleaks or gitleaks, or (None, None)."""
+    for name in ("betterleaks", "gitleaks"):
+        found = shutil.which(name)
+        if found:
+            return name, found
+    return None, None
+
+
+def _run_external_dir_scan(paths):
+    """Run betterleaks dir or gitleaks dir on target paths when installed on PATH."""
+    engine, binary = _find_external_scanner()
+    if not binary:
+        return [], "tool_unavailable", "stdlib-only"
     findings = []
+    for raw_p in paths:
+        res = subprocess.run(
+            [binary, "dir", str(raw_p), "--redact", "--no-banner"],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0:
+            findings.append(
+                {
+                    "location": str(raw_p),
+                    "rule": "%s-dir" % engine,
+                    "fingerprint": "redacted",
+                }
+            )
+    return findings, "ok", engine
+
+
+def scan_files_with_status(paths):
+    """Scan paths via external scanner + stdlib rules and return findings + status receipt."""
+    ext_findings, status, engine = _run_external_dir_scan(paths)
+    findings = list(ext_findings)
     skip_dirs = {".git", "__pycache__", "node_modules", ".venv"}
     for raw_p in paths:
         for child in _iter_scannable_files(raw_p, skip_dirs):
             findings.extend(_scan_single_file(child))
-    return findings
+    return {"findings": findings, "scanner_status": status, "scanner_engine": engine}
 
 
-def _is_excluded_scanner_path(path_str):
-    """Return True if path_str refers to secret_scan.py or its launcher unit test."""
-    norm = str(path_str).replace("\\", "/")
-    return any(norm.endswith(sfx) for sfx in _SELF_SCAN_EXCLUDED_SUFFIXES)
+def scan_files(paths):
+    """Scan a list of file or directory paths."""
+    return scan_files_with_status(paths)["findings"]
+
+
+_BINARY_SCAN_SUFFIXES = frozenset(
+    {
+        ".bin", ".exe", ".dll", ".so", ".dylib", ".pyc", ".pyo",
+        ".png", ".jpg", ".jpeg", ".gif", ".ico", ".bmp", ".webp",
+        ".pdf", ".zip", ".gz", ".tar", ".xz", ".7z",
+        ".woff", ".woff2", ".sqlite", ".db", ".wasm", ".o", ".obj", ".lib", ".a",
+    }
+)
+_TEXT_SCAN_SUFFIXES = frozenset(
+    {
+        ".py", ".pyi", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",
+        ".ps1", ".psm1", ".sh", ".bash", ".zsh", ".bat", ".cmd",
+        ".env", ".json", ".toml", ".yaml", ".yml", ".ini", ".cfg", ".conf",
+        ".md", ".txt", ".xml", ".html", ".css", ".sql", ".rules", ".tmpl",
+        ".go", ".rs", ".java", ".kt", ".dart", ".c", ".h", ".cpp", ".hpp",
+    }
+)
+
+
+def _decode_scannable_bytes(path, raw):
+    """Decode text or UTF-16 BOM payloads while skipping genuine binary artifacts."""
+    suffix = path.suffix.lower()
+    if suffix in _BINARY_SCAN_SUFFIXES:
+        return None
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace").replace("\x00", "")
+    is_text = suffix in _TEXT_SCAN_SUFFIXES or path.name.startswith(".env")
+    if b"\x00" in raw and not is_text:
+        return None
+    return raw.replace(b"\x00", b"").decode("utf-8", errors="replace")
 
 
 def _scan_single_file(path):
-    """Scan a single file on disk unless excluded by self-scan rules."""
-    if _is_excluded_scanner_path(path):
-        return []
+    """Scan a single non-binary file on disk."""
     try:
-        text = path.read_bytes().decode("utf-8", errors="replace")
+        raw = path.read_bytes()
     except OSError:
+        return []
+    text = _decode_scannable_bytes(path, raw)
+    if text is None:
         return []
     return scan_text(text, str(path))
 
 
-def _run_betterleaks_staged(repo_root):
-    """Run betterleaks on staged git changes if installed on PATH."""
-    betterleaks_bin = shutil.which("betterleaks")
-    if not betterleaks_bin:
-        return []
+def _run_external_staged_scan(repo_root):
+    """Run betterleaks or gitleaks on staged git changes if installed on PATH."""
+    engine, binary = _find_external_scanner()
+    if not binary:
+        return [], "tool_unavailable", "stdlib-only"
     res = subprocess.run(
-        [betterleaks_bin, "git", "--staged", "--redact", "--no-banner"],
+        [binary, "git", "--staged", "--redact", "--no-banner"],
         cwd=str(repo_root),
         capture_output=True,
         text=True,
@@ -208,11 +276,11 @@ def _run_betterleaks_staged(repo_root):
         return [
             {
                 "location": "git:staged",
-                "rule": "betterleaks-staged",
+                "rule": "%s-staged" % engine,
                 "fingerprint": "redacted",
             }
-        ]
-    return []
+        ], "ok", engine
+    return [], "ok", engine
 
 
 def _parse_staged_diff_lines(diff_stdout):
@@ -227,15 +295,15 @@ def _parse_staged_diff_lines(diff_stdout):
             m = re.search(r"\+(\d+)", raw_line)
             line_no = int(m.group(1)) if m else 1
         elif raw_line.startswith("+") and not raw_line.startswith("+++"):
-            if not _is_excluded_scanner_path(current_file):
-                findings.extend(scan_line(raw_line[1:], current_file, line_no))
+            findings.extend(scan_line(raw_line[1:], current_file, line_no))
             line_no += 1
     return findings
 
 
-def scan_staged(repo_root):
-    """Scan added lines in `git diff --cached` plus delegate to betterleaks if installed."""
-    findings = _run_betterleaks_staged(repo_root)
+def scan_staged_with_status(repo_root):
+    """Scan added lines in `git diff --cached` + external scanner with status receipt."""
+    ext_findings, status, engine = _run_external_staged_scan(repo_root)
+    findings = list(ext_findings)
     diff_res = subprocess.run(
         ["git", "diff", "--cached", "--unified=0", "--no-color"],
         cwd=str(repo_root),
@@ -245,7 +313,12 @@ def scan_staged(repo_root):
         errors="replace",
     )
     findings.extend(_parse_staged_diff_lines(diff_res.stdout))
-    return findings
+    return {"findings": findings, "scanner_status": status, "scanner_engine": engine}
+
+
+def scan_staged(repo_root):
+    """Scan added lines in `git diff --cached` plus delegate to betterleaks/gitleaks."""
+    return scan_staged_with_status(repo_root)["findings"]
 
 
 def run_self_test():
@@ -274,27 +347,49 @@ def run_self_test():
     return 0
 
 
+def _print_human_scan_report(findings, status):
+    """Print text findings and optional external-scanner unavailability notice."""
+    if status == "tool_unavailable":
+        sys.stderr.write("secret_scan: scanner_status=tool_unavailable (stdlib scan active)\n")
+    for f in findings:
+        print("SECRET-SCAN BLOCK [%s] at %s (%s)" % (f["rule"], f["location"], f["fingerprint"]))
+
+
+def _emit_scan_report(res, emit_json, strict_tools):
+    """Print scan findings or JSON receipt and return process exit code."""
+    findings = res["findings"]
+    status = res["scanner_status"]
+    strict_unavail = bool(strict_tools and status == "tool_unavailable")
+    if emit_json:
+        out_status = "BLOCKED" if findings else ("TOOL_UNAVAILABLE" if strict_unavail else "PASS")
+        payload = {
+            "status": out_status,
+            "scanner_status": status,
+            "scanner_engine": res["scanner_engine"],
+            "findings": findings,
+        }
+        print(json.dumps(payload, indent=2))
+    else:
+        _print_human_scan_report(findings, status)
+    return 1 if (findings or strict_unavail) else 0
+
+
 def main():
     parser = argparse.ArgumentParser(description="Pre-commit and file secret scanner.")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--staged", action="store_true", help="Scan staged git diff.")
     group.add_argument("--files", nargs="+", help="Scan explicit files or directories.")
     group.add_argument("--self-test", action="store_true", help="Run built-in self-test.")
+    parser.add_argument("--json", action="store_true", help="Emit structured JSON receipt.")
+    parser.add_argument("--strict-tools", action="store_true", help="Fail if external scanner is unavailable.")
     args = parser.parse_args()
 
     if args.self_test:
         return run_self_test()
 
     repo_root = Path(__file__).resolve().parents[2]
-    findings = scan_staged(repo_root) if args.staged else scan_files(args.files)
-    if findings:
-        for f in findings:
-            print(
-                "SECRET-SCAN BLOCK [%s] at %s (%s)"
-                % (f["rule"], f["location"], f["fingerprint"])
-            )
-        return 1
-    return 0
+    res = scan_staged_with_status(repo_root) if args.staged else scan_files_with_status(args.files)
+    return _emit_scan_report(res, args.json, args.strict_tools)
 
 
 if __name__ == "__main__":

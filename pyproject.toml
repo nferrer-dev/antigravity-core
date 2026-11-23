@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "antigravity-core"
+version = "0.1.0"
+description = "Cross-harness verification gates, lifecycle guards, and agent skill toolkit."
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+verify = [
+    "jsonschema>=4.20",
+    "tomlkit>=0.12",
+    "basedpyright>=1.40.2",
+    "pytest>=9.0",
+    "z3-solver>=5.4.1.0",
+    "crosshair-tool>=0.0.113",
+]
+lint = [
+    "ruff==0.15.14",
+    "deptry>=0.23",
+    "vulture>=2.14",
+]
+security = [
+    "pip-audit>=2.9",
+    "skills-ref",
+    "cisco-ai-skill-scanner>=2.2",
+    "cisco-ai-mcp-scanner>=1.0",
+]
+evals = [
+    "cosmic-ray>=8.9.0",
+    "agentdojo>=0.1",
+]
+
+[tool.setuptools]
+py-modules = []
+
+[tool.pytest.ini_options]
+testpaths = [".agents/tests", ".claude/tests", ".codex/tests"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+extend-exclude = ["scratch", "dist"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "C901"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 9
+
+[tool.ruff.lint.per-file-ignores]
+".agents/tests/validate_tree.py" = ["C901"]
+".claude/tests/validate_tree.py" = ["C901"]
+".codex/tests/validate_tree.py" = ["C901"]

@@ -26,3 +26,8 @@ repos:
         entry: python .agents/scripts/sync_global_config.py --check
         language: system
         pass_filenames: false
+      - id: antigravity-prompt-injection-tamper
+        name: Check Config Tampering (Prompt Injection & Linter Guard)
+        entry: python .agents/scripts/prompt_injection_scan.py --check-config-tamper
+        language: system
+        pass_filenames: false

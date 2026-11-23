@@ -30,14 +30,10 @@ IGNORED_DIRS = {
     ".pytest_cache",
     ".ruff_cache",
     "scratch",
-    "chroma_db",
-    "chroma_data",
-    "fpcalc_dir",
     ".next",
     "coverage",
     ".claude",
     "vendor",
-    "core",
     ".tmp",
 }
 _BRANCH_AST_TYPES = (
@@ -96,13 +92,27 @@ def _extract_call_name(call_node):
     return None
 
 
+def _record_import_from(node, imports):
+    """Record absolute or relative ImportFrom module target into imports set."""
+    if node.level <= 0:
+        if node.module:
+            imports.add(node.module)
+        return
+    dots = "." * node.level
+    if node.module:
+        imports.add(dots + node.module)
+    else:
+        for alias in node.names:
+            imports.add(dots + alias.name)
+
+
 def _record_ast_node(node, imports, classes, functions, calls, complexities):
     """Accumulate symbol and edge data from a single AST node."""
     if isinstance(node, ast.Import):
         for alias in node.names:
             imports.add(alias.name)
-    elif isinstance(node, ast.ImportFrom) and node.module:
-        imports.add(node.module)
+    elif isinstance(node, ast.ImportFrom):
+        _record_import_from(node, imports)
     elif isinstance(node, ast.ClassDef):
         classes.append(node.name)
     elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -142,6 +152,22 @@ def parse_file(filepath):
     }
 
 
+def _resolve_relative_target(source_rel, raw_target):
+    """Resolve a leading-dot relative import target against source_rel."""
+    if not raw_target.startswith("."):
+        return raw_target
+    stripped = raw_target.lstrip(".")
+    level = len(raw_target) - len(stripped)
+    src_parts = Path(source_rel).parent.parts
+    up = max(0, level - 1)
+    if up > len(src_parts):
+        return raw_target
+    base = list(src_parts[: len(src_parts) - up])
+    if stripped:
+        base.append(stripped)
+    return ".".join(base) if base else raw_target
+
+
 def _add_file_to_graph(rel_path, data, graph, symbol_to_files):
     """Add a parsed file node, its symbols, and its IMPORTS edges to graph."""
     for sym in list(data["functions"]) + list(data["classes"]):
@@ -161,7 +187,7 @@ def _add_file_to_graph(rel_path, data, graph, symbol_to_files):
         graph["edges"].append(
             {
                 "source": rel_path,
-                "target": imp,
+                "target": _resolve_relative_target(rel_path, imp),
                 "relation": "imports",
                 "type": "IMPORTS",
             }
@@ -227,12 +253,16 @@ def _build_mod_to_nodes(node_ids):
         dotted = ".".join(p.with_suffix("").parts)
         for m in (nid, p.stem, dotted):
             mod_to_nodes.setdefault(m, set()).add(nid)
+        if p.name == "__init__.py" and len(p.parts) >= 2:
+            mod_to_nodes.setdefault(".".join(p.parent.parts), set()).add(nid)
     return mod_to_nodes
 
 
 def _resolve_edge_targets(edge, mod_to_nodes):
     """Return matching target_nid set from mod_to_nodes for an edge."""
-    target_mod = edge["target"]
+    target_mod = _resolve_relative_target(edge.get("source", ""), edge["target"])
+    if "." in target_mod and target_mod in mod_to_nodes:
+        return set(mod_to_nodes[target_mod])
     targets = set()
     for candidate_mod in (target_mod, target_mod.split(".")[-1]):
         targets.update(mod_to_nodes.get(candidate_mod, ()))
@@ -252,9 +282,16 @@ def _build_reverse_importers(graph, node_ids):
 
 def _matches_changed_target(nid, norm_ch, ch_stem):
     """Return True if node ID nid directly matches or tests changed file norm_ch."""
-    if nid == norm_ch or nid.endswith("/" + norm_ch) or Path(nid).stem == ch_stem:
+    if nid == norm_ch or nid.endswith("/" + norm_ch):
         return True
-    return _is_test_file(nid) and Path(nid).stem in {"test_" + ch_stem, ch_stem + "_test"}
+    has_dir = "/" in norm_ch
+    if not has_dir and Path(nid).stem == ch_stem:
+        return True
+    if _is_test_file(nid) and Path(nid).stem in {"test_" + ch_stem, ch_stem + "_test"}:
+        if not has_dir:
+            return True
+        return Path(nid).parent == Path(norm_ch).parent or Path(nid).parts[0] == "tests"
+    return False
 
 
 def _seed_changed_nodes(node_ids, changed_files):
@@ -380,7 +417,7 @@ def _format_positional_args(args_obj):
     for i, a in enumerate(args_obj.args):
         if i >= default_start:
             def_node = args_obj.defaults[i - default_start]
-            parts.append("%s=%s" % (a.arg, ast.dump(def_node)))
+            parts.append("%s=%s" % (a.arg, ast.unparse(def_node)))
         else:
             parts.append(a.arg)
     return parts
@@ -393,7 +430,7 @@ def _format_keyword_args(args_obj):
         parts.append("*" + args_obj.vararg.arg)
     for a, kw_def in zip(args_obj.kwonlyargs, args_obj.kw_defaults):
         if kw_def is not None:
-            parts.append("%s=%s" % (a.arg, ast.dump(kw_def)))
+            parts.append("%s=%s" % (a.arg, ast.unparse(kw_def)))
         else:
             parts.append(a.arg)
     if args_obj.kwarg:

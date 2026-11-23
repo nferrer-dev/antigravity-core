@@ -14,6 +14,9 @@ Usage:
 
     # Launch an MCP server with secrets injected from WinVaultKeyring:
     python .agents/scripts/mcp_keyring_launcher.py --env OPENAI_API_KEY -- npx -y some-mcp
+
+    # Alternative encrypted dotenv/team-shared runtime injection (when SOPS is used):
+    # sops exec-env secrets.enc.yaml "npx -y some-mcp"
 """
 import argparse
 import getpass

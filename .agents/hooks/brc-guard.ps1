@@ -898,10 +898,13 @@ foreach ($evalCmd in $candidates) {
         }
     }
 
-    # Rule 3: git reset --hard on master or main
-    if ($evalCmd -match 'git\s+reset\s+(--\S+\s+)*--hard\b') {
-        if ($evalCmd -match '(^|[\s:/])(master|main)(\s|$|:)') {
-            Emit-Deny 'git-reset-hard-protected-branch' $evalCmd
+    # Rule 3: git reset --hard (segment-bounded; covers git -C . reset --hard, git.exe, flag reordering)
+    foreach ($seg in $segments) {
+        $s = $seg.Trim()
+        if ($s -eq '') { continue }
+        $segSearch = $s -match '^\s*(grep|rg|git\s+grep|findstr|Select-String|echo|cat|type|Get-Content|less|head|tail)\b'
+        if (-not $segSearch -and ($s -match '(^|[\s(])git(\.exe)?\b[^\r\n]*?\sreset\b[^\r\n]*?\s--hard\b')) {
+            Emit-Deny 'git-reset-hard-protected-branch' $s
         }
     }
 

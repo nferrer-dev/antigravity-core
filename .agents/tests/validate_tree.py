@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -488,6 +489,81 @@ MCP_URL_SECRET_RE = re.compile(
 MCP_USER_PATH_RE = re.compile(r"(?i)(?:[A-Z]:\\Users\\|/Users/|/home/)")
 
 
+_RB5_PKG_RUNNERS = frozenset({"npx", "npx.cmd", "uvx", "uvx.exe", "pipx", "pipx.exe"})
+_RB5_SHELL_WRAPPERS = frozenset(
+    {"cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe", "sh", "bash", "env"}
+)
+_RB5_WRAPPER_FLAGS = frozenset(
+    {"/c", "/k", "-c", "-command", "-noprofile", "-noninteractive", "-executionpolicy", "bypass"}
+)
+_RB5_SHELL_SPLIT_RE = re.compile(r"(&&|\|\||[;|&()\n])")
+
+
+def _cmd_basename(tok):
+    return tok.strip().strip("\"'").replace("\\", "/").rsplit("/", 1)[-1].lower()
+
+
+def _split_arg_segments(raw_tok):
+    segments = [[]]
+    for part in _RB5_SHELL_SPLIT_RE.split(raw_tok):
+        chunk = part.strip()
+        if not chunk:
+            continue
+        if _RB5_SHELL_SPLIT_RE.fullmatch(chunk):
+            if segments[-1]:
+                segments.append([])
+            continue
+        try:
+            words = [w.strip("\"'") for w in shlex.split(chunk, posix=False)]
+        except ValueError:
+            words = [w.strip("\"'") for w in chunk.split()]
+        segments[-1].extend(w for w in words if w)
+    return [seg for seg in segments if seg]
+
+
+def _extract_wrapped_pkg_invocations(command, args_val):
+    """Unwrap cmd/powershell/sh wrappers into all direct or chained npx/uvx/pipx invocations."""
+    base = _cmd_basename(command)
+    if base in _RB5_PKG_RUNNERS:
+        return [(base, list(args_val))]
+    if base not in _RB5_SHELL_WRAPPERS:
+        return []
+    segments = [[]]
+    for raw_arg in args_val:
+        parts = _split_arg_segments(raw_arg)
+        if not parts:
+            continue
+        segments[-1].extend(parts[0])
+        for extra_seg in parts[1:]:
+            segments.append(extra_seg)
+    invocations = []
+    for seg in segments:
+        filtered = [t for t in seg if t.lower() not in _RB5_WRAPPER_FLAGS]
+        for idx, tok in enumerate(filtered):
+            tok_base = _cmd_basename(tok)
+            if tok_base in _RB5_PKG_RUNNERS:
+                invocations.append((tok_base, filtered[idx + 1 :]))
+    return invocations
+
+
+def _first_pkg_arg(runner_args):
+    expect_pkg = False
+    for raw in runner_args:
+        arg = raw.strip()
+        if not arg:
+            continue
+        if expect_pkg:
+            return arg
+        if arg in ("-p", "--package"):
+            expect_pkg = True
+            continue
+        if arg.startswith("--package=") or arg.startswith("-p="):
+            return arg.split("=", 1)[1].strip()
+        if not arg.startswith("-") and arg != "run":
+            return arg
+    return ""
+
+
 def validate_mcp_config(data, label, allow_user_paths=False):
     """Validate mcp_config.json schema, portability, and absence of plaintext secrets."""
     violations = []
@@ -558,23 +634,15 @@ def validate_mcp_config(data, label, allow_user_paths=False):
                             "INV-2: %s: server %r arg contains plaintext secret"
                             % (label, srv_name)
                         )
-                if has_cmd and cfg["command"].strip().lower() in {
-                    "npx",
-                    "npx.cmd",
-                    "uvx",
-                    "pipx",
-                }:
-                    pkg_args = [
-                        a.strip()
-                        for a in args_val
-                        if a.strip() and not a.strip().startswith("-") and a.strip() != "run"
-                    ]
-                    if not pkg_args or (
-                        pkg_args[0].rfind("@") <= 0 and "==" not in pkg_args[0]
+                wrapped_runners = _extract_wrapped_pkg_invocations(cfg["command"], args_val) if has_cmd else []
+                for _, runner_args in wrapped_runners:
+                    pkg_arg = _first_pkg_arg(runner_args)
+                    if not pkg_arg or (
+                        pkg_arg.rfind("@") <= 0 and "==" not in pkg_arg
                     ):
                         violations.append(
                             "INV-2: %s: server %r uses unpinned supply-chain package %r (mcp-unpinned-supply-chain)"
-                            % (label, srv_name, pkg_args[0] if pkg_args else "")
+                            % (label, srv_name, pkg_arg)
                         )
         for map_key in ("env", "headers"):
             if map_key not in cfg:

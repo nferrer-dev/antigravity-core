@@ -13,6 +13,7 @@ import stat
 import sys
 import tempfile
 from typing import Any
+import xml.etree.ElementTree as ET
 
 
 def _load_factory_state() -> Any:
@@ -27,6 +28,8 @@ def _load_factory_state() -> Any:
 
 _FS = _load_factory_state()
 _MAX_FILE_BYTES = 256 * 1024
+_MAX_XML_BYTES = 2 * 1024 * 1024
+_XML_UNSAFE_DECL_RE = re.compile(r"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 _MAX_MD_LINES = 120
 _CRED_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".p8", ".keystore", ".jks")
 _SAFE_ENV_SUFFIXES = (".example", ".sample", ".template", ".dist", ".schema")
@@ -459,6 +462,189 @@ def _parse_go_or_rust(text: str) -> tuple[list[str], int, int] | None:
     return dedup, max(passed + len(dedup), len(dedup)), passed
 
 
+def _extract_junit_case_name(tc: ET.Element) -> str:
+    cls = (tc.attrib.get("classname") or "").strip()
+    name = (tc.attrib.get("name") or "").strip()
+    if cls and name:
+        return f"{cls}.{name}"
+    return name or cls or "unknown"
+
+
+def _is_junit_failure(tc: ET.Element) -> bool:
+    if tc.find("failure") is not None:
+        return True
+    return tc.find("error") is not None
+
+
+def _collect_junit_outcomes(cases: list[ET.Element]) -> tuple[list[str], int]:
+    fails: list[str] = []
+    skipped = 0
+    for tc in cases:
+        if _is_junit_failure(tc):
+            fails.append(_extract_junit_case_name(tc))
+        elif tc.find("skipped") is not None:
+            skipped += 1
+    return list(dict.fromkeys(fails)), skipped
+
+
+def _safe_nonneg_int(val: Any) -> int | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        num = int(val)
+    except (TypeError, ValueError):
+        return None
+    return num if num >= 0 else None
+
+
+def _resolve_junit_total(root: ET.Element, cases: list[ET.Element]) -> int | None:
+    if cases:
+        return len(cases)
+    return _safe_nonneg_int(root.attrib.get("tests") or 0)
+
+
+def _tally_junit_cases(root: ET.Element, cases: list[ET.Element]) -> tuple[list[str], int, int] | None:
+    if not cases and root.tag not in ("testsuite", "testsuites"):
+        return None
+    fails, skipped = _collect_junit_outcomes(cases)
+    total = _resolve_junit_total(root, cases)
+    if total is None or (not total and not fails):
+        return None
+    passed = max(0, total - len(fails) - skipped)
+    return fails, total, passed
+
+
+def _read_safe_xml(jp: Path) -> str | None:
+    if jp.is_symlink() or not jp.is_file():
+        return None
+    try:
+        if jp.stat().st_size > _MAX_XML_BYTES:
+            return None
+        raw = jp.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return None if _XML_UNSAFE_DECL_RE.search(raw) else raw
+
+
+def _parse_junit_xml(junitxml: str | None) -> tuple[list[str], int, int] | None:
+    if not junitxml:
+        return None
+    raw = _read_safe_xml(Path(junitxml))
+    if raw is None:
+        return None
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return None
+    return _tally_junit_cases(root, root.findall(".//testcase"))
+
+
+def _try_json_dict(line: str) -> dict[str, Any] | None:
+    s = line.strip()
+    if not s.startswith("{"):
+        return None
+    try:
+        obj = json.loads(s)
+    except json.JSONDecodeError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _jest_fail_label(item: dict[str, Any]) -> str:
+    for key in ("fullName", "title"):
+        if item.get(key):
+            return str(item[key])
+    return "unknown"
+
+
+def _failed_suite_names(suite: Any) -> list[str]:
+    if not isinstance(suite, dict):
+        return []
+    items = suite.get("assertionResults")
+    if not isinstance(items, list):
+        return []
+    out: list[str] = []
+    for item in items:
+        if isinstance(item, dict) and item.get("status") == "failed":
+            out.append(_jest_fail_label(item))
+    return out
+
+
+def _collect_jest_json_fails(test_results: Any) -> list[str]:
+    if not isinstance(test_results, list):
+        return []
+    fails: list[str] = []
+    for suite in test_results:
+        fails.extend(_failed_suite_names(suite))
+    return list(dict.fromkeys(fails))
+
+
+def _parse_jest_json(text: str) -> tuple[list[str], int, int] | None:
+    obj = _try_json_dict(text)
+    if not obj or "numTotalTests" not in obj:
+        return None
+    total = _safe_nonneg_int(obj.get("numTotalTests"))
+    raw_passed = obj.get("numPassedTests")
+    passed = 0 if raw_passed is None else _safe_nonneg_int(raw_passed)
+    if total is None or passed is None:
+        return None
+    fails = _collect_jest_json_fails(obj.get("testResults"))
+    return fails, total, passed
+
+
+def _parse_go_json(text: str) -> tuple[list[str], int, int] | None:
+    passed, fails, seen = 0, [], False
+    for line in text.splitlines():
+        ev = _try_json_dict(line)
+        if not ev or "Test" not in ev or ev.get("Action") not in ("pass", "fail"):
+            continue
+        seen = True
+        if ev["Action"] == "pass":
+            passed += 1
+        else:
+            fails.append(str(ev["Test"]))
+    return (list(dict.fromkeys(fails)), passed + len(fails), passed) if seen else None
+
+
+def _is_cargo_test_event(ev: dict[str, Any] | None) -> bool:
+    if not ev or ev.get("type") != "test":
+        return False
+    return ev.get("event") in ("ok", "failed")
+
+
+def _parse_cargo_json(text: str) -> tuple[list[str], int, int] | None:
+    passed, fails, seen = 0, [], False
+    for line in text.splitlines():
+        ev = _try_json_dict(line)
+        if not _is_cargo_test_event(ev):
+            continue
+        seen = True
+        if ev["event"] == "ok":
+            passed += 1
+        else:
+            fails.append(str(ev.get("name") or "unknown"))
+    return (list(dict.fromkeys(fails)), passed + len(fails), passed) if seen else None
+
+
+def _parse_jest_any(text: str) -> tuple[list[str], int, int] | None:
+    return _parse_jest_json(text) or _parse_jest(text)
+
+
+def _parse_go_any(text: str) -> tuple[list[str], int, int] | None:
+    return _parse_go_json(text) or _parse_cargo_json(text) or _parse_go_or_rust(text)
+
+
+def _try_json_lint_count(txt: str) -> int | None:
+    stripped = txt.lstrip()
+    if not stripped.startswith("["):
+        return None
+    try:
+        arr = json.loads(stripped)
+    except json.JSONDecodeError:
+        return None
+    return len(arr) if isinstance(arr, list) else None
+
+
 def _count_lint_warnings(lint_log: str | None) -> int:
     if not lint_log:
         return 0
@@ -466,6 +652,9 @@ def _count_lint_warnings(lint_log: str | None) -> int:
     if not lp.is_file():
         return 0
     txt = lp.read_text(encoding="utf-8", errors="replace")
+    json_cnt = _try_json_lint_count(txt)
+    if json_cnt is not None:
+        return json_cnt
     return sum(
         1 for line in txt.splitlines()
         if not _LINT_ZERO_RE.search(line) and _LINT_DIAG_RE.search(line)
@@ -476,14 +665,23 @@ def _select_parser_result(text: str, runner: str) -> tuple[list[str], int, int] 
     parsers = {
         "unittest": _parse_unittest,
         "pytest": _parse_pytest,
-        "jest": _parse_jest,
+        "jest": _parse_jest_any,
         "node": _parse_node_test,
-        "go": _parse_go_or_rust,
-        "cargo": _parse_go_or_rust,
+        "go": _parse_go_any,
+        "cargo": _parse_go_any,
     }
     if runner != "auto" and runner in parsers:
         return parsers[runner](text)
-    for fn in (_parse_unittest, _parse_pytest, _parse_jest, _parse_node_test, _parse_go_or_rust):
+    for fn in (
+        _parse_jest_json,
+        _parse_go_json,
+        _parse_cargo_json,
+        _parse_unittest,
+        _parse_pytest,
+        _parse_jest,
+        _parse_node_test,
+        _parse_go_or_rust,
+    ):
         res = fn(text)
         if res is not None:
             return res
@@ -491,12 +689,16 @@ def _select_parser_result(text: str, runner: str) -> tuple[list[str], int, int] 
 
 
 def parse_metrics(
-    test_log: str, test_exit: int, lint_log: str | None = None, runner: str = "auto"
+    test_log: str,
+    test_exit: int,
+    lint_log: str | None = None,
+    runner: str = "auto",
+    junitxml: str | None = None,
 ) -> dict[str, Any]:
     """Deterministically parse test and lint logs with explicit collection-error detection."""
     tp = Path(test_log)
     text = tp.read_text(encoding="utf-8", errors="replace") if tp.is_file() else ""
-    parsed = _select_parser_result(text, runner)
+    parsed = _parse_junit_xml(junitxml) or _select_parser_result(text, runner)
     failing, total, passed = parsed if parsed else ([], 0, 0)
     coll_err = test_exit != 0 and (total == 0 or not failing)
     return {
@@ -554,6 +756,7 @@ def _build_parser() -> argparse.ArgumentParser:
     pm.add_argument("--test-exit", type=int, required=True)
     pm.add_argument("--lint-log")
     pm.add_argument("--runner", default="auto")
+    pm.add_argument("--junitxml")
     return p
 
 
@@ -563,7 +766,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.self_test:
         return run_self_test()
     if args.cmd == "parse-metrics":
-        out = parse_metrics(args.test_log, args.test_exit, args.lint_log, args.runner)
+        out = parse_metrics(args.test_log, args.test_exit, args.lint_log, args.runner, args.junitxml)
         print(json.dumps(out, indent=2))
         return 0
     if args.repo_root and args.out:

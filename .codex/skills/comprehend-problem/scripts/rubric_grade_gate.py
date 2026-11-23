@@ -39,7 +39,6 @@ _RUBRIC_TAG_RE = re.compile(
     r"<RUBRIC_SCORE>\s*(?P<json>\{[\s\S]*?\})\s*</RUBRIC_SCORE>",
     re.IGNORECASE,
 )
-_CRITERION_OBJ_RE = re.compile(r"\{[^{}]*\}")
 _FILE_SPAN_RE = re.compile(
     r"^(?P<path>[^:#\s]+)(?::|#L)(?P<start>\d+)(?:-(?:L)?(?P<end>\d+))?$"
 )
@@ -63,12 +62,18 @@ def _is_nonempty_str(value: Any) -> bool:
 
 
 def extract_all_rubric_json_strs(raw_text: str) -> List[str]:
-    """Extract all <RUBRIC_SCORE> JSON blocks or a single raw JSON string."""
+    """Extract all <RUBRIC_SCORE> JSON blocks or balanced top-level JSON objects."""
     blocks = [m.group("json").strip() for m in _RUBRIC_TAG_RE.finditer(raw_text)]
     if blocks:
         return blocks
     stripped = raw_text.strip()
-    if stripped.startswith("{") and stripped.endswith("}"):
+    if not stripped.startswith("{"):
+        return []
+    try:
+        obj, end_idx = json.JSONDecoder().raw_decode(stripped)
+    except ValueError:
+        return []
+    if isinstance(obj, dict) and end_idx == len(stripped):
         return [stripped]
     return []
 
@@ -80,18 +85,25 @@ def extract_rubric_json_str(raw_text: str) -> Optional[str]:
 
 
 def check_lexical_evidence_precedence(raw_json: str) -> Tuple[bool, str]:
-    """Verify 'evidence' precedes 'score' inside each criterion object."""
-    for obj_match in _CRITERION_OBJ_RE.finditer(raw_json):
-        chunk = obj_match.group(0)
-        if '"score"' not in chunk and '"evidence"' not in chunk:
-            continue
-        ev_idx = chunk.find('"evidence"')
-        sc_idx = chunk.find('"score"')
-        if ev_idx < 0 or sc_idx < 0:
-            return False, "criterion_missing_evidence_or_score_key"
-        if sc_idx < ev_idx:
-            return False, "score_precedes_evidence"
-    return True, "ok"
+    """Verify 'evidence' precedes 'score' inside every nested JSON object."""
+    errors: List[str] = []
+
+    def _check_pairs(pairs: Sequence[Tuple[str, Any]]) -> Dict[str, Any]:
+        keys = [k for k, _ in pairs]
+        has_ev = "evidence" in keys
+        has_sc = "score" in keys
+        if has_ev or has_sc:
+            if not (has_ev and has_sc):
+                errors.append("criterion_missing_evidence_or_score_key")
+            elif keys.index("score") < keys.index("evidence"):
+                errors.append("score_precedes_evidence")
+        return dict(pairs)
+
+    try:
+        json.loads(raw_json, object_pairs_hook=_check_pairs)
+    except ValueError:
+        return False, "malformed_rubric_json"
+    return (False, errors[0]) if errors else (True, "ok")
 
 
 def _resolve_repo_target(
@@ -229,10 +241,13 @@ def _verify_ast_symbol_span(
 def _find_func_node_in_tree(
     tree: ast.AST,
     func_name: str,
-) -> Optional[ast.FunctionDef]:
-    """Return the first ast.FunctionDef in tree matching func_name, or None."""
+) -> Optional[ast.AST]:
+    """Return the first FunctionDef or AsyncFunctionDef in tree matching func_name."""
     for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == func_name:
+        if (
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == func_name
+        ):
             return node
     return None
 
@@ -642,20 +657,53 @@ def _check_panel_roles_and_prose(
     return None
 
 
+_STUDENT_T_90_TABLE: Dict[int, float] = {
+    1: 3.07768, 2: 1.88562, 3: 1.63774, 4: 1.53321, 5: 1.47588,
+    6: 1.43976, 7: 1.41492, 8: 1.39682, 9: 1.38303, 10: 1.37218,
+    11: 1.36343, 12: 1.35622, 13: 1.35017, 14: 1.34503, 15: 1.34061,
+    16: 1.33676, 17: 1.33338, 18: 1.33039, 19: 1.32773, 20: 1.32534,
+}
+
+
+def _student_t_90(df: int) -> float:
+    """Return one-sided 90% Student-t critical value for df >= 1."""
+    if df <= 0:
+        return 0.0
+    if df in _STUDENT_T_90_TABLE:
+        return _STUDENT_T_90_TABLE[df]
+    z = 1.28155
+    return z + (z**3 + z) / (4.0 * float(df))
+
+
 def _compute_conformal_panel_stats(
     results: Sequence[Mapping[str, Any]],
-) -> Dict[str, float]:
-    """Compute panel mean, standard deviation, and 90% Conformal Lower Confidence Bound."""
+) -> Dict[str, Any]:
+    """Compute advisory Student-t (ddof=1) panel calibration statistics."""
     scores = [float(r["cobb_douglas"]) for r in results]
-    n = float(len(scores))
+    sample_size = len(scores)
+    df = max(0, sample_size - 1)
+    n = float(sample_size)
     mean_val = sum(scores) / n
-    variance = sum((s - mean_val) ** 2 for s in scores) / n
+    if df == 0:
+        return {
+            "panel_mean": round(mean_val, 4),
+            "panel_std": 0.0,
+            "conformal_lcb": round(mean_val, 4),
+            "sample_size": sample_size,
+            "df": 0,
+            "conformal_advisory": True,
+        }
+    variance = sum((s - mean_val) ** 2 for s in scores) / float(df)
     std_val = math.sqrt(variance)
-    lcb = max(0.0, mean_val - 1.28155 * std_val * math.sqrt((n + 1.0) / n))
+    t_crit = _student_t_90(df)
+    lcb = max(0.0, mean_val - t_crit * std_val * math.sqrt((n + 1.0) / n))
     return {
         "panel_mean": round(mean_val, 4),
         "panel_std": round(std_val, 4),
         "conformal_lcb": round(lcb, 4),
+        "sample_size": sample_size,
+        "df": df,
+        "conformal_advisory": True,
     }
 
 

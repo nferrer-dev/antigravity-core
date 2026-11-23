@@ -22,6 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 TOKEN_GREP = "grep_" + "search"
 TOKEN_VIEW = "view_" + "file"
 AGENTS_DIR = "." + "agents"
+CODEX_DIR = "." + "codex"
 
 FM_VALID = b"---\nname: style-python\ndescription: A linter.\n---\nbody\n"
 
@@ -110,6 +111,8 @@ class PureParsers(unittest.TestCase):
 
     def test_token_scanner_hits_and_misses(self):
         self.assertTrue(vt.scan_tokens("use %s here" % TOKEN_GREP))
+        self.assertTrue(vt.scan_tokens("path %sfoo" % (AGENTS_DIR + "/")))
+        self.assertTrue(vt.scan_tokens("path %sbar" % (CODEX_DIR + "/")))
         self.assertFalse(vt.scan_tokens("my_%ser helper" % TOKEN_GREP))
         self.assertFalse(vt.scan_tokens("no-%s-to-live" % TOKEN_VIEW))
 
@@ -253,6 +256,7 @@ class LiveTree(unittest.TestCase):
         # 8. git config mutation & git --no-verify / commit -nm blocked (exit 2), read-only allowed (exit 0)
         for bad_git in (
             "git config user.name 'Bot'",
+            "git reset --hard HEAD~1",
             'git commit -m "msg" --no-verify',
             'git commit -nm "msg"',
             "git push origin master --no-verify",

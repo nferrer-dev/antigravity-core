@@ -48,50 +48,6 @@ def _git(repo_root: str, args: list[str], env: dict | None = None, check: bool =
     return proc.stdout.strip()
 
 
-def _is_str_list(val: object) -> bool:
-    return isinstance(val, list) and bool(val) and all(isinstance(x, str) and bool(x) for x in val)
-
-
-def _is_safe_name(name: str) -> bool:
-    return bool(name) and name not in (".", "..") and all(c.isalnum() or c in "._-" for c in name)
-
-
-def _to_cmd_spec(raw: object, kind: str, idx: int) -> dict:
-    if isinstance(raw, list):
-        if not _is_str_list(raw):
-            raise RuntimeError(f"invalid {kind} command list at #{idx}")
-        return {"name": f"{kind}_{idx}", "cmd": list(raw), "cwd": "", "runner": "auto"}
-    if isinstance(raw, dict) and _is_str_list(raw.get("cmd")):
-        name = str(raw.get("name", f"{kind}_{idx}"))
-        if not _is_safe_name(name):
-            raise RuntimeError(f"unsafe {kind} command name: {name!r}")
-        return {
-            "name": name,
-            "cmd": list(raw["cmd"]),
-            "cwd": str(raw.get("cwd", "")),
-            "runner": str(raw.get("runner", "auto")),
-        }
-    raise RuntimeError(f"invalid {kind} command spec at #{idx}")
-
-
-def _kind_specs(policy: dict, kind: str) -> list[dict]:
-    single, plural = policy.get(f"{kind}_cmd"), policy.get(f"{kind}_cmds")
-    if single and plural:
-        raise RuntimeError(f"cannot specify both {kind}_cmd and {kind}_cmds")
-    if single is not None:
-        return [_to_cmd_spec(single, kind, 0)] if single else []
-    if not plural:
-        return []
-    return [_to_cmd_spec(item, kind, idx) for idx, item in enumerate(plural)]
-
-
-def _normalize_sealed_cmds(policy: dict) -> dict[str, list[dict]]:
-    bundle = {kind: _kind_specs(policy, kind) for kind in ("build", "lint", "test")}
-    if not bundle["test"] and not policy.get("allow_empty_tests"):
-        raise RuntimeError("sealed policy test command required unless allow_empty_tests=1")
-    return bundle
-
-
 def _check_rel_cwd(norm: str, raw: str) -> None:
     while norm.startswith("./"):
         norm = norm[2:]
@@ -233,7 +189,9 @@ def _prewave_setup() -> tuple[str, str, dict[str, list[dict]], str, bool]:
     scratch_dir = str(Path(DB_PATH).parent)
     contract = st.get("contract") or {}
     policy = contract.get("policy") or {}
-    bundle = _normalize_sealed_cmds(policy)
+    bundle = _cli("normalize-policy", "--policy", json.dumps(policy))
+    if not bundle["test"] and not policy.get("allow_empty_tests"):
+        raise RuntimeError("sealed policy test command required unless allow_empty_tests=1")
     allow_empty = bool(policy.get("allow_empty_tests"))
     prof_md = str(Path(scratch_dir) / "repo_profile.md")
     subprocess.run(

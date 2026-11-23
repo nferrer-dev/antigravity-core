@@ -23,11 +23,11 @@ from pathlib import Path
 from typing import Any
 
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 _RUBRIC_BLOCK_RE = re.compile(
     r"<RUBRIC_" r"SCORE>\s*(\{[\s\S]*?\})\s*</RUBRIC_" r"SCORE>",
     re.IGNORECASE,
 )
-_CRIT_OBJ_RE = re.compile(r"\{[^{}]*\}")
 _REJECT_MARKER_RE = re.compile(
     r"(?i)(?:\bREJECT\b|\bHALT\b|<REJECTION_" r"EVIDENCE>)"
 )
@@ -62,26 +62,26 @@ class _CommittedHaltError(RuntimeError):
 
 
 _SECRET_PATTERNS = (
-    ("openai", re.compile(r"\bsk-(?:proj|svcacct|live)-[A-Za-z0-9_-]{20,}\b")),
-    ("anthropic", re.compile(r"\bsk-ant-api03-[A-Za-z0-9_-]{20,}\b")),
-    ("github-classic", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b")),
-    ("github-fine", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{50,}\b")),
-    ("google-api", re.compile(r"\bAIzaSy[A-Za-z0-9_-]{33}\b")),
-    ("google-oauth", re.compile(r"\bGOCSPX-[A-Za-z0-9_-]{20,}\b")),
-    ("aws-key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
-    ("slack", re.compile(r"\bxox[baprs]-[0-9]{10,}-[A-Za-z0-9-]{10,}\b")),
-    ("firecrawl", re.compile(r"\bfc-[a-f0-9]{32}\b")),
-    ("tavily", re.compile(r"\btvly-[A-Za-z0-9_-]{20,}\b")),
-    ("stripe", re.compile(r"\b(?:sk|rk)_live_[0-9a-zA-Z]{24,}\b")),
-    ("huggingface", re.compile(r"\bhf_[A-Za-z0-9]{34,}\b")),
-    ("npm", re.compile(r"\bnpm_[A-Za-z0-9]{36}\b")),
-    ("pypi", re.compile(r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}\b")),
-    ("sendgrid", re.compile(r"\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b")),
+    ("openai-api-key", re.compile(r"\bsk-(?:proj|svcacct|live)-[A-Za-z0-9_-]{20,}\b")),
+    ("anthropic-api-key", re.compile(r"\bsk-ant-api03-[A-Za-z0-9_-]{20,}\b")),
+    ("github-pat-classic", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b")),
+    ("github-pat-fine", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{50,}\b")),
+    ("google-api-key", re.compile(r"\bAIzaSy[A-Za-z0-9_-]{33}\b")),
+    ("google-oauth-secret", re.compile(r"\bGOCSPX-[A-Za-z0-9_-]{20,}\b")),
+    ("aws-access-key-id", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("slack-token", re.compile(r"\bxox[baprs]-[0-9]{10,}-[A-Za-z0-9-]{10,}\b")),
+    ("firecrawl-api-key", re.compile(r"\bfc-[a-f0-9]{32}\b")),
+    ("tavily-api-key", re.compile(r"\btvly-[A-Za-z0-9_-]{20,}\b")),
+    ("stripe-live-key", re.compile(r"\b(?:sk|rk)_live_[0-9a-zA-Z]{24,}\b")),
+    ("huggingface-token", re.compile(r"\bhf_[A-Za-z0-9]{34,}\b")),
+    ("npm-access-token", re.compile(r"\bnpm_[A-Za-z0-9]{36}\b")),
+    ("pypi-upload-token", re.compile(r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}\b")),
+    ("sendgrid-api-key", re.compile(r"\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b")),
     ("url-userinfo", re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@'\"]+:[^\s/@'\"]+@")),
     ("bearer", re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._-]{16,}")),
     ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")),
     (
-        "private-key",
+        "Private-Key-Header",
         re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"),
     ),
 )
@@ -119,8 +119,30 @@ _HARNESS_CONFIG_LEAVES = (
     "mcp_config.json",
 )
 _CMD_KINDS = ("build", "lint", "test")
+_CMD_OBJ_KEYS = frozenset({"name", "cmd", "cwd", "runner"})
 _CMD_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _VALID_RUNNERS = frozenset({"auto", "unittest", "pytest", "jest", "node", "go", "cargo"})
+_CONTRACT_SCHEMA_PATH = Path(__file__).resolve().parent.parent / "resources" / "contract_schema.json"
+_POLICY_BOOL_FLAGS = frozenset(
+    {"require_baseline", "allow_app_scripts", "allow_empty_tests", "allow_broken_baseline_build"}
+)
+_POLICY_KEYS = _POLICY_BOOL_FLAGS | frozenset(
+    {"build_cmd", "lint_cmd", "test_cmd", "build_cmds", "lint_cmds", "test_cmds"}
+)
+_CONTRACT_REG_KEYS = frozenset(
+    {
+        "run_id",
+        "plan_sha256",
+        "stage3_receipt_sha256",
+        "allowed_write_globs",
+        "out_of_scope",
+        "max_waves",
+        "max_total_invocations",
+        "policy",
+    }
+)
+_CONTRACT_FULL_KEYS = _CONTRACT_REG_KEYS | {"waves"}
+_TASK_KEYS = frozenset({"task_id", "title", "write_globs", "deps", "min_tier", "allow_test_refactor"})
 _SCHEMA_STMTS = (
     """CREATE TABLE IF NOT EXISTS runs (
         run_id TEXT PRIMARY KEY,
@@ -418,15 +440,19 @@ def init_run(
     return _run_tx(str(db_file), _op)
 
 
+def _check_pairs_evidence_order(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    keys = [k for k, _ in pairs]
+    has_ev, has_sc = "evidence" in keys, "score" in keys
+    if has_sc and (not has_ev or keys.index("score") < keys.index("evidence")):
+        raise ValueError("evidence must precede score in rubric criterion")
+    return dict(pairs)
+
+
 def _check_evidence_order(raw_json: str) -> None:
-    for match in _CRIT_OBJ_RE.finditer(raw_json):
-        chunk = match.group(0)
-        if '"score"' not in chunk and '"evidence"' not in chunk:
-            continue
-        ev_idx = chunk.find('"evidence"')
-        sc_idx = chunk.find('"score"')
-        if min(ev_idx, sc_idx) < 0 or sc_idx < ev_idx:
-            raise ValueError("evidence must precede score in rubric criterion")
+    try:
+        json.loads(raw_json, object_pairs_hook=_check_pairs_evidence_order)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid rubric json: {exc}") from exc
 
 
 def _assert_rubric_header(obj: dict[str, Any], require_stage: int | None) -> list[Any]:
@@ -506,6 +532,9 @@ def _is_valid_cmd_name(name: Any) -> bool:
 
 
 def _validate_cmd_dict(raw: dict[str, Any], kind: str, idx: int, policy: dict[str, Any]) -> dict[str, Any]:
+    extra = set(raw) - _CMD_OBJ_KEYS
+    if extra:
+        raise ValueError(f"unknown {kind} command keys: {sorted(extra)}")
     name = raw.get("name", f"{kind}_{idx}")
     if not _is_valid_cmd_name(name):
         raise ValueError(f"invalid {kind} command name: {name!r}")
@@ -534,9 +563,9 @@ def _validate_cmd_entry(raw: Any, kind: str, idx: int, policy: dict[str, Any]) -
 
 
 def _single_cmd_list(single: Any, kind: str, policy: dict[str, Any]) -> list[dict[str, Any]]:
-    if not isinstance(single, list):
-        raise ValueError(f"{kind}_cmd must be list[str]")
-    return [_validate_cmd_entry(single, kind, 0, policy)] if single else []
+    if not isinstance(single, list) or not single:
+        raise ValueError(f"{kind}_cmd must be non-empty list[str]")
+    return [_validate_cmd_entry(single, kind, 0, policy)]
 
 
 def _collect_unique_cmds(plural: list[Any], kind: str, policy: dict[str, Any]) -> list[dict[str, Any]]:
@@ -569,6 +598,149 @@ def normalize_policy_commands(policy: dict[str, Any]) -> dict[str, list[dict[str
     return {kind: _normalize_kind_cmds(policy, kind) for kind in _CMD_KINDS}
 
 
+def _load_contract_schema() -> dict[str, Any]:
+    return json.loads(_CONTRACT_SCHEMA_PATH.read_text(encoding="utf-8"))
+
+
+def _validate_with_jsonschema(doc: dict[str, Any], schema: dict[str, Any], register_only: bool) -> bool:
+    try:
+        import jsonschema  # type: ignore[import-not-found]
+    except ImportError:
+        return False
+    target = {**schema["$defs"]["contractRegister"], "$defs": schema["$defs"]} if register_only else schema
+    try:
+        jsonschema.validate(instance=doc, schema=target)
+    except jsonschema.ValidationError as exc:
+        raise ValueError(f"contract schema validation failed: {exc.message}") from exc
+    return True
+
+
+def _validate_policy_schema_fallback(pol: Any) -> None:
+    if not isinstance(pol, dict):
+        raise ValueError("policy must be JSON object")
+    extra = set(pol) - _POLICY_KEYS
+    if extra:
+        raise ValueError(f"unknown policy keys: {sorted(extra)}")
+    for flag in _POLICY_BOOL_FLAGS & set(pol):
+        val = pol[flag]
+        if isinstance(val, bool) or val not in (0, 1):
+            raise ValueError(f"policy flag {flag} must be 0 or 1")
+    normalize_policy_commands(pol)
+
+
+def _validate_task_str_fields(task: dict[str, Any]) -> None:
+    for req in ("task_id", "title"):
+        val = task.get(req)
+        if not isinstance(val, str) or not val:
+            raise ValueError(f"task missing valid string: {req}")
+
+
+def _validate_task_lists(task: dict[str, Any]) -> None:
+    if not _is_nonempty_str_list(task.get("write_globs")):
+        raise ValueError("task write_globs must be non-empty list[str]")
+    deps = task.get("deps")
+    if not isinstance(deps, list):
+        raise ValueError("task deps must be list[str]")
+    for dep in deps:
+        if not isinstance(dep, str):
+            raise ValueError("task deps must be list[str]")
+
+
+def _validate_int_bound(doc: dict[str, Any], key: str, lo: int, hi: int) -> None:
+    if key not in doc:
+        return
+    val = doc[key]
+    if isinstance(val, bool) or not isinstance(val, int) or not (lo <= val <= hi):
+        raise ValueError(f"{key} must be int in {lo}..{hi}")
+
+
+def _validate_task_opt_fields(task: dict[str, Any]) -> None:
+    _validate_int_bound(task, "min_tier", 0, 3)
+    _validate_int_bound(task, "allow_test_refactor", 0, 1)
+
+
+def _validate_task_schema_fallback(task: Any) -> None:
+    if not isinstance(task, dict):
+        raise ValueError("invalid task keys in contract schema")
+    if set(task) - _TASK_KEYS:
+        raise ValueError("invalid task keys in contract schema")
+    _validate_task_str_fields(task)
+    _validate_task_lists(task)
+    _validate_task_opt_fields(task)
+
+
+def _is_nonneg_int(val: Any) -> bool:
+    if isinstance(val, bool) or not isinstance(val, int):
+        return False
+    return val >= 0
+
+
+def _validate_single_wave_fallback(wave: Any) -> None:
+    if not isinstance(wave, dict) or set(wave) - {"wave_idx", "tasks"}:
+        raise ValueError("invalid wave object keys")
+    if not _is_nonneg_int(wave.get("wave_idx")):
+        raise ValueError("invalid wave_idx")
+    tasks = wave.get("tasks")
+    if not isinstance(tasks, list) or not tasks:
+        raise ValueError("wave tasks must be non-empty list")
+    for task in tasks:
+        _validate_task_schema_fallback(task)
+
+
+def _validate_waves_schema_fallback(waves: Any) -> None:
+    if not isinstance(waves, list) or not waves:
+        raise ValueError("waves must be non-empty list")
+    for wave in waves:
+        _validate_single_wave_fallback(wave)
+
+
+def _validate_contract_hashes(doc: dict[str, Any]) -> None:
+    if not _RUN_ID_RE.fullmatch(str(doc.get("run_id", ""))):
+        raise ValueError("invalid run_id format")
+    for k in ("plan_sha256", "stage3_receipt_sha256"):
+        if not _SHA256_HEX_RE.fullmatch(str(doc.get(k, ""))):
+            raise ValueError(f"invalid {k} sha256")
+
+
+def _validate_contract_globs(doc: dict[str, Any]) -> None:
+    if not _is_nonempty_str_list(doc.get("allowed_write_globs")):
+        raise ValueError("allowed_write_globs must be non-empty list[str]")
+    oos = doc.get("out_of_scope")
+    if not isinstance(oos, list):
+        raise ValueError("out_of_scope must be list[str]")
+    for entry in oos:
+        if not isinstance(entry, str):
+            raise ValueError("out_of_scope must be list[str]")
+
+
+def _validate_contract_core_fallback(doc: dict[str, Any], allowed_keys: frozenset[str]) -> None:
+    extra = set(doc) - allowed_keys
+    if extra:
+        raise ValueError(f"unknown contract keys: {sorted(extra)}")
+    _validate_contract_hashes(doc)
+    _validate_contract_globs(doc)
+    _validate_int_bound(doc, "max_waves", 1, 64)
+    _validate_int_bound(doc, "max_total_invocations", 1, 2000)
+
+
+def _validate_contract_doc(doc: dict[str, Any], register_only: bool = False) -> None:
+    schema = _load_contract_schema()
+    if _validate_with_jsonschema(doc, schema, register_only):
+        return
+    allowed = _CONTRACT_REG_KEYS if register_only else _CONTRACT_FULL_KEYS
+    _validate_contract_core_fallback(doc, allowed)
+    if "policy" in doc:
+        _validate_policy_schema_fallback(doc["policy"])
+    if not register_only:
+        _validate_waves_schema_fallback(doc.get("waves"))
+
+
+def _cli_normalize_policy(raw_policy: str) -> dict[str, list[dict[str, Any]]]:
+    pol = json.loads(raw_policy)
+    _validate_policy_schema_fallback(pol)
+    return normalize_policy_commands(pol)
+
+
 def register_contract(
     db_path: str,
     run_id: str,
@@ -589,6 +761,17 @@ def register_contract(
         raise ValueError("policy must be JSON object")
     pol_dict = policy or {}
     normalize_policy_commands(pol_dict)
+    _validate_contract_doc(
+        {
+            "run_id": run_id,
+            "plan_sha256": plan_sha,
+            "stage3_receipt_sha256": s3_sha,
+            "allowed_write_globs": list(allowed_write_globs),
+            "out_of_scope": list(out_list),
+            "policy": pol_dict,
+        },
+        register_only=True,
+    )
     c_body = json.dumps(
         {
             "run_id": run_id,
@@ -769,14 +952,66 @@ def _kahn_visit_count(indeg: dict[str, int], adj: dict[str, list[str]]) -> int:
     return visited
 
 
+def _build_dag_contract_doc(
+    conn: sqlite3.Connection, run_id: str, rows: list[sqlite3.Row]
+) -> dict[str, Any] | None:
+    run = conn.execute(
+        "SELECT plan_sha256, stage3_receipt_sha256, max_waves, max_total_invocations FROM runs WHERE run_id=?",
+        (run_id,),
+    ).fetchone()
+    ctr = conn.execute(
+        "SELECT allowed_write_globs_json, out_of_scope_json, policy_json "
+        "FROM contracts WHERE run_id=? ORDER BY sealed_at DESC LIMIT 1",
+        (run_id,),
+    ).fetchone()
+    if run is None or ctr is None:
+        return None
+    waves_map: dict[int, list[dict[str, Any]]] = {}
+    for r in rows:
+        task_obj = {
+            "task_id": r["task_id"],
+            "title": r["title"],
+            "write_globs": json.loads(r["write_globs_json"]),
+            "deps": json.loads(r["deps_json"]),
+            "min_tier": r["min_tier"],
+            "allow_test_refactor": r["allow_test_refactor"],
+        }
+        waves_map.setdefault(r["wave_idx"], []).append(task_obj)
+    waves = [{"wave_idx": w, "tasks": waves_map[w]} for w in sorted(waves_map)]
+    return {
+        "run_id": run_id,
+        "plan_sha256": run["plan_sha256"],
+        "stage3_receipt_sha256": run["stage3_receipt_sha256"],
+        "allowed_write_globs": json.loads(ctr["allowed_write_globs_json"]),
+        "out_of_scope": json.loads(ctr["out_of_scope_json"]),
+        "max_waves": run["max_waves"],
+        "max_total_invocations": run["max_total_invocations"],
+        "policy": json.loads(ctr["policy_json"]),
+        "waves": waves,
+    }
+
+
+def _schema_errors_for_dag(conn: sqlite3.Connection, run_id: str, rows: list[sqlite3.Row]) -> list[str]:
+    doc = _build_dag_contract_doc(conn, run_id, rows)
+    if doc is None:
+        return ["missing sealed contract for run"]
+    try:
+        _validate_contract_doc(doc, register_only=False)
+    except ValueError as exc:
+        return [str(exc)]
+    return []
+
+
 def validate_dag(db_path: str, run_id: str) -> dict[str, Any]:
     """Verify acyclic task DAG, cross-wave dependency order, and disjoint wave scopes."""
     with contextlib.closing(_connect(db_path)) as conn:
         rows = conn.execute(
-            "SELECT task_id, wave_idx, deps_json, write_globs_json FROM tasks WHERE run_id = ?",
+            "SELECT task_id, wave_idx, title, deps_json, write_globs_json, min_tier, allow_test_refactor "
+            "FROM tasks WHERE run_id = ?",
             (run_id,),
         ).fetchall()
-    errors = _kahn_check(rows) + _find_wave_overlaps(rows)
+        schema_errors = _schema_errors_for_dag(conn, run_id, rows)
+    errors = schema_errors + _kahn_check(rows) + _find_wave_overlaps(rows)
     return {"valid": not errors, "errors": errors, "task_count": len(rows)}
 
 
@@ -2018,6 +2253,9 @@ def _add_core_subparsers(sub: Any) -> None:
         sp.add_argument("--db", required=True)
         sp.add_argument("--run-id", required=True)
 
+    p_np = sub.add_parser("normalize-policy")
+    p_np.add_argument("--policy", default="{}")
+
 
 def _add_exec_subparsers(sub: Any) -> None:
     p_nb = sub.add_parser("next-batch")
@@ -2178,6 +2416,7 @@ _CLI_HANDLERS = {
     "render-workflow": lambda a: render_workflow(a.db, a.run_id, a.template, a.out),
     "status": lambda a: get_status(a.db, a.run_id),
     "wakeup-report": lambda a: {"report": wakeup_report(a.db, a.run_id)},
+    "normalize-policy": lambda a: _cli_normalize_policy(a.policy),
 }
 
 

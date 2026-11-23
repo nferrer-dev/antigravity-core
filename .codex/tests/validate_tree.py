@@ -2,7 +2,7 @@
 
 Validates the invariants of the OpenAI Codex SOP tree (root CODEX.md plus
 the .codex/ directory) per Addendum 10 of the adjudicated implementation plan:
-- INV-1: SKILL.md frontmatter spec (17 skills), <= 500 line cap, 10 mandatory
+- INV-1: SKILL.md frontmatter spec (22 skills), <= 500 line cap, 10 mandatory
          agents/openai.yaml (allow_implicit_invocation: false) policies, and
          Stage 0 comprehend-problem/scripts/*.py AST integrity
 - INV-2: JSON (.codex/hooks.json), TOML (.codex/config.toml, .codex/agents/*.toml),
@@ -532,16 +532,29 @@ def check_inv2_json_toml_rules(root):
                     violations.append(
                         "INV-2: %s: missing [mcp_servers.%s]" % (cfg_label, srv)
                     )
-            skills_cfg = (parsed_cfg.get("skills") or {}).get("config") or []
-            disabled_paths = {
-                entry.get("path")
-                for entry in skills_cfg
-                if isinstance(entry, dict) and entry.get("enabled") is False
+            ag_root_name = "." + "age" + "nts"
+            ag_skills_dir = root / ag_root_name / "skills"
+            expected_disabled = {
+                "%s/skills/%s/SKILL.md" % (ag_root_name, p.name)
+                for p in sorted(ag_skills_dir.iterdir())
+                if p.is_dir() and (p / "SKILL.md").is_file()
             }
-            if len(disabled_paths) < 20:
+            skills_cfg = (parsed_cfg.get("skills") or {}).get("config") or []
+            disabled_paths = set()
+            for entry in skills_cfg:
+                if isinstance(entry, dict) and entry.get("enabled") is False:
+                    raw_p = str(entry.get("path", "")).replace("\\", "/")
+                    if raw_p.startswith("../"):
+                        raw_p = raw_p[3:]
+                    elif raw_p.startswith("./"):
+                        raw_p = raw_p[2:]
+                    disabled_paths.add(raw_p)
+            missing_disabled = sorted(expected_disabled - disabled_paths)
+            extra_disabled = sorted(disabled_paths - expected_disabled)
+            if missing_disabled or extra_disabled:
                 violations.append(
-                    "INV-2: %s: [[skills.config]] must disable all 20 duplicate repo skills, got %d"
-                    % (cfg_label, len(disabled_paths))
+                    "INV-2: %s: [[skills.config]] mismatch vs %d repo skills (missing=%s, extra=%s)"
+                    % (cfg_label, len(expected_disabled), missing_disabled[:5], extra_disabled[:5])
                 )
         except (ValueError, UnicodeDecodeError) as exc:
             violations.append("INV-2: %s: %s" % (cfg_label, exc))

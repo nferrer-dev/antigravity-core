@@ -77,7 +77,7 @@ function Write-GuardTelemetry {
                 New-Item -ItemType Directory -Path $telDir -Force | Out-Null
             }
             $telPath = Join-Path $telDir 'agentic_telemetry.md'
-            $sig = "| PreToolUse Guard ($Decision) | $Rule | $Excerpt"
+            $sig = "| PreToolUse Guard ($Rule) | $Decision | $Excerpt"
             if (Test-Path -LiteralPath $telPath) {
                 $existing = @(Get-Content -LiteralPath $telPath -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -and $_.Trim() -ne '' })
                 if ($existing.Count -gt 0) {
@@ -758,8 +758,13 @@ foreach ($evalCmd in $candidates) {
         }
     }
 
-    if ($evalCmd -match 'git\s+reset\s+(--\S+\s+)*--hard\b') {
-        Deny 'git-reset-hard-protected-branch' $evalCmd
+    foreach ($seg in $segments) {
+        $s = $seg.Trim()
+        if ($s -eq '') { continue }
+        $segSearch = $s -match '^\s*(grep|rg|git\s+grep|findstr|Select-String|echo|cat|type|Get-Content|less|head|tail)\b'
+        if (-not $segSearch -and ($s -match '(^|[\s(])git(\.exe)?\b[^\r\n]*?\sreset\b[^\r\n]*?\s--hard\b')) {
+            Deny 'git-reset-hard-protected-branch' $s
+        }
     }
 
     $searchOnly = $evalCmd -match '^\s*(grep|rg|git\s+grep|findstr|Select-String|echo|cat|type|Get-Content|less|head|tail)\b'

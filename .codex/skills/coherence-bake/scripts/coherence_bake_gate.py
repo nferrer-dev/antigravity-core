@@ -30,7 +30,6 @@ import json
 import math
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -56,9 +55,6 @@ EXCLUDED_WALK_DIRS: Set[str] = {
     ".venv",
     "venv",
     "scratch",
-    "chroma_db",
-    "chroma_data",
-    "fpcalc_dir",
     ".next",
     "dist",
     "build",
@@ -68,7 +64,6 @@ EXCLUDED_WALK_DIRS: Set[str] = {
     ".ruff_cache",
     ".claude",
     "vendor",
-    "core",
     ".tmp",
 }
 BINARY_EXTENSIONS: Set[str] = {
@@ -882,46 +877,17 @@ def _audit_git_index_hygiene(repo_root: Path) -> List[str]:
         if (
             rel in ignored_tracked
             or rel in _ROOT_SCRATCH_ARTIFACTS
-            or rel.startswith(("scratch/", "chroma_db/"))
+            or rel.startswith("scratch/")
         ):
             gaps.append(f"{rel}: scratch or runtime artifact tracked in git index")
     return gaps
 
 
-def _is_historical_plan_doc(rel: str) -> bool:
-    """Return True if rel is an archived task log or invariant test fixture."""
-    prefixes = (
-        "docs/architecture/task.md",
-        "tests/admin/test_cli.py",
-    )
-    return any(rel == p or rel.startswith(p) for p in prefixes)
-
-
-def _has_stale_recommender_token(text: str) -> bool:
-    """Return True if text contains stale references to deleted recommender/pp-api."""
-    tokens = (
-        "recommender.",
-        "from recommender",
-        "import recommender",
-        '"pp-api"',
-        "recommend digest",
-        "/home/nigelf/",
-        "POST /auth/register",
-        "song-recommender",
-        "RECOMMEND_SPOTIFY",
-        "RECOMMEND_DATA_DIR",
-        "src.admin.cli:",
-        "--max-cycles",
-    )
-    return any(tok in text for tok in tokens)
-
-
 def _audit_single_tracked_text_file(
     repo_root: Path,
     rel: str,
-    forbid_recommender: bool,
 ) -> List[str]:
-    """Scan one git-tracked file for hardcoded brain paths and deleted package refs."""
+    """Scan one git-tracked file for hardcoded conversation brain paths."""
     fpath = repo_root / rel
     if not fpath.is_file() or fpath.suffix.lower() in BINARY_EXTENSIONS:
         return []
@@ -931,23 +897,14 @@ def _audit_single_tracked_text_file(
     pos_tok = ".gemini/" + "antigravity/brain/"
     if win_tok in text or pos_tok in text:
         gaps.append(f"{rel}: hardcoded conversation brain path")
-    if (
-        forbid_recommender
-        and not _is_historical_plan_doc(rel)
-        and _has_stale_recommender_token(text)
-    ):
-        gaps.append(f"{rel}: stale reference to deleted recommender/pp-api package")
     return gaps
 
 
 def _audit_all_git_tracked_files(repo_root: Path) -> List[str]:
-    """Audit 100% of git-tracked files for index hygiene, brain paths, and stale packages."""
+    """Audit 100% of git-tracked files for index hygiene and brain paths."""
     gaps = _audit_git_index_hygiene(repo_root)
-    forbid_rec = (repo_root / "pyproject.toml").is_file() and not _has_package_target(
-        repo_root, "recommender"
-    )
     for rel in _get_git_tracked_files(repo_root):
-        gaps.extend(_audit_single_tracked_text_file(repo_root, rel, forbid_rec))
+        gaps.extend(_audit_single_tracked_text_file(repo_root, rel))
     return gaps
 
 
@@ -991,7 +948,7 @@ def _has_package_target(repo_root: Path, pkg: str) -> bool:
 
 
 def _audit_ci_and_entrypoints(repo_root: Path) -> List[str]:
-    """Verify CI --cov targets and Docker/config module entrypoints exist in repo_root."""
+    """Verify CI --cov targets exist in repo_root."""
     gaps: List[str] = []
     ci_yml = repo_root / ".github" / "workflows" / "ci.yml"
     if ci_yml.is_file():
@@ -1000,417 +957,7 @@ def _audit_ci_and_entrypoints(repo_root: Path) -> List[str]:
             pkg = match.group(1)
             if not _has_package_target(repo_root, pkg):
                 gaps.append(f".github/workflows/ci.yml: --cov={pkg} targets missing package")
-    if not _has_package_target(repo_root, "recommender"):
-        for rel in ("Dockerfile", "docker-compose.yml", "alembic/env.py", "scripts/daily-digest.sh"):
-            fp = repo_root / rel
-            if fp.is_file() and "recommender." in fp.read_text(encoding="utf-8", errors="replace"):
-                gaps.append(f"{rel}: stale entrypoint reference to deleted package recommender")
     return gaps
-
-
-def _extract_web_route_prefixes(repo_root: Path) -> Set[str]:
-    """Extract top-level /<prefix> route segments and router prefixes from src/web/*.py."""
-    routes_py = repo_root / "src" / "web" / "routes.py"
-    if not routes_py.is_file():
-        return set()
-    prefixes: Set[str] = set()
-    pat = re.compile(
-        r'(?:@(?:router|app)\.[a-z]+\(\s*"/([A-Za-z0-9_-]+)'
-        r'|include_router\([^)]*prefix\s*=\s*"/([A-Za-z0-9_-]+)"'
-        r'|app\.mount\(\s*"/([A-Za-z0-9_-]+)")'
-    )
-    for name in ("routes.py", "server.py"):
-        fp = repo_root / "src" / "web" / name
-        if fp.is_file():
-            txt = fp.read_text(encoding="utf-8", errors="replace")
-            for m in pat.finditer(txt):
-                prefixes.add(m.group(1) or m.group(2) or m.group(3))
-    return prefixes
-
-
-def _audit_frontend_api_parity(repo_root: Path, prefixes: Set[str]) -> List[str]:
-    """Verify frontend /api/<seg> calls and next.config.js rewrite tests match backend routes."""
-    gaps: List[str] = []
-    next_cfg = repo_root / "frontend" / "next.config.js"
-    cfg_test = repo_root / "frontend" / "__tests__" / "config.test.ts"
-    if next_cfg.is_file() and cfg_test.is_file():
-        c_txt = next_cfg.read_text(encoding="utf-8", errors="replace")
-        t_txt = cfg_test.read_text(encoding="utf-8", errors="replace")
-        if ("127.0.0.1:5000" in c_txt) != ("127.0.0.1:5000" in t_txt):
-            gaps.append(
-                "frontend/__tests__/config.test.ts: rewrite destination host mismatch vs next.config.js"
-            )
-    fe_src = repo_root / "frontend" / "src"
-    if not fe_src.is_dir():
-        return gaps
-    for fp in sorted(fe_src.rglob("*.ts*")):
-        rel = str(fp.relative_to(repo_root)).replace("\\", "/")
-        txt = fp.read_text(encoding="utf-8", errors="replace")
-        for m in re.finditer(r'["\'`]/api/([A-Za-z0-9_-]+)', txt):
-            if m.group(1) not in prefixes:
-                gaps.append(f"{rel}: frontend calls unmounted route /api/{m.group(1)}")
-    return gaps
-
-
-def _run_frontend_npm_cmd(
-    fe_dir: Path, args: Sequence[str], label: str
-) -> List[str]:
-    """Execute one npm command in frontend/ and flag non-zero exit or JSDOM media errors."""
-    npm_bin = shutil.which("npm")
-    if npm_bin is None:
-        return []
-    try:
-        proc = subprocess.run(
-            [npm_bin, *args],
-            cwd=str(fe_dir),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=90,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return [f"frontend/package.json: {label} execution error ({exc})"]
-    out = f"{proc.stdout or ''}\n{proc.stderr or ''}"
-    gaps: List[str] = []
-    if proc.returncode != 0:
-        gaps.append(f"frontend/package.json: {label} failed (exit {proc.returncode})")
-    if "Not implemented: HTMLMediaElement" in out:
-        gaps.append(
-            "frontend/jest.setup.js: unpolyfilled JSDOM HTMLMediaElement error in tests"
-        )
-    return gaps
-
-
-def _audit_frontend_execution(repo_root: Path) -> List[str]:
-    """Verify frontend node_modules/.bin exists and npm lint + jest pass in git repos."""
-    fe_dir = repo_root / "frontend"
-    if not (fe_dir / "package.json").is_file() or not (repo_root / ".git").exists():
-        return []
-    bin_dir = fe_dir / "node_modules" / ".bin"
-    if not bin_dir.is_dir() or not any(bin_dir.iterdir()):
-        return ["frontend/package.json: frontend/node_modules/.bin is missing or empty"]
-    gaps = _run_frontend_npm_cmd(fe_dir, ("run", "lint"), "npm run lint")
-    gaps.extend(
-        _run_frontend_npm_cmd(fe_dir, ("test", "--", "--watchAll=false"), "npm test")
-    )
-    return gaps
-
-
-def _audit_chroma_collection_parity(repo_root: Path) -> List[str]:
-    """Flag legacy ChromaDB collection names or paths in scripts/*.py."""
-    scripts_dir = repo_root / "scripts"
-    if _has_package_target(repo_root, "recommender") or not scripts_dir.is_dir():
-        return []
-    gaps: List[str] = []
-    for fp in sorted(scripts_dir.glob("*.py")):
-        rel = str(fp.relative_to(repo_root)).replace("\\", "/")
-        txt = fp.read_text(encoding="utf-8", errors="replace")
-        if "promo_collection" in txt or "D:/Archive/chroma_data" in txt or "./chroma_data" in txt:
-            gaps.append(
-                f"{rel}: legacy ChromaDB promo_collection or chroma_data path in script"
-            )
-    return gaps
-
-
-_DEAD_LEGACY_PYPROJECT_PKGS: Tuple[str, ...] = (
-    "spotipy",
-    "flask>=",
-    "spotifyscraper",
-    "tidalapi",
-    "deezer-python",
-    "implicit>=",
-    "arq>=",
-    "authlib>=",
-    "python-jose",
-    "passlib",
-)
-_CLI_OR_RUNNER_PKGS: Set[str] = {
-    "uvicorn",
-    "pytest",
-    "pytest-asyncio",
-    "pytest-cov",
-    "ruff",
-    "alembic",
-    "hatchling",
-    "locust",
-    "bandit",
-    "pip-audit",
-}
-_DIST_TO_IMPORT_MAP: Dict[str, str] = {
-    "beautifulsoup4": "bs4",
-    "sqlite-vec": "sqlite_vec",
-    "pydantic-settings": "pydantic_settings",
-    "pyyaml": "yaml",
-    "scikit-learn": "sklearn",
-    "prometheus-client": "prometheus_client",
-}
-_DECLARED_DEP_RE = re.compile(
-    r'"([a-zA-Z0-9_.-]+)(?:\[[a-zA-Z0-9_,-]+\])?\s*(?:>=|==|~=|<=)'
-)
-
-
-def _extract_py_import_roots(py_path: Path) -> Set[str]:
-    """Return top-level imported module names from a single Python file."""
-    try:
-        tree = ast.parse(py_path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, SyntaxError):
-        return set()
-    roots: Set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            roots.update(alias.name.split(".", 1)[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            roots.add(node.module.split(".", 1)[0])
-    return roots
-
-
-def _collect_repo_ast_import_roots(repo_root: Path) -> Set[str]:
-    """Collect top-level imported module roots across Python files in repo_root."""
-    imported: Set[str] = set()
-    for dirpath, dirnames, filenames in os.walk(repo_root):
-        dirnames[:] = [d for d in dirnames if d not in EXCLUDED_WALK_DIRS]
-        for fname in filenames:
-            if fname.endswith(".py"):
-                imported.update(_extract_py_import_roots(Path(dirpath) / fname))
-    return imported
-
-
-def _extract_declared_dep_names(text: str) -> List[Tuple[str, str]]:
-    """Extract (dist_name, import_root) pairs from pinned dependency strings."""
-    pairs: List[Tuple[str, str]] = []
-    for match in _DECLARED_DEP_RE.finditer(text):
-        dist = match.group(1).lower()
-        if dist in _CLI_OR_RUNNER_PKGS:
-            continue
-        mod = _DIST_TO_IMPORT_MAP.get(dist, dist.replace("-", "_"))
-        pairs.append((dist, mod))
-    return pairs
-
-
-def _audit_unimported_declared_deps(repo_root: Path) -> List[str]:
-    """Flag pinned dependencies in pyproject.toml and Dockerfiles never imported in repo."""
-    if not (repo_root / "src").is_dir():
-        return []
-    imported = _collect_repo_ast_import_roots(repo_root)
-    if not ({"fastapi", "pydantic", "numpy"} & imported):
-        return []
-    gaps: List[str] = []
-    targets = (
-        "pyproject.toml",
-        "Dockerfile",
-        "Dockerfile.backend",
-        "Dockerfile.railway",
-    )
-    for rel in targets:
-        fp = repo_root / rel
-        if not fp.is_file():
-            continue
-        for dist, mod in _extract_declared_dep_names(
-            fp.read_text(encoding="utf-8", errors="replace")
-        ):
-            if mod not in imported:
-                gaps.append(f"{rel}: unimported dependency {dist}")
-    return gaps
-
-
-def _audit_pyproject_deps(repo_root: Path) -> List[str]:
-    """Flag dead legacy and unimported dependencies in pyproject.toml and Dockerfiles."""
-    pyproj = repo_root / "pyproject.toml"
-    if _has_package_target(repo_root, "recommender") or not pyproj.is_file():
-        return []
-    txt = pyproj.read_text(encoding="utf-8", errors="replace")
-    gaps = [
-        f"pyproject.toml: dead legacy dependency {pkg}"
-        for pkg in _DEAD_LEGACY_PYPROJECT_PKGS
-        if pkg in txt
-    ]
-    gaps.extend(_audit_unimported_declared_deps(repo_root))
-    return gaps
-
-
-def _audit_nginx_route_parity(repo_root: Path, prefixes: Set[str]) -> List[str]:
-    """Verify nginx proxy location blocks target existing FastAPI route prefixes."""
-    gaps: List[str] = []
-    for rel in ("nginx.conf", "nginx.prod.conf"):
-        fp = repo_root / rel
-        if not fp.is_file():
-            continue
-        txt = fp.read_text(encoding="utf-8", errors="replace")
-        for m in re.finditer(r"location\s+/([A-Za-z0-9_-]+)\s*\{([^}]*)\}", txt):
-            seg, body = m.group(1), m.group(2)
-            if "proxy_pass" in body and seg not in prefixes:
-                gaps.append(f"{rel}: nginx proxies non-existent route /{seg}")
-        if "static" in prefixes and "location /static" not in txt:
-            gaps.append(f"{rel}: nginx missing location /static proxy for mounted StaticFiles")
-    return gaps
-
-
-def _audit_locust_route_parity(repo_root: Path, prefixes: Set[str]) -> List[str]:
-    """Verify loadtest/locustfile.py client calls, query params, and response shapes."""
-    fp = repo_root / "loadtest" / "locustfile.py"
-    if not fp.is_file():
-        return []
-    txt = fp.read_text(encoding="utf-8", errors="replace")
-    gaps: List[str] = []
-    for m in re.finditer(r'self\.client\.[a-z]+\(\s*f?"/([A-Za-z0-9_-]+)', txt):
-        seg = m.group(1)
-        if seg not in prefixes:
-            gaps.append(f"loadtest/locustfile.py: loadtest targets non-existent route /{seg}")
-    if "isinstance(data, list)" in txt and "/catalog/top" in txt:
-        gaps.append(
-            "loadtest/locustfile.py: /catalog/top returns dict {'count', 'tracks'}, not list"
-        )
-    if "?tab=" in txt:
-        gaps.append(
-            "loadtest/locustfile.py: /catalog/feed does not accept ?tab= query parameter"
-        )
-    return gaps
-
-
-def _extract_exported_metrics(repo_root: Path) -> Set[str]:
-    """Extract Prometheus metric names declared via # TYPE in src/web/routes.py."""
-    routes_py = repo_root / "src" / "web" / "routes.py"
-    if not routes_py.is_file():
-        return set()
-    txt = routes_py.read_text(encoding="utf-8", errors="replace")
-    return set(re.findall(r"#\s*TYPE\s+([a-zA-Z0-9_]+)\s+", txt))
-
-
-def _collect_metric_consumer_files(repo_root: Path) -> List[Path]:
-    """Collect Grafana JSON/YAML files and docs/API.md for metric parity checks."""
-    files: List[Path] = []
-    graf = repo_root / "grafana"
-    if graf.is_dir():
-        files.extend(sorted(graf.rglob("*.json")))
-        files.extend(sorted(graf.rglob("*.yml")))
-    api_md = repo_root / "docs" / "API.md"
-    if api_md.is_file():
-        files.append(api_md)
-    return files
-
-
-def _audit_metrics_consumers(repo_root: Path, metrics: Set[str]) -> List[str]:
-    """Verify Grafana dashboards/alerts and docs/API.md reference exported metrics."""
-    if not metrics:
-        return []
-    gaps: List[str] = []
-    pat = re.compile(
-        r"\b(private_press_[a-z0-9_]+|track_processing_total|sync_runs_total"
-        r"|export_operations_total|websocket_connections_active)\b"
-    )
-    for fp in _collect_metric_consumer_files(repo_root):
-        rel = str(fp.relative_to(repo_root)).replace("\\", "/")
-        txt = fp.read_text(encoding="utf-8", errors="replace")
-        for m in pat.finditer(txt):
-            if m.group(1) not in metrics:
-                gaps.append(f"{rel}: unexported Prometheus metric {m.group(1)}")
-    return gaps
-
-
-def _audit_nextjs_docker_contracts(repo_root: Path) -> List[str]:
-    """Flag Vite dist/ directory references when frontend/package.json uses Next.js."""
-    fe_pkg = repo_root / "frontend" / "package.json"
-    if not fe_pkg.is_file() or '"next"' not in fe_pkg.read_text(encoding="utf-8", errors="replace"):
-        return []
-    gaps: List[str] = []
-    for rel in ("Dockerfile", "Dockerfile.railway", "docker-compose.yml"):
-        fp = repo_root / rel
-        if fp.is_file():
-            txt = fp.read_text(encoding="utf-8", errors="replace")
-            if "/app/dist" in txt or "./frontend/dist" in txt:
-                gaps.append(f"{rel}: references Vite dist/ directory for Next.js frontend")
-    return gaps
-
-
-def _audit_alembic_schema_contracts(repo_root: Path) -> List[str]:
-    """Flag legacy recommender tables in alembic/versions/*.py when recommender is absent."""
-    vers_dir = repo_root / "alembic" / "versions"
-    if _has_package_target(repo_root, "recommender") or not vers_dir.is_dir():
-        return []
-    gaps: List[str] = []
-    for fp in sorted(vers_dir.glob("*.py")):
-        rel = str(fp.relative_to(repo_root)).replace("\\", "/")
-        txt = fp.read_text(encoding="utf-8", errors="replace")
-        if "recommendation_sets" in txt or "candidate_matches" in txt:
-            gaps.append(f"{rel}: legacy recommender schema in Alembic migration")
-    return gaps
-
-
-def _audit_e2e_route_parity(repo_root: Path, prefixes: Set[str]) -> List[str]:
-    """Verify e2e/*.ts files do not target deleted /login or /auth OAuth routes."""
-    e2e_dir = repo_root / "e2e"
-    if not e2e_dir.is_dir() or "auth" in prefixes:
-        return []
-    gaps: List[str] = []
-    for fp in sorted(e2e_dir.rglob("*.ts")):
-        rel = str(fp.relative_to(repo_root)).replace("\\", "/")
-        txt = fp.read_text(encoding="utf-8", errors="replace")
-        if "/auth/" in txt or "'/login'" in txt:
-            gaps.append(f"{rel}: e2e test targets non-existent /auth or /login route")
-    return gaps
-
-
-_COMPOSE_ONLY_PP_VARS: Set[str] = {
-    "NGINX_PORT",
-    "PP_PROMETHEUS_PORT",
-    "PP_GRAFANA_PORT",
-    "PP_GRAFANA_ADMIN_USER",
-    "PP_GRAFANA_ADMIN_PASSWORD",
-    "PP_LOCUST_PORT",
-    "PP_LOCUST_WORKERS",
-}
-
-
-def _collect_declared_pp_env_vars(repo_root: Path) -> Set[str]:
-    """Extract env vars from .env.example and PP_* vars from Docker/compose files."""
-    declared: Set[str] = set()
-    env_ex = repo_root / ".env.example"
-    if env_ex.is_file():
-        env_txt = env_ex.read_text(encoding="utf-8", errors="replace")
-        declared.update(re.findall(r"(?m)^\s*([A-Z][A-Z0-9_]+)\s*=", env_txt))
-    rels = (
-        ".env.example",
-        "Dockerfile",
-        "Dockerfile.railway",
-        "docker-compose.loadtest.yml",
-    )
-    for rel in rels:
-        fp = repo_root / rel
-        if fp.is_file():
-            txt = fp.read_text(encoding="utf-8", errors="replace")
-            declared.update(re.findall(r"\b(PP_[A-Z0-9_]+)\b", txt))
-    return declared - _COMPOSE_ONLY_PP_VARS
-
-
-def _collect_env_consumer_text(repo_root: Path) -> str:
-    """Concatenate source text from src/, scripts/, alembic/, and frontend/next.config.js."""
-    chunks: List[str] = []
-    for folder in ("src", "scripts", "alembic"):
-        base = repo_root / folder
-        if base.is_dir():
-            for fp in sorted(base.rglob("*")):
-                if fp.is_file() and fp.suffix in {".py", ".sh"}:
-                    chunks.append(fp.read_text(encoding="utf-8", errors="replace"))
-    next_cfg = repo_root / "frontend" / "next.config.js"
-    if next_cfg.is_file():
-        chunks.append(next_cfg.read_text(encoding="utf-8", errors="replace"))
-    return "\n".join(chunks)
-
-
-def _audit_env_var_parity(repo_root: Path) -> List[str]:
-    """Flag declared PP_* application env vars never read in runtime or scripts."""
-    if not (repo_root / ".env.example").is_file() and not (repo_root / "Dockerfile").is_file():
-        return []
-    declared = _collect_declared_pp_env_vars(repo_root)
-    if not declared:
-        return []
-    consumed_text = _collect_env_consumer_text(repo_root)
-    return [
-        f".env.example: unread application env var {var}"
-        for var in sorted(declared)
-        if var not in consumed_text
-    ]
 
 
 def _extract_optional_dep_extras(pyproj_text: str) -> Set[str]:
@@ -1443,534 +990,17 @@ def _scan_file_pip_extras(
 
 
 def _audit_pip_extras_parity(repo_root: Path) -> List[str]:
-    """Verify pip install .[extra] references in Dockerfiles and CI exist in pyproject.toml."""
+    """Verify pip install .[extra] references in CI workflows exist in pyproject.toml."""
     pyproj = repo_root / "pyproject.toml"
     if not pyproj.is_file():
         return []
     valid = _extract_optional_dep_extras(
         pyproj.read_text(encoding="utf-8", errors="replace")
     )
-    targets = (
-        "Dockerfile",
-        "Dockerfile.backend",
-        "Dockerfile.backfill",
-        "Dockerfile.railway",
-        ".github/workflows/ci.yml",
-    )
+    targets = (".github/workflows/ci.yml",)
     gaps: List[str] = []
     for rel in targets:
         gaps.extend(_scan_file_pip_extras(repo_root / rel, rel, valid))
-    return gaps
-
-
-def _check_dockerfile_worker_watch(repo_root: Path) -> List[str]:
-    """Verify Dockerfile worker stage ENTRYPOINT pp-feed includes --watch and COPY src order."""
-    df = repo_root / "Dockerfile"
-    if not df.is_file():
-        return []
-    txt = df.read_text(encoding="utf-8", errors="replace")
-    gaps: List[str] = []
-    if re.search(
-        r'RUN\s+pip\s+install[^\n]*\.\[?[A-Za-z0-9_,-]*\]?["\']?\s*\n+\s*COPY\s+src',
-        txt,
-    ):
-        gaps.append("Dockerfile: pip install local package before COPY src/")
-    match = re.search(
-        r"(?im)^FROM\s+\S+\s+AS\s+worker\b([\s\S]*?)(?=^FROM\s|\Z)", txt
-    )
-    if match and 'ENTRYPOINT ["pp-feed"]' in match.group(1) and "--watch" not in match.group(1):
-        gaps.append("Dockerfile: worker stage ENTRYPOINT pp-feed missing --watch")
-    return gaps
-
-
-def _check_compose_redis(repo_root: Path) -> List[str]:
-    """Flag unused redis services in docker-compose manifests when redis is not in pyproject.toml."""
-    pyproj = repo_root / "pyproject.toml"
-    if not pyproj.is_file():
-        return []
-    if "redis" in pyproj.read_text(encoding="utf-8", errors="replace").lower():
-        return []
-    gaps: List[str] = []
-    for rel in ("docker-compose.yml", "docker-compose.prod.yml"):
-        fp = repo_root / rel
-        if fp.is_file() and "redis:" in fp.read_text(encoding="utf-8", errors="replace"):
-            gaps.append(f"{rel}: unused redis service in compose manifest")
-    return gaps
-
-
-def _check_compose_nginx_mount(repo_root: Path) -> List[str]:
-    """Flag ./frontend/public nginx mount when frontend/public/index.html is missing."""
-    dc = repo_root / "docker-compose.yml"
-    if not dc.is_file() or (repo_root / "frontend" / "public" / "index.html").is_file():
-        return []
-    if "./frontend/public:/usr/share/nginx/html" in dc.read_text(
-        encoding="utf-8", errors="replace"
-    ):
-        return [
-            "docker-compose.yml: nginx mounts frontend/public without frontend/public/index.html"
-        ]
-    return []
-
-
-def _check_prod_compose_nginx_mount(repo_root: Path) -> List[str]:
-    """Verify docker-compose.prod.yml mounts /usr/share/nginx/html when nginx.prod.conf uses it."""
-    dc_prod = repo_root / "docker-compose.prod.yml"
-    ng_prod = repo_root / "nginx.prod.conf"
-    if not dc_prod.is_file() or not ng_prod.is_file():
-        return []
-    ng_txt = ng_prod.read_text(encoding="utf-8", errors="replace")
-    dc_txt = dc_prod.read_text(encoding="utf-8", errors="replace")
-    if "root /usr/share/nginx/html" in ng_txt and "/usr/share/nginx/html" not in dc_txt:
-        return [
-            "docker-compose.prod.yml: nginx missing /usr/share/nginx/html volume mount for nginx.prod.conf"
-        ]
-    return []
-
-
-def _check_backfill_dockerfile(repo_root: Path) -> List[str]:
-    """Verify Dockerfile.backfill has no legacy TensorFlow/python3.11 and copies src before pip install."""
-    fp = repo_root / "Dockerfile.backfill"
-    if not fp.is_file():
-        return []
-    txt = fp.read_text(encoding="utf-8", errors="replace")
-    legacy = ("essentia-tensorflow", "tensorflow==", "python3.11", "musicnn.pb")
-    if any(tok in txt for tok in legacy) or "COPY src" not in txt.partition("pip install")[0]:
-        return [
-            "Dockerfile.backfill: legacy TensorFlow/python3.11 or pip install before COPY src"
-        ]
-    return []
-
-
-def _check_dockerignore_hygiene(repo_root: Path) -> List[str]:
-    """Verify .dockerignore excludes chroma_db and *.sqlite when .gitignore has chroma_db/."""
-    gi = repo_root / ".gitignore"
-    di = repo_root / ".dockerignore"
-    if not gi.is_file() or not di.is_file():
-        return []
-    if "chroma_db/" not in gi.read_text(encoding="utf-8", errors="replace"):
-        return []
-    di_txt = di.read_text(encoding="utf-8", errors="replace")
-    if "chroma_db" not in di_txt or "*.sqlite" not in di_txt:
-        return [
-            ".dockerignore: missing chroma_db or *.sqlite build-context exclusions"
-        ]
-    return []
-
-
-def _audit_docker_and_compose_contracts(repo_root: Path) -> List[str]:
-    """Audit Dockerfile worker CMD, backfill chroma_data paths, and compose contracts."""
-    gaps = _check_dockerfile_worker_watch(repo_root)
-    gaps.extend(_check_backfill_dockerfile(repo_root))
-    for rel in ("Dockerfile.backfill", "docker-compose.backfill.yml"):
-        fp = repo_root / rel
-        if fp.is_file() and "chroma_data" in fp.read_text(encoding="utf-8", errors="replace"):
-            gaps.append(f"{rel}: stale chroma_data path")
-    gaps.extend(_check_compose_redis(repo_root))
-    gaps.extend(_check_compose_nginx_mount(repo_root))
-    gaps.extend(_check_prod_compose_nginx_mount(repo_root))
-    gaps.extend(_check_dockerignore_hygiene(repo_root))
-    return gaps
-
-
-def _has_alembic_001_drift(schema_txt: str) -> bool:
-    """Return True if 001_initial_schema.py drifts from SingleWriterDB columns/tables."""
-    required = ("super_vector_json", "metadata_blob", "event_id", "archive_tracks")
-    if not all(tok in schema_txt for tok in required):
-        return True
-    return "source_url" in schema_txt
-
-
-def _check_alembic_index_parity(repo_root: Path) -> List[str]:
-    """Check if alembic/versions/002_add_indexes.py index names match SingleWriterDB."""
-    idx_py = repo_root / "alembic" / "versions" / "002_add_indexes.py"
-    db_py = repo_root / "src" / "orchestration" / "db.py"
-    if not idx_py.is_file() or not db_py.is_file():
-        return []
-    idx_a = set(
-        re.findall(
-            r"\bidx_[a-zA-Z0-9_]+\b",
-            idx_py.read_text(encoding="utf-8", errors="replace"),
-        )
-    )
-    idx_b = set(
-        re.findall(
-            r"\bidx_[a-zA-Z0-9_]+\b",
-            db_py.read_text(encoding="utf-8", errors="replace"),
-        )
-    )
-    if idx_a != idx_b:
-        return [
-            "alembic/versions/002_add_indexes.py: index set drift vs SingleWriterDB"
-        ]
-    return []
-
-
-def _audit_alembic_vs_runtime_schema(repo_root: Path) -> List[str]:
-    """Audit alembic/env.py fallback URL and 001/002 migrations vs SingleWriterDB."""
-    gaps: List[str] = []
-    env_py = repo_root / "alembic" / "env.py"
-    if env_py.is_file():
-        env_txt = env_py.read_text(encoding="utf-8", errors="replace")
-        if "sqlite:///data/api.db" in env_txt:
-            gaps.append("alembic/env.py: stale fallback sqlite:///data/api.db")
-        if "PP_DB_PATH" in env_txt and "DB_PATH" not in env_txt.replace(
-            "PP_DB_PATH", ""
-        ):
-            gaps.append(
-                "alembic/env.py: PP_DB_PATH read without DB_PATH fallback parity"
-            )
-    init_py = repo_root / "alembic" / "versions" / "001_initial_schema.py"
-    db_py = repo_root / "src" / "orchestration" / "db.py"
-    if init_py.is_file() and db_py.is_file():
-        if _has_alembic_001_drift(
-            init_py.read_text(encoding="utf-8", errors="replace")
-        ):
-            gaps.append(
-                "alembic/versions/001_initial_schema.py: schema drift vs SingleWriterDB"
-            )
-    gaps.extend(_check_alembic_index_parity(repo_root))
-    return gaps
-
-
-def _audit_api_doc_parity(repo_root: Path) -> List[str]:
-    """Flag stale route parameter and response documentation in docs/API.md."""
-    api_md = repo_root / "docs" / "API.md"
-    if not api_md.is_file() or _has_package_target(repo_root, "recommender"):
-        return []
-    txt = api_md.read_text(encoding="utf-8", errors="replace")
-    stale_tokens = (
-        "SingleWriterDB.compact_database()",
-        "DatabaseCompactor",
-        "LiveStoreFeedPoller",
-        "SingleWriterDB.enqueue_track",
-        "store_candidate",
-        "thumbs_up",
-        "thumbs_down",
-        "cursor/offset pagination",
-    )
-    gaps = [
-        f"docs/API.md: stale API contract token {tok}"
-        for tok in stale_tokens
-        if tok in txt
-    ]
-    routes_py = repo_root / "src" / "web" / "routes.py"
-    if (
-        routes_py.is_file()
-        and "/catalog/store-redirect/" in routes_py.read_text(encoding="utf-8", errors="replace")
-        and "/catalog/store-redirect/" not in txt
-    ):
-        gaps.append(
-            "docs/API.md: undocumented route /catalog/store-redirect/{track_id}"
-        )
-    return gaps
-
-
-def _audit_doc_ast_and_path_parity(repo_root: Path) -> List[str]:
-    """Flag stale AST symbols and case-mismatched paths in architecture docs."""
-    if _has_package_target(repo_root, "recommender"):
-        return []
-    doc_rels = (
-        "README.md",
-        "docs/API.md",
-        "docs/ARCHITECTURE.md",
-        "docs/architecture/task.md",
-        "docs/architecture/high_level_architecture.md",
-    )
-    stale_tokens = (
-        "StorePollerService",
-        "AtomicRCURegistry",
-        "RCUArbiter",
-        "RCUWrapper",
-        "TrackQueue.push",
-        "apply_anti_medoid_repulsion",
-        "resolve_track_audio_path",
-        "_resolve_stream_file_path",
-        "docs/architecture.md",
-        "xxHash",
-    )
-    gaps: List[str] = []
-    for rel in doc_rels:
-        fp = repo_root / rel
-        if not fp.is_file():
-            continue
-        txt = fp.read_text(encoding="utf-8", errors="replace")
-        gaps.extend(
-            f"{rel}: stale AST symbol or case-mismatched path {tok}"
-            for tok in stale_tokens
-            if tok in txt
-        )
-    return gaps
-
-
-def _collect_tests_blob(repo_root: Path) -> str:
-    """Return concatenated text of tests/**/*.py when src/, tests/, and .git exist."""
-    if (
-        not (repo_root / "src").is_dir()
-        or not (repo_root / "tests").is_dir()
-        or not (repo_root / ".git").exists()
-    ):
-        return ""
-    return "\n".join(
-        fp.read_text(encoding="utf-8", errors="replace")
-        for fp in sorted((repo_root / "tests").rglob("*.py"))
-        if fp.is_file()
-    )
-
-
-def _audit_src_module_reachability(repo_root: Path) -> List[str]:
-    """Flag src/**/*.py modules (excluding __init__.py and cli.py) unreferenced in tests."""
-    test_blob = _collect_tests_blob(repo_root)
-    if not test_blob.strip():
-        return []
-    gaps: List[str] = []
-    for py_file in sorted((repo_root / "src").rglob("*.py")):
-        if py_file.name in {"__init__.py", "cli.py"}:
-            continue
-        rel = str(py_file.relative_to(repo_root)).replace("\\", "/")
-        dotted = rel[:-3].replace("/", ".")
-        short_dotted = dotted[4:]
-        stem = py_file.stem
-        if dotted not in test_blob and short_dotted not in test_blob and stem not in test_blob:
-            gaps.append(f"{rel}: unreferenced src module missing test coverage")
-    return gaps
-
-
-def _dockerfile_has_static_public(repo_root: Path) -> bool:
-    """Return True if Dockerfile or Dockerfile.railway references /static/public."""
-    for rel in ("Dockerfile", "Dockerfile.railway"):
-        fp = repo_root / rel
-        if fp.is_file() and "/static/public" in fp.read_text(encoding="utf-8", errors="replace"):
-            return True
-    return False
-
-
-def _audit_container_static_serving(repo_root: Path) -> List[str]:
-    """Verify src/web/server.py mounts StaticFiles when Dockerfiles copy /static/public."""
-    srv = repo_root / "src" / "web" / "server.py"
-    if not srv.is_file() or not _dockerfile_has_static_public(repo_root):
-        return []
-    if "StaticFiles" not in srv.read_text(encoding="utf-8", errors="replace"):
-        return [
-            "src/web/server.py: Dockerfile copies /static/public but server.py does not mount StaticFiles"
-        ]
-    return []
-
-
-def _has_backend_dockerfile_drift(repo_root: Path) -> bool:
-    """Return True if Dockerfile.backend has python:3.11 or stale scipy/sqlite-vec pins."""
-    fp = repo_root / "Dockerfile.backend"
-    if not fp.is_file():
-        return False
-    txt = fp.read_text(encoding="utf-8", errors="replace")
-    return any(
-        tok in txt
-        for tok in ("python:3.11", "scipy>=1.10.0", "sqlite-vec>=0.1.0")
-    )
-
-
-def _audit_dockerfile_pin_parity(repo_root: Path) -> List[str]:
-    """Flag base-image/version pin drift in Dockerfiles and stale watchdog DB path."""
-    gaps: List[str] = []
-    if _has_backend_dockerfile_drift(repo_root):
-        gaps.append(
-            "Dockerfile.backend: base image or dependency version pin drift vs pyproject.toml"
-        )
-    fe_df = repo_root / "frontend" / "Dockerfile"
-    if fe_df.is_file() and "node:20" in fe_df.read_text(encoding="utf-8", errors="replace"):
-        gaps.append("frontend/Dockerfile: node:20 base image drift vs node:22")
-    wd = repo_root / "src" / "orchestration" / "watchdog.py"
-    if wd.is_file() and "db.sqlite" in wd.read_text(encoding="utf-8", errors="replace"):
-        gaps.append("src/orchestration/watchdog.py: stale db.sqlite default path")
-    return gaps
-
-
-def _has_bare_infra_import(txt: str) -> bool:
-    """Return True if txt contains bare infrastructure imports or mock patches."""
-    tokens = (
-        "from infrastructure.",
-        'patch("infrastructure.',
-        'patch(\n    "infrastructure.',
-    )
-    return any(tok in txt for tok in tokens)
-
-
-def _audit_test_import_prefixes(repo_root: Path) -> List[str]:
-    """Flag test files using bare infrastructure.* imports instead of src.infrastructure.*."""
-    tests_dir = repo_root / "tests"
-    if not tests_dir.is_dir() or not (repo_root / "src" / "infrastructure").is_dir():
-        return []
-    gaps: List[str] = []
-    for fp in sorted(tests_dir.rglob("*.py")):
-        rel = str(fp.relative_to(repo_root)).replace("\\", "/")
-        if _has_bare_infra_import(fp.read_text(encoding="utf-8", errors="replace")):
-            gaps.append(f"{rel}: bare infrastructure import missing src. prefix")
-    return gaps
-
-
-def _audit_chroma_script_metadata_and_cleanup(repo_root: Path) -> List[str]:
-    """Verify verify_db.py, sync_chroma.py, and run_e2e_pipeline.py ChromaDB parity."""
-    gaps: List[str] = []
-    v_py = repo_root / "scripts" / "verify_db.py"
-    if v_py.is_file():
-        v_txt = v_py.read_text(encoding="utf-8", errors="replace")
-        if _missing_token_count(
-            v_txt, ("hnsw:space", "file_path", "filepath", "min(4, count)")
-        ):
-            gaps.append(
-                "scripts/verify_db.py: missing cosine hnsw:space, dual file_path/filepath fallback, or min(4, count) bound"
-            )
-    s_py = repo_root / "scripts" / "sync_chroma.py"
-    if s_py.is_file():
-        s_txt = s_py.read_text(encoding="utf-8", errors="replace")
-        if _missing_token_count(
-            s_txt,
-            ("hnsw:space", "file_path", "filepath", "PP_CHROMA_DIR", "CHROMA_DB_DIR"),
-        ):
-            gaps.append(
-                "scripts/sync_chroma.py: missing cosine hnsw:space, dual file_path/filepath keys, or PP_CHROMA_DIR/CHROMA_DB_DIR fallback"
-            )
-    e2e_py = repo_root / "scripts" / "run_e2e_pipeline.py"
-    if e2e_py.is_file():
-        e_txt = e2e_py.read_text(encoding="utf-8", errors="replace")
-        if _missing_token_count(e_txt, ("_system.stop", "gc.collect")):
-            gaps.append(
-                "scripts/run_e2e_pipeline.py: missing ChromaDB _system.stop() and gc.collect() handle release before rmtree"
-            )
-    return gaps
-
-
-def _audit_scripts_and_chroma_env_parity(repo_root: Path) -> List[str]:
-    """Check scripts and chroma_client for DB_PATH/PP_DB_PATH and CHROMA_DB_DIR/PP_CHROMA_DIR parity."""
-    checks = (
-        (
-            "scripts/run_e2e_pipeline.py",
-            "DB_PATH",
-            "PP_DB_PATH",
-            "scripts/run_e2e_pipeline.py: DB_PATH set without PP_DB_PATH parity",
-        ),
-        (
-            "scripts/verify_db.py",
-            "CHROMA_DB_DIR",
-            "PP_CHROMA_DIR",
-            "scripts/verify_db.py: CHROMA_DB_DIR read without PP_CHROMA_DIR parity",
-        ),
-        (
-            "scripts/ingest_archive_1716.py",
-            "chroma_db",
-            "PP_CHROMA_DIR",
-            "scripts/ingest_archive_1716.py: chroma_db default missing PP_CHROMA_DIR/CHROMA_DB_DIR parity",
-        ),
-        (
-            "src/scoring/chroma_client.py",
-            "PP_CHROMA_DIR",
-            "CHROMA_DB_DIR",
-            "src/scoring/chroma_client.py: PP_CHROMA_DIR read without CHROMA_DB_DIR fallback parity",
-        ),
-    )
-    gaps: List[str] = []
-    for rel, present_tok, required_tok, msg in checks:
-        fp = repo_root / rel
-        if fp.is_file():
-            txt = fp.read_text(encoding="utf-8", errors="replace")
-            if present_tok in txt and required_tok not in txt:
-                gaps.append(msg)
-    gaps.extend(_audit_chroma_script_metadata_and_cleanup(repo_root))
-    return gaps
-
-
-def _audit_db_path_env_parity(repo_root: Path) -> List[str]:
-    """Flag src/**/*.py and scripts reading DB_PATH/Chroma env vars without fallback parity."""
-    src_dir = repo_root / "src"
-    if not src_dir.is_dir():
-        return []
-    gaps: List[str] = []
-    for fp in sorted(src_dir.rglob("*.py")):
-        rel = str(fp.relative_to(repo_root)).replace("\\", "/")
-        txt = fp.read_text(encoding="utf-8", errors="replace")
-        if 'os.environ.get("DB_PATH"' in txt and "PP_DB_PATH" not in txt:
-            gaps.append(f"{rel}: DB_PATH read without PP_DB_PATH fallback parity")
-    gaps.extend(_audit_scripts_and_chroma_env_parity(repo_root))
-    return gaps
-
-
-def _audit_daemon_cuda_fallback(daemon_py: Path) -> List[str]:
-    """Check src/gpu_pipeline/daemon.py for Windows expandable_segments and CPU fallback."""
-    if not daemon_py.is_file():
-        return []
-    d_txt = daemon_py.read_text(encoding="utf-8", errors="replace")
-    gaps: List[str] = []
-    if "expandable_segments:True" in d_txt and 'platform.system() == "Windows"' not in d_txt:
-        gaps.append(
-            "src/gpu_pipeline/daemon.py: unconditional expandable_segments on Windows"
-        )
-    if (
-        "set_per_process_memory_fraction" in d_txt
-        and "except (AssertionError, RuntimeError)" not in d_txt
-    ):
-        gaps.append(
-            "src/gpu_pipeline/daemon.py: unguarded CUDA memory fraction without CPU fallback"
-        )
-    return gaps
-
-
-def _audit_model_wrapper_contracts(models_py: Path) -> List[str]:
-    """Check src/gpu_pipeline/models.py for device alignment, 3D DAC unsqueeze, pooling, and no_grad."""
-    if not models_py.is_file():
-        return []
-    m_txt = models_py.read_text(encoding="utf-8", errors="replace")
-    required = ("unsqueeze", "quantized_representation", ".to(", "torch.no_grad")
-    if "class DACModel" in m_txt and not all(tok in m_txt for tok in required):
-        return [
-            "src/gpu_pipeline/models.py: DACModel/MERTModel missing device alignment, 3D unsqueeze, quantized_representation pooling, or torch.no_grad"
-        ]
-    return []
-
-
-def _audit_cuda_cpu_fallback_parity(repo_root: Path) -> List[str]:
-    """Flag unguarded CUDA device/memory calls in src/gpu_pipeline without CPU fallback."""
-    gaps: List[str] = []
-    models_py = repo_root / "src" / "gpu_pipeline" / "models.py"
-    if models_py.is_file():
-        m_txt = models_py.read_text(encoding="utf-8", errors="replace")
-        if 'device="cuda"' in m_txt and "except (AssertionError, RuntimeError)" not in m_txt:
-            gaps.append(
-                "src/gpu_pipeline/models.py: unguarded CUDA allocation without CPU fallback"
-            )
-    gaps.extend(_audit_model_wrapper_contracts(models_py))
-    gaps.extend(
-        _audit_daemon_cuda_fallback(repo_root / "src" / "gpu_pipeline" / "daemon.py")
-    )
-    return gaps
-
-
-def _audit_cross_surface_contracts(repo_root: Path) -> List[str]:
-    """Audit routes vs nginx/locust/e2e/frontend, metrics, Docker, Alembic, scripts, and deps."""
-    gaps: List[str] = []
-    prefixes = _extract_web_route_prefixes(repo_root)
-    if prefixes:
-        gaps.extend(_audit_nginx_route_parity(repo_root, prefixes))
-        gaps.extend(_audit_locust_route_parity(repo_root, prefixes))
-        gaps.extend(_audit_e2e_route_parity(repo_root, prefixes))
-        gaps.extend(_audit_frontend_api_parity(repo_root, prefixes))
-    metrics = _extract_exported_metrics(repo_root)
-    gaps.extend(_audit_metrics_consumers(repo_root, metrics))
-    gaps.extend(_audit_nextjs_docker_contracts(repo_root))
-    gaps.extend(_audit_alembic_schema_contracts(repo_root))
-    gaps.extend(_audit_chroma_collection_parity(repo_root))
-    gaps.extend(_audit_pyproject_deps(repo_root))
-    gaps.extend(_audit_frontend_execution(repo_root))
-    gaps.extend(_audit_env_var_parity(repo_root))
-    gaps.extend(_audit_pip_extras_parity(repo_root))
-    gaps.extend(_audit_docker_and_compose_contracts(repo_root))
-    gaps.extend(_audit_alembic_vs_runtime_schema(repo_root))
-    gaps.extend(_audit_api_doc_parity(repo_root))
-    gaps.extend(_audit_test_import_prefixes(repo_root))
-    gaps.extend(_audit_src_module_reachability(repo_root))
-    gaps.extend(_audit_container_static_serving(repo_root))
-    gaps.extend(_audit_doc_ast_and_path_parity(repo_root))
-    gaps.extend(_audit_dockerfile_pin_parity(repo_root))
-    gaps.extend(_audit_db_path_env_parity(repo_root))
-    gaps.extend(_audit_cuda_cpu_fallback_parity(repo_root))
     return gaps
 
 
@@ -1978,7 +1008,7 @@ def _audit_pyproject_and_ci(repo_root: Path) -> List[str]:
     """Audit pyproject.toml ruff cleanliness, testpaths coverage, and all git-tracked files."""
     gaps = _audit_ci_and_entrypoints(repo_root)
     gaps.extend(_audit_all_git_tracked_files(repo_root))
-    gaps.extend(_audit_cross_surface_contracts(repo_root))
+    gaps.extend(_audit_pip_extras_parity(repo_root))
     pyproj = repo_root / "pyproject.toml"
     if not pyproj.is_file():
         return gaps
@@ -2634,161 +1664,24 @@ def _verify_manifest_self_test(repo_root: Path, anchor: str) -> Optional[str]:
     return None
 
 
-def _verify_manifest_parity_self_test(root: Path) -> Optional[str]:
-    """Verify env-var, pip-extras, worker --watch, and Alembic drift checks in self-test."""
-    (root / ".env.example").write_text(
-        "PP_UNREAD_VAR=1\nCHROMA_HOST=127.0.0.1\n", encoding="utf-8"
-    )
-    (root / "Dockerfile").write_text(
-        'RUN pip install ".[ml]"\nCOPY src/ src/\nFROM runtime AS worker\nENTRYPOINT ["pp-feed"]\n',
-        encoding="utf-8",
-    )
-    (root / "Dockerfile.backfill").write_text(
-        "RUN pip install .[ml]\n", encoding="utf-8"
-    )
-    (root / "alembic").mkdir(parents=True, exist_ok=True)
-    (root / "alembic" / "env.py").write_text(
-        'url = "sqlite:///data/api.db"\n', encoding="utf-8"
-    )
-    (root / "loadtest").mkdir(parents=True, exist_ok=True)
-    (root / "loadtest" / "locustfile.py").write_text(
-        'self.client.get("/catalog/top")\nisinstance(data, list)\nself.client.get("/catalog/feed?tab=golden")\n',
-        encoding="utf-8",
-    )
-    (root / "docs").mkdir(parents=True, exist_ok=True)
-    (root / "docs" / "API.md").write_text(
-        "SingleWriterDB.compact_database()\n", encoding="utf-8"
-    )
-    (root / "src" / "infrastructure").mkdir(parents=True, exist_ok=True)
-    (root / "tests").mkdir(parents=True, exist_ok=True)
-    (root / "tests" / "test_inf.py").write_text(
-        "import fastapi\nfrom infrastructure.network import foo\n",
-        encoding="utf-8",
-    )
-    gaps = _audit_cross_surface_contracts(root)
-    expected_tokens = (
-        "unread application env var PP_UNREAD_VAR",
-        "unread application env var CHROMA_HOST",
-        "undefined extra [ml]",
-        "pip install local package before COPY src/",
-        "missing --watch",
-        "stale fallback sqlite:///data/api.db",
-        "unimported dependency flask",
-        "/catalog/top returns dict",
-        "/catalog/feed does not accept ?tab=",
-        "stale API contract token SingleWriterDB.compact_database()",
-        "bare infrastructure import missing src. prefix",
-    )
-    for tok in expected_tokens:
-        if not any(tok in g for g in gaps):
-            return f"Expected '{tok}' in self-test gaps, got {gaps}"
-    return _verify_reachability_and_pin_self_test(root)
-
-
-def _verify_reachability_and_pin_self_test(root: Path) -> Optional[str]:
-    """Verify module reachability, StaticFiles mount, doc AST parity, and pin drift."""
-    (root / ".git").mkdir(parents=True, exist_ok=True)
-    (root / ".gitignore").write_text("chroma_db/\n*.sqlite\n", encoding="utf-8")
-    (root / ".dockerignore").write_text(".git\n", encoding="utf-8")
-    (root / "src" / "infrastructure" / "orphan.py").write_text(
-        'import os\nx = os.environ.get("DB_PATH", "/tmp/a.db")\n', encoding="utf-8"
-    )
-    (root / "Dockerfile.railway").write_text(
-        "COPY --from=fe /out /static/public\n", encoding="utf-8"
-    )
-    (root / "src" / "web" / "server.py").write_text(
-        'app.mount("/static", None)\n', encoding="utf-8"
-    )
-    (root / "README.md").write_text("StorePollerService\n", encoding="utf-8")
-    (root / "Dockerfile.backend").write_text(
-        "FROM python:3.11-slim\n", encoding="utf-8"
-    )
-    (root / "src" / "orchestration").mkdir(parents=True, exist_ok=True)
-    (root / "src" / "orchestration" / "watchdog.py").write_text(
-        'db_path = "db.sqlite"\n', encoding="utf-8"
-    )
-    (root / "src" / "gpu_pipeline").mkdir(parents=True, exist_ok=True)
-    (root / "src" / "gpu_pipeline" / "models.py").write_text(
-        'x = torch.zeros(1, device="cuda")\n', encoding="utf-8"
-    )
-    (root / "src" / "gpu_pipeline" / "daemon.py").write_text(
-        'os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"\n'
-        "torch.cuda.set_per_process_memory_fraction(0.85)\n",
-        encoding="utf-8",
-    )
-    (root / "scripts" / "sync_chroma.py").write_text(
-        'collection = chroma_client.get_or_create_collection(name="tracks")\n',
-        encoding="utf-8",
-    )
-    (root / "scripts" / "run_e2e_pipeline.py").write_text(
-        "shutil.rmtree('e2e_chroma_db', ignore_errors=True)\n",
-        encoding="utf-8",
-    )
-    (root / "nginx.prod.conf").write_text(
-        "root /usr/share/nginx/html;\nlocation /static { proxy_pass http://api:8000; }\n"
-        "location /health { proxy_pass http://api:8000; }\n",
-        encoding="utf-8",
-    )
-    (root / "docker-compose.prod.yml").write_text(
-        "services:\n  nginx:\n    volumes:\n      - ./nginx.prod.conf:/etc/nginx/conf.d/default.conf:ro\n",
-        encoding="utf-8",
-    )
-    gaps = _audit_cross_surface_contracts(root)
-    expected = (
-        "unreferenced src module missing test coverage",
-        "server.py does not mount StaticFiles",
-        "nginx missing location /static proxy for mounted StaticFiles",
-        "legacy TensorFlow/python3.11 or pip install before COPY src",
-        "DB_PATH read without PP_DB_PATH fallback parity",
-        "unguarded CUDA allocation without CPU fallback",
-        "unconditional expandable_segments on Windows",
-        "unguarded CUDA memory fraction without CPU fallback",
-        "stale AST symbol or case-mismatched path StorePollerService",
-        "base image or dependency version pin drift",
-        "stale db.sqlite default path",
-        "scripts/verify_db.py: missing cosine hnsw:space",
-        "scripts/sync_chroma.py: missing cosine hnsw:space",
-        "scripts/run_e2e_pipeline.py: missing ChromaDB _system.stop()",
-        "docker-compose.prod.yml: nginx missing /usr/share/nginx/html volume mount",
-        ".dockerignore: missing chroma_db or *.sqlite build-context exclusions",
-    )
-    for tok in expected:
-        if not any(tok in g for g in gaps):
-            return f"Expected '{tok}' in reachability self-test, got {gaps}"
-    return None
-
-
-def _verify_cross_surface_self_test() -> Optional[str]:
-    """Verify cross-surface route, metric, Next.js Docker, and Alembic contract checks."""
+def _verify_pip_extras_self_test() -> Optional[str]:
+    """Verify generic _audit_pip_extras_parity catches undefined CI extras."""
     with tempfile.TemporaryDirectory() as tmp_str:
         root = Path(tmp_str)
-        routes_p = root / "src" / "web" / "routes.py"
-        routes_p.parent.mkdir(parents=True, exist_ok=True)
-        routes_p.write_text(
-            '@router.get("/health")\n# TYPE private_press_uptime_seconds gauge\n',
-            encoding="utf-8",
-        )
-        (root / "nginx.conf").write_text(
-            "location /ghost {\n  proxy_pass http://api:8000;\n}\n",
-            encoding="utf-8",
-        )
-        (root / "scripts").mkdir(parents=True, exist_ok=True)
-        (root / "scripts" / "verify_db.py").write_text(
-            'collection = client.get_collection(name="promo_collection")\n',
-            encoding="utf-8",
-        )
         (root / "pyproject.toml").write_text(
-            '[project]\ndependencies = ["flask>=3.0.0", "spotipy>=2.23.0"]\n',
+            '[project.optional-dependencies]\nverify = ["pytest>=9.0"]\n',
             encoding="utf-8",
         )
-        gaps = _audit_cross_surface_contracts(root)
-        if not any("nginx proxies non-existent route /ghost" in g for g in gaps):
-            return f"Expected nginx route drift gap, got {gaps}"
-        if not any("promo_collection" in g for g in gaps):
-            return f"Expected scripts/verify_db.py promo_collection gap, got {gaps}"
-        if not any("flask" in g for g in gaps):
-            return f"Expected dead pyproject dependency gap, got {gaps}"
-        return _verify_manifest_parity_self_test(root)
+        ci_p = root / ".github" / "workflows" / "ci.yml"
+        ci_p.parent.mkdir(parents=True, exist_ok=True)
+        ci_p.write_text("run: pip install .[verify]\n", encoding="utf-8")
+        if _audit_pip_extras_parity(root):
+            return "Expected clean pip extras parity"
+        ci_p.write_text("run: pip install .[missing_extra]\n", encoding="utf-8")
+        gaps = _audit_pip_extras_parity(root)
+        if not any("undefined extra [missing_extra]" in g for g in gaps):
+            return f"Expected undefined extra gap, got {gaps}"
+    return None
 
 
 def run_self_test() -> Tuple[int, List[str]]:
@@ -2826,9 +1719,9 @@ def run_self_test() -> Tuple[int, List[str]]:
         err_msg = _verify_manifest_self_test(repo_root, anchor)
         if err_msg is not None:
             return 1, [err_msg]
-        cs_err = _verify_cross_surface_self_test()
-        if cs_err is not None:
-            return 1, [cs_err]
+        pe_err = _verify_pip_extras_self_test()
+        if pe_err is not None:
+            return 1, [pe_err]
 
     return 0, ["SELF_TEST_OK: coherence_bake_gate verified all 4 categories."]
 

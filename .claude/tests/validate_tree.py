@@ -36,6 +36,8 @@ FORBIDDEN_TOKENS = (
     "manage_" + "subagents",
     "manage_" + "task",
     "moma_" + "search",
+    ".age" + "nts/",
+    ".cod" + "ex/",
 )
 
 FORBIDDEN_PS1_CALL = "Invoke-" + "Expression"
@@ -286,7 +288,11 @@ def scan_tokens(text):
     """Return forbidden tokens present in text (word-boundary matching)."""
     found = []
     for token in FORBIDDEN_TOKENS:
-        if re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(token), text):
+        if token.endswith("/"):
+            pattern = r"(?<![\w.])%s" % re.escape(token)
+        else:
+            pattern = r"(?<![\w-])%s(?![\w-])" % re.escape(token)
+        if re.search(pattern, text):
             found.append(token)
     return found
 

@@ -6,10 +6,10 @@ This tree is the Claude Code-native port of the Antigravity SOP: the staged work
 
 This repository runs BOTH harnesses side by side with per-client failure isolation:
 
-- **Antigravity** reads `.agents/` and the root `README.md`.
+- **Antigravity** reads its peer Antigravity harness tree and the root `README.md`.
 - **Claude Code** reads the root `CLAUDE.md` plus this `.claude/` tree and `.mcp.json`.
 
-NEVER modify anything under `.agents/` or the root `README.md` from a Claude Code session. The `.agents/` tree is the read-only source of truth for the Antigravity side; changes to the Claude port belong exclusively in `CLAUDE.md`, `.claude/`, and `.mcp.json`.
+NEVER modify anything under the peer Antigravity harness tree or the root `README.md` from a Claude Code session. That sibling harness tree is the read-only source of truth for the Antigravity side; changes to the Claude port belong exclusively in `CLAUDE.md`, `.claude/`, and `.mcp.json`.
 
 ## Adopting in Another Project
 

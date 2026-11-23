@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 _MAX_TEMPORAL_STATES = 2048
+_MAX_VCGEN_BRANCHES = 64
 _ALLOWED_CALLS = {"And", "Or", "Not", "Implies", "abs", "min", "max"}
 _SAFE_AST_TYPES = (
     ast.Expression,
@@ -49,6 +50,7 @@ _SAFE_AST_TYPES = (
 )
 _SAFE_FUNC_AST_TYPES = _SAFE_AST_TYPES + (
     ast.FunctionDef,
+    ast.AsyncFunctionDef,
     ast.arguments,
     ast.arg,
     ast.Return,
@@ -493,6 +495,7 @@ def _explore_state_graph(
     reachable = list(init_states)
     adj = {}
     total_transitions = 0
+    truncated = False
     while queue:
         s = queue.popleft()
         succs = _find_outgoing_states(
@@ -507,11 +510,15 @@ def _explore_state_graph(
         adj[s] = succs
         total_transitions += len(succs)
         for nxt in succs:
-            if nxt not in parent and len(reachable) < _MAX_TEMPORAL_STATES:
+            if nxt in parent:
+                continue
+            if len(reachable) < _MAX_TEMPORAL_STATES:
                 parent[nxt] = s
                 reachable.append(nxt)
                 queue.append(nxt)
-    return reachable, adj, parent, total_transitions
+            else:
+                truncated = True
+    return reachable, adj, parent, total_transitions, truncated
 
 
 def _reconstruct_trace(parent, target_s, state_vars):
@@ -710,7 +717,7 @@ def _check_state_machine(
         )
     valid_states = _find_initial_states(variables, state_vars, state_only)
     action_tuples = _enumerate_tuples(variables, action_vars)
-    reachable, adj, parent, total_tx = _explore_state_graph(
+    reachable, adj, parent, total_tx, truncated = _explore_state_graph(
         init_states,
         state_vars,
         next_vars,
@@ -743,6 +750,20 @@ def _check_state_machine(
         unconstrained,
         constraints,
     )
+    if failure is None and truncated:
+        failure = {
+            "status": "UNKNOWN",
+            "engine": engine_name,
+            "model": model,
+            "truncated": True,
+            "temporal_verified": False,
+            "reachable_states_count": len(reachable),
+            "transitions_explored_count": total_tx,
+            "max_temporal_states": _MAX_TEMPORAL_STATES,
+            "recommended_handoff": "Quint",
+            "unconstrained_variables": unconstrained,
+            "constraints_count": len(constraints),
+        }
     return failure, len(reachable), total_tx
 
 
@@ -971,6 +992,37 @@ def _eval_z3_ast_node(node, env, z3_mod):
     raise ValueError("Unsupported Z3 AST node: %s" % type(node).__name__)
 
 
+def _is_bool_domain(domain):
+    """Return True if domain is a non-empty list of strict bool values."""
+    return isinstance(domain, list) and bool(domain) and all(isinstance(v, bool) for v in domain)
+
+
+def _add_z3_var(z3_mod, solver, name, domain):
+    """Create a Z3 Bool or Int variable (bool checked before int) and add domain bounds."""
+    if _is_bool_domain(domain):
+        var = z3_mod.Bool(name)
+        if set(domain) == {True}:
+            solver.add(var)
+        elif set(domain) == {False}:
+            solver.add(z3_mod.Not(var))
+        else:
+            solver.add(z3_mod.Or([var if v else z3_mod.Not(var) for v in domain]))
+        return var
+    var = z3_mod.Int(name)
+    if isinstance(domain, list) and domain:
+        solver.add(z3_mod.Or([var == int(v) for v in domain]))
+    return var
+
+
+def _z3_model_val(val, z3_mod):
+    """Extract an int or bool Python primitive from a Z3 model evaluation."""
+    if hasattr(val, "as_long"):
+        return val.as_long()
+    if hasattr(z3_mod, "is_true"):
+        return bool(z3_mod.is_true(val))
+    return bool(val)
+
+
 def _build_z3_solver(z3_mod, variables, constraints):
     """Initialize a Z3 Solver, variable map, and evaluation environment."""
     solver = z3_mod.Solver()
@@ -985,11 +1037,9 @@ def _build_z3_solver(z3_mod, variables, constraints):
         "max": lambda a, b: z3_mod.If(a >= b, a, b),
     }
     for name, domain in variables.items():
-        var = z3_mod.Int(name)
+        var = _add_z3_var(z3_mod, solver, name, domain)
         z3_vars[name] = var
         env[name] = var
-        if isinstance(domain, list) and domain:
-            solver.add(z3_mod.Or([var == int(v) for v in domain]))
     for expr in constraints:
         tree = ast.parse(expr, mode="eval")
         solver.add(_eval_z3_ast_node(tree, env, z3_mod))
@@ -1005,7 +1055,7 @@ def _check_z3_invariant(
     solver.add(z3_mod.Not(_eval_z3_ast_node(inv_tree, env, z3_mod)))
     if solver.check() == z3_mod.sat:
         ce_m = solver.model()
-        ce_dict = {name: ce_m[var].as_long() for name, var in sorted(z3_vars.items())}
+        ce_dict = {name: _z3_model_val(ce_m[var], z3_mod) for name, var in sorted(z3_vars.items())}
         solver.pop()
         return {
             "status": "REFUTED",
@@ -1066,7 +1116,7 @@ def _solve_with_z3(spec, z3_mod):
             "constraints_count": len(constraints),
         }
     m = solver.model()
-    model_dict = {name: m[var].as_long() for name, var in sorted(z3_vars.items())}
+    model_dict = {name: _z3_model_val(m[var], z3_mod) for name, var in sorted(z3_vars.items())}
     for inv in invariants:
         failure = _check_z3_invariant(
             inv, variables, constraints, solver, env, z3_vars, z3_mod, model_dict, unconstrained
@@ -1176,43 +1226,104 @@ def _is_ignorable_stmt(stmt):
     return isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant)
 
 
-def _lower_if_stmt(stmt, rest_stmts, sym_env, path_guards, asserts_out):
-    """Lower an ast.If statement by continuation-passing over both branches."""
+def _decompose_linear_step(expr):
+    """Return (base_unparse, base_ast, delta_ast) for additive/subtractive state updates."""
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, (ast.Add, ast.Sub)):
+        delta = expr.right
+        if isinstance(expr.op, ast.Sub):
+            delta = ast.UnaryOp(op=ast.USub(), operand=delta)
+        return ast.unparse(expr.left), expr.left, delta
+    return ast.unparse(expr), expr, ast.Constant(value=0)
+
+
+def _merge_single_var_expr(cond_ast, t_expr, e_expr):
+    """Merge branch AST expressions cleanly, factoring common additive bases linearly."""
+    if ast.unparse(t_expr) == ast.unparse(e_expr):
+        return t_expr
+    base_t, left_t, delta_t = _decompose_linear_step(t_expr)
+    base_e, _, delta_e = _decompose_linear_step(e_expr)
+    if base_t == base_e:
+        return ast.BinOp(
+            left=left_t,
+            op=ast.Add(),
+            right=ast.IfExp(test=cond_ast, body=delta_t, orelse=delta_e),
+        )
+    return ast.IfExp(test=cond_ast, body=t_expr, orelse=e_expr)
+
+
+def _merge_sym_envs(cond_ast, then_env, else_env):
+    """Merge branch symbolic environments via conditional AST expressions."""
+    merged = {}
+    for key in set(then_env) | set(else_env):
+        if key in then_env and key in else_env:
+            merged[key] = _merge_single_var_expr(cond_ast, then_env[key], else_env[key])
+        else:
+            merged[key] = then_env.get(key) or else_env[key]
+    return merged
+
+
+def _lower_if_continuation(stmt, rest_stmts, sym_env, path_guards, asserts_out, budget, cont_stmts=()):
+    """Lower an ast.If statement linearly without O(2^k) rest_stmts cloning."""
+    if budget[0] >= _MAX_VCGEN_BRANCHES:
+        raise ValueError("VCGen branch budget exceeded (%d)" % _MAX_VCGEN_BRANCHES)
+    budget[0] += 1
     cond_ast = _subst_ast_names(stmt.test, sym_env)
     cond_str = ast.unparse(cond_ast)
-    then_stmts = list(stmt.body) + list(rest_stmts)
-    else_stmts = list(stmt.orelse) + list(rest_stmts)
-    then_expr = _lower_stmt_block(
-        then_stmts,
-        dict(sym_env),
-        path_guards + ["(%s)" % cond_str],
-        asserts_out,
+    branch_cont = tuple(rest_stmts) + tuple(cont_stmts)
+    then_ret, then_env = _lower_stmt_block_opt(
+        stmt.body, dict(sym_env), path_guards + ["(%s)" % cond_str], asserts_out, budget, branch_cont
     )
-    else_expr = _lower_stmt_block(
-        else_stmts,
-        dict(sym_env),
-        path_guards + ["Not(%s)" % cond_str],
-        asserts_out,
+    else_ret, else_env = _lower_stmt_block_opt(
+        stmt.orelse, dict(sym_env), path_guards + ["Not(%s)" % cond_str], asserts_out, budget, branch_cont
     )
-    return ast.IfExp(test=cond_ast, body=then_expr, orelse=else_expr)
+    if then_ret is not None and else_ret is not None:
+        return ast.IfExp(test=cond_ast, body=then_ret, orelse=else_ret), sym_env
+    tail = list(branch_cont)
+    if then_ret is not None:
+        rest_ret, final_env = _lower_stmt_block_opt(
+            tail, else_env, path_guards + ["Not(%s)" % cond_str], asserts_out, budget, ()
+        )
+        if rest_ret is None:
+            raise ValueError("VCGen function path missing explicit return statement")
+        return ast.IfExp(test=cond_ast, body=then_ret, orelse=rest_ret), final_env
+    if else_ret is not None:
+        rest_ret, final_env = _lower_stmt_block_opt(
+            tail, then_env, path_guards + ["(%s)" % cond_str], asserts_out, budget, ()
+        )
+        if rest_ret is None:
+            raise ValueError("VCGen function path missing explicit return statement")
+        return ast.IfExp(test=cond_ast, body=rest_ret, orelse=else_ret), final_env
+    return None, _merge_sym_envs(cond_ast, then_env, else_env)
 
 
-def _lower_stmt_block(stmts, sym_env, path_guards, asserts_out):
-    """Lower a sequence of statements into a symbolic return expression AST."""
+def _lower_stmt_block_opt(stmts, sym_env, path_guards, asserts_out, budget, cont_stmts=()):
+    """Lower statements into (return_expr_or_None, updated_sym_env)."""
+    cur_env = sym_env
     for idx, stmt in enumerate(stmts):
         if _is_ignorable_stmt(stmt):
             continue
         if isinstance(stmt, ast.Return):
-            return _lower_return_stmt(stmt, sym_env)
+            return _lower_return_stmt(stmt, cur_env), cur_env
         if isinstance(stmt, ast.If):
-            return _lower_if_stmt(
-                stmt, stmts[idx + 1 :], sym_env, path_guards, asserts_out
+            ret_expr, cur_env = _lower_if_continuation(
+                stmt, stmts[idx + 1 :], cur_env, path_guards, asserts_out, budget, cont_stmts
             )
+            if ret_expr is not None:
+                return ret_expr, cur_env
+            continue
         if isinstance(stmt, ast.Assert):
-            _lower_assert_stmt(stmt, sym_env, path_guards, asserts_out)
+            _lower_assert_stmt(stmt, cur_env, path_guards, asserts_out)
         else:
-            _lower_assign_stmt(stmt, sym_env)
-    raise ValueError("VCGen function path missing explicit return statement")
+            _lower_assign_stmt(stmt, cur_env)
+    return None, cur_env
+
+
+def _lower_stmt_block(stmts, sym_env, path_guards, asserts_out):
+    """Lower a sequence of statements into a symbolic return expression AST."""
+    ret_expr, _ = _lower_stmt_block_opt(stmts, sym_env, path_guards, asserts_out, [0])
+    if ret_expr is None:
+        raise ValueError("VCGen function path missing explicit return statement")
+    return ret_expr
 
 
 def _resolve_vcgen_file(raw_file, repo_root=None):
@@ -1229,9 +1340,9 @@ def _resolve_vcgen_file(raw_file, repo_root=None):
 
 
 def _find_function_def(tree, func_name):
-    """Locate an ast.FunctionDef node by name."""
+    """Locate an ast.FunctionDef or ast.AsyncFunctionDef node by name."""
     for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == func_name:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == func_name:
             return node
     raise ValueError("VCGen target function not found: %r" % func_name)
 
@@ -1285,17 +1396,29 @@ def _attach_program_target_metadata(result, compiled_spec):
     return result
 
 
-def solve_spec(spec):
+def solve_spec(spec, require_z3=False, strict_tools=False):
     """Solve constraint spec using z3 if available, otherwise stdlib fallback."""
     compiled = _compile_program_target_spec(spec)
     for expr in _collect_all_spec_exprs(compiled):
         _validate_safe_ast(ast.parse(expr, mode="eval"))
     try:
         import z3  # type: ignore
-
+    except (ImportError, ModuleNotFoundError):
+        z3 = None
+    if z3 is not None:
         res = _solve_with_z3(compiled, z3)
-    except Exception:
-        res = solve_finite_domain(compiled)
+        res.setdefault("z3_status", "ok")
+        return _attach_program_target_metadata(res, compiled)
+    if require_z3 or strict_tools:
+        res = {
+            "status": "tool_unavailable",
+            "z3_status": "tool_unavailable",
+            "engine": "stdlib-finite-domain",
+            "reason": "z3-solver package unavailable",
+        }
+        return _attach_program_target_metadata(res, compiled)
+    res = solve_finite_domain(compiled)
+    res.setdefault("z3_status", "tool_unavailable")
     return _attach_program_target_metadata(res, compiled)
 
 
@@ -1580,6 +1703,16 @@ def _build_arg_parser():
         help="Destination path for the output JSON proof (Stage 0 receipt).",
     )
     parser.add_argument(
+        "--require-z3",
+        action="store_true",
+        help="Return status=tool_unavailable and exit non-zero if z3-solver is absent.",
+    )
+    parser.add_argument(
+        "--strict-tools",
+        action="store_true",
+        help="Fail non-zero when external z3-solver backend is unavailable.",
+    )
+    parser.add_argument(
         "spec_json_path",
         nargs="?",
         help="Input JSON constraint specification path.",
@@ -1607,11 +1740,15 @@ def main(argv=None):
     spec_path = Path(args.spec_json_path)
     output_path = Path(dest_str)
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
-    result = solve_spec(spec)
+    result = solve_spec(
+        spec,
+        require_z3=bool(args.require_z3),
+        strict_tools=bool(args.strict_tools),
+    )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8", newline="\n")
     print("Success! Proof (%s) written to %s" % (result["status"], output_path))
-    return 0
+    return 1 if result.get("status") == "tool_unavailable" else 0
 
 
 if __name__ == "__main__":

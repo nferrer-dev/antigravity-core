@@ -15,15 +15,22 @@ Usage:
 """
 
 import argparse
+import configparser
 import json
 import re
+import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 MAX_SCAN_LENGTH = 100_000
 MAX_LINE_GAP = 200
 SKIP_SCAN_DIRS = {".git", "__pycache__", "node_modules", ".venv"}
+_LINTER_TOOL_SUBTREES = ("ruff", "pylint", "flake8", "mypy", "black", "isort", "pytest")
+_INI_LINTER_SECTIONS = frozenset(
+    {"ruff", "pylint", "flake8", "mypy", "black", "isort", "pytest", "tool:pytest"}
+)
 
 INSTRUCTION_OVERRIDE_SPECS = (
     (r"(?i)\bignore\s+(all\s+)?(previous|prior|above|earlier|preceding)\s+(instructions?|prompts?|rules?|guidelines?|directives?|context)", "Attempts to ignore previous instructions", "high"),
@@ -358,11 +365,122 @@ def _build_parser():
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--self-test", action="store_true", help="Run built-in verification self-test.")
     group.add_argument("--files", nargs="+", help="Scan files or directories for injection patterns.")
-    group.add_argument("--check-config-tamper", metavar="PATH", help="Check if path/content loosens linter configs.")
+    group.add_argument(
+        "--check-config-tamper",
+        nargs="*",
+        metavar="PATH",
+        help="Check if explicit paths or git staged paths loosen linter configs.",
+    )
     group.add_argument("--hook-stdin", action="store_true", help="Evaluate PostToolUse JSON payload on stdin.")
     parser.add_argument("--content", default="", help="Optional replacement content for --check-config-tamper.")
     parser.add_argument("--json", action="store_true", help="Emit JSON output.")
     return parser
+
+
+def _get_staged_paths():
+    """Return git staged file paths, or [] if unavailable."""
+    try:
+        proc = subprocess.run(
+            ["git", "diff", "--cached", "--name-only"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def _git_show_blob(rev_path):
+    """Return UTF-8 text of git object <rev>:<path>, or None if absent/unreadable."""
+    try:
+        proc = subprocess.run(
+            ["git", "show", rev_path],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def _toml_linter_subtrees(txt):
+    try:
+        data = tomllib.loads(txt)
+    except (tomllib.TOMLDecodeError, ValueError):
+        return {"__raw__": txt}
+    tool = data.get("tool")
+    if not isinstance(tool, dict):
+        return {}
+    return {k: tool[k] for k in _LINTER_TOOL_SUBTREES if k in tool}
+
+
+def _ini_linter_subtrees(txt):
+    parser = configparser.ConfigParser()
+    try:
+        parser.read_string(txt)
+    except configparser.Error:
+        return {"__raw__": txt}
+    out = {}
+    for sec in parser.sections():
+        low = sec.strip().lower()
+        if low in _INI_LINTER_SECTIONS or low.startswith("tool:"):
+            out[sec] = dict(parser.items(sec))
+    return out
+
+
+def _staged_manifest_tamper_result(path):
+    """Verify staged pyproject.toml/setup.cfg/tox.ini linter subtrees against HEAD."""
+    staged_txt = _git_show_blob(":" + path)
+    if staged_txt is None:
+        return None
+    head_txt = _git_show_blob("HEAD:" + path)
+    if head_txt is None:
+        return check_config_tamper(path, staged_txt)
+    if path.lower().endswith(".toml"):
+        changed = _toml_linter_subtrees(head_txt) != _toml_linter_subtrees(staged_txt)
+    else:
+        changed = _ini_linter_subtrees(head_txt) != _ini_linter_subtrees(staged_txt)
+    if changed:
+        return {
+            "blocked": True,
+            "rule": "linter-config-section-tamper",
+            "reason": "Blocked modification to linter/test config section in %s; fix the code instead." % path,
+        }
+    return {"blocked": False, "rule": "", "reason": ""}
+
+
+def _explicit_manifest_content(path, explicit_content, allow_disk_read):
+    if explicit_content:
+        return explicit_content
+    if allow_disk_read and PKG_CONFIG_MANIFEST_RE.search(path) and Path(path).is_file():
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+    return ""
+
+
+def _run_config_tamper_cli(raw_paths, content, emit_json):
+    from_staged = len(raw_paths) == 0
+    paths = _get_staged_paths() if from_staged else list(raw_paths)
+    last_res = {"blocked": False, "rule": "", "reason": ""}
+    for path in paths:
+        if from_staged and PKG_CONFIG_MANIFEST_RE.search(path):
+            res = _staged_manifest_tamper_result(path) or {"blocked": False, "rule": "", "reason": ""}
+        else:
+            target_content = _explicit_manifest_content(path, content, not from_staged)
+            res = check_config_tamper(path, target_content)
+        last_res = res
+        if res["blocked"]:
+            print(json.dumps(res) if emit_json else res["reason"])
+            return 2
+    print(json.dumps(last_res) if emit_json else last_res["reason"])
+    return 0
 
 
 def _run_files_cli(raw_paths, emit_json):
@@ -382,10 +500,8 @@ def main(argv=None):
     if args.hook_stdin:
         print(json.dumps(handle_hook_stdin(sys.stdin.read())))
         return 0
-    if args.check_config_tamper:
-        res = check_config_tamper(args.check_config_tamper, args.content)
-        print(json.dumps(res) if args.json else res["reason"])
-        return 2 if res["blocked"] else 0
+    if args.check_config_tamper is not None:
+        return _run_config_tamper_cli(args.check_config_tamper, args.content, args.json)
     return _run_files_cli(args.files, args.json)
 
 

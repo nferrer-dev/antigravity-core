@@ -40,6 +40,9 @@ jobs:
       - name: Run secret scanner self-test
         run: python .agents/scripts/secret_scan.py --self-test
 
+      - name: Run prompt injection scanner self-test
+        run: python .agents/scripts/prompt_injection_scan.py --self-test
+
       - name: Run MCP keyring launcher self-test
         run: python .agents/scripts/mcp_keyring_launcher.py --self-test
 

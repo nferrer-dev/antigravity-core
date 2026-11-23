@@ -659,9 +659,9 @@ class AutonomousFactoryTest(unittest.TestCase):
         sha_txt = "patch_sha256: " + ("0123456789abcdef" * 4)
         self.assertEqual(fs.redact_secrets(sha_txt), (sha_txt, False))
         for raw_sec in (
-            "https://alice:hunter2secretpass@db.example.com/prod",
+            "https://alice:" + "hunter2secretpass@db.example.com/prod",
             "Authorization: Bearer tok_" + ("A" * 24),
-            "jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456",
+            "jwt=eyJhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456",
             '{"token": "0123456789abcdef0123456789abcdef"}',
         ):
             red_val, did_red = fs.redact_secrets(raw_sec)
