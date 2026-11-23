@@ -114,6 +114,30 @@ class TestWave1Consolidation(unittest.TestCase):
                 )
                 self.assertEqual(res.returncode, 0, f"{rel}: {res.stdout}\n{res.stderr}")
 
+    def _assert_guard_self_tamper(
+        self, rel_guard: str, harness_name: str, payload: dict, guard_env: dict[str, str]
+    ) -> None:
+        res = subprocess.run(
+            [sys.executable, "-S", str(REPO_ROOT / rel_guard), "--harness", harness_name],
+            input=json.dumps(payload),
+            env=guard_env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if harness_name == "antigravity":
+            self.assertEqual(res.returncode, 0, res.stderr)
+            parsed = json.loads(res.stdout.strip())
+            self.assertEqual(parsed["decision"], "force_ask", (rel_guard, res.stdout))
+            self.assertIn("harness-config-self-tampering", parsed.get("reason", ""))
+        elif harness_name == "claude":
+            self.assertEqual(res.returncode, 0, res.stderr)
+            hso = json.loads(res.stdout.strip())["hookSpecificOutput"]
+            self.assertEqual(hso["permissionDecision"], "ask", (rel_guard, res.stdout))
+            self.assertIn("harness-config-self-tampering", hso.get("permissionDecisionReason", ""))
+        else:
+            self.assertEqual(res.returncode, 2, (rel_guard, res.stdout, res.stderr))
+
     def test_self_protection_covers_harness_core_and_validators(self):
         fs = _load_mod(
             "w1_fs_prot", REPO_ROOT / ".agents" / "skills" / "autonomous-factory" / "scripts" / "factory_state.py"
@@ -140,18 +164,18 @@ class TestWave1Consolidation(unittest.TestCase):
             (Path(tel_tmp) / ".codex" / "telemetry").mkdir(parents=True, exist_ok=True)
             (Path(tel_tmp) / ".claude" / "telemetry").mkdir(parents=True, exist_ok=True)
             guard_env = {**os.environ, "CODEX_PROJECT_DIR": tel_tmp, "CLAUDE_PROJECT_DIR": tel_tmp}
-            for rel_guard, target in (
-                (".agents/hooks/brc-guard.ps1", "harness_core/validate_core.py"),
-                (".claude/hooks/brc-guard.ps1", "harness_core/validate_core.py"),
-                (".codex/hooks/brc-guard.ps1", "harness_core/validate_core.py"),
-                (".agents/hooks/brc-guard.ps1", ".agents/tests/validate_tree.py"),
+            for rel_guard, harness_name, target in (
+                (".agents/hooks/ag_guard.py", "antigravity", "harness_core/validate_core.py"),
+                (".claude/hooks/ag_guard.py", "claude", "harness_core/validate_core.py"),
+                (".codex/hooks/ag_guard.py", "codex", "harness_core/validate_core.py"),
+                (".agents/hooks/ag_guard.py", "antigravity", ".agents/tests/validate_tree.py"),
             ):
-                if rel_guard.startswith(".agents/"):
+                if harness_name == "antigravity":
                     payload = {
                         "artifactDirectoryPath": tel_tmp,
                         "toolCall": {"name": "write_file", "args": {"Path": target, "Content": "x\n"}},
                     }
-                elif rel_guard.startswith(".claude/"):
+                elif harness_name == "claude":
                     payload = {
                         "artifactDirectoryPath": tel_tmp,
                         "tool_name": "Write",
@@ -160,61 +184,30 @@ class TestWave1Consolidation(unittest.TestCase):
                 else:
                     patch_cmd = f"*** Begin Patch\n*** Update File: {target}\n@@\n+x\n*** End Patch\n"
                     payload = {"tool_name": "apply_patch", "tool_input": {"command": patch_cmd}}
-                res = subprocess.run(
-                    [
-                        "powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                        "-File", str(REPO_ROOT / rel_guard),
-                    ],
-                    input=json.dumps(payload),
-                    env=guard_env,
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                )
-                if rel_guard.startswith(".agents/"):
-                    self.assertEqual(res.returncode, 0, res.stderr)
-                    parsed = json.loads(res.stdout.strip())
-                    self.assertEqual(parsed["decision"], "force_ask", (rel_guard, target))
-                    self.assertIn("harness-config-self-tampering", parsed.get("reason", ""))
-                else:
-                    self.assertEqual(res.returncode, 2, (rel_guard, target, res.stdout, res.stderr))
+                self._assert_guard_self_tamper(rel_guard, harness_name, payload, guard_env)
 
             shell_cmd = 'Set-Content harness_core/validate_core.py "pass"'
-            for rel_guard, shell_payload in (
+            for rel_guard, harness_name, shell_payload in (
                 (
-                    ".agents/hooks/brc-guard.ps1",
+                    ".agents/hooks/ag_guard.py",
+                    "antigravity",
                     {
                         "artifactDirectoryPath": tel_tmp,
                         "toolCall": {"name": "run_command", "args": {"CommandLine": shell_cmd}},
                     },
                 ),
                 (
-                    ".claude/hooks/brc-guard.ps1",
+                    ".claude/hooks/ag_guard.py",
+                    "claude",
                     {"artifactDirectoryPath": tel_tmp, "tool_name": "Bash", "tool_input": {"command": shell_cmd}},
                 ),
                 (
-                    ".codex/hooks/brc-guard.ps1",
+                    ".codex/hooks/ag_guard.py",
+                    "codex",
                     {"tool_name": "exec_command", "tool_input": {"cmd": shell_cmd}},
                 ),
             ):
-                s_res = subprocess.run(
-                    [
-                        "powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                        "-File", str(REPO_ROOT / rel_guard),
-                    ],
-                    input=json.dumps(shell_payload),
-                    env=guard_env,
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                )
-                if rel_guard.startswith(".agents/"):
-                    self.assertEqual(s_res.returncode, 0, s_res.stderr)
-                    s_parsed = json.loads(s_res.stdout.strip())
-                    self.assertEqual(s_parsed["decision"], "force_ask", (rel_guard, s_res.stdout))
-                    self.assertIn("harness-config-self-tampering", s_parsed.get("reason", ""))
-                else:
-                    self.assertEqual(s_res.returncode, 2, (rel_guard, s_res.stdout, s_res.stderr))
+                self._assert_guard_self_tamper(rel_guard, harness_name, shell_payload, guard_env)
 
     def test_validator_consolidation_mccabe_and_readonly(self):
         pyproj = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")

@@ -436,9 +436,9 @@ class TestWave0Fixes(unittest.TestCase):
         }
         self.assertEqual(vt.validate_mcp_config(pinned_cmd, ".agents/mcp_config.json"), [])
 
-        guard = REPO_ROOT / ".agents" / "hooks" / "brc-guard.ps1"
+        guard = REPO_ROOT / ".agents" / "hooks" / "ag_guard.py"
         res_reset = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(guard)],
+            [sys.executable, "-S", str(guard), "--harness", "antigravity"],
             input=json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": "git reset --hard HEAD~1"}}}),
             capture_output=True,
             text=True,
@@ -501,11 +501,11 @@ class TestWave0Fixes(unittest.TestCase):
         mkl_txt = (REPO_ROOT / ".agents" / "scripts" / "mcp_keyring_launcher.py").read_text(encoding="utf-8")
         self.assertIn("sops exec-env", mkl_txt)
 
-    def _run_brc_reset_probe(self, rel_guard, cmd):
+    def _run_brc_reset_probe(self, rel_guard, harness_name, cmd):
         guard = REPO_ROOT / rel_guard
         with tempfile.TemporaryDirectory() as tel_tmp:
             (Path(tel_tmp) / ".codex").mkdir(parents=True, exist_ok=True)
-            if rel_guard.startswith(".agents/"):
+            if harness_name == "antigravity":
                 payload = {
                     "cwd": tel_tmp,
                     "artifactDirectoryPath": tel_tmp,
@@ -520,16 +520,21 @@ class TestWave0Fixes(unittest.TestCase):
                 }
             env = dict(os.environ, CODEX_PROJECT_DIR=tel_tmp, CLAUDE_PROJECT_DIR=tel_tmp)
             res = subprocess.run(
-                ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(guard)],
+                [sys.executable, "-S", str(guard), "--harness", harness_name],
                 input=json.dumps(payload),
                 capture_output=True,
                 text=True,
                 timeout=10,
                 env=env,
             )
-            if rel_guard.startswith(".agents/"):
+            if harness_name == "antigravity":
                 self.assertEqual(res.returncode, 0, rel_guard)
                 return json.loads(res.stdout.strip())["decision"]
+            if harness_name == "claude":
+                self.assertEqual(res.returncode, 0, rel_guard)
+                if not res.stdout.strip():
+                    return "allow"
+                return json.loads(res.stdout.strip())["hookSpecificOutput"]["permissionDecision"]
             return "deny" if res.returncode == 2 else "allow"
 
     def test_round2_security_tamper_nul_wrappers_and_reset(self):
@@ -566,13 +571,21 @@ class TestWave0Fixes(unittest.TestCase):
         }
         self.assertEqual(len(vt.validate_mcp_config(chained_mcp, ".agents/mcp_config.json")), 3)
 
-        for rel_guard in (".agents/hooks/brc-guard.ps1", ".claude/hooks/brc-guard.ps1", ".codex/hooks/brc-guard.ps1"):
+        for rel_guard, harness_name in (
+            (".agents/hooks/ag_guard.py", "antigravity"),
+            (".claude/hooks/ag_guard.py", "claude"),
+            (".codex/hooks/ag_guard.py", "codex"),
+        ):
             for cmd, want in (
                 ("git -C . reset --hard HEAD~1", "deny"),
                 ("echo ok && git.exe reset -q --hard", "deny"),
                 ('git grep "git reset --hard"', "allow"),
             ):
-                self.assertEqual(self._run_brc_reset_probe(rel_guard, cmd), want, (rel_guard, cmd))
+                self.assertEqual(
+                    self._run_brc_reset_probe(rel_guard, harness_name, cmd),
+                    want,
+                    (rel_guard, harness_name, cmd),
+                )
 
     def test_round2_fallback_schema_xml_xxe_and_nested_early_return(self):
         fs = _load_mod(

@@ -1,15 +1,22 @@
 # Type 3: Lifecycle Hooks, Runtime Guards, & Information-Flow Control
 
-> **Customization Surface**: [`.agents/hooks.json`](../../.agents/hooks.json),
-> [`.agents/hooks/brc-guard.ps1`](../../.agents/hooks/brc-guard.ps1),
-> [`.agents/hooks/telemetry-append.ps1`](../../.agents/hooks/telemetry-append.ps1),
+> **Customization Surface**: [`harness_core/guard.py`](../../harness_core/guard.py),
+> [`harness_core/telemetry.py`](../../harness_core/telemetry.py),
+> [`.agents/hooks.json`](../../.agents/hooks.json),
+> [`.agents/hooks/ag_guard.py`](../../.agents/hooks/ag_guard.py),
+> [`.agents/hooks/telemetry_append.py`](../../.agents/hooks/telemetry_append.py)
+> (with 8-line compatibility trampolines [`.agents/hooks/brc-guard.ps1`](../../.agents/hooks/brc-guard.ps1) and
+> [`.agents/hooks/telemetry-append.ps1`](../../.agents/hooks/telemetry-append.ps1) for cached IDE sessions),
 > [`.claude/settings.json`](../../.claude/settings.json),
-> [`.claude/hooks/brc-guard.ps1`](../../.claude/hooks/brc-guard.ps1), and
-> [`.claude/hooks/telemetry-append.ps1`](../../.claude/hooks/telemetry-append.ps1)
+> [`.claude/hooks/ag_guard.py`](../../.claude/hooks/ag_guard.py),
+> [`.claude/hooks/telemetry_append.py`](../../.claude/hooks/telemetry_append.py),
+> [`.codex/hooks.json`](../../.codex/hooks.json),
+> [`.codex/hooks/ag_guard.py`](../../.codex/hooks/ag_guard.py), and
+> [`.codex/hooks/telemetry_append.py`](../../.codex/hooks/telemetry_append.py)
 
 Prompt instructions alone cannot guarantee security or lifecycle compliance under
 indirect prompt injection or high context load. Lifecycle hooks interpose a
-deterministic, non-bypassable policy enforcement point (`PreToolUse`, `Stop`,
+deterministic, non-bypassable policy enforcement point (`PreToolUse`, `PostToolUse`, `Stop`,
 `SubagentStop`) between the model's tool-call intent and host OS execution.
 
 ---
@@ -23,18 +30,19 @@ securing autonomous agents requires separating the **control plane** (security
 policies, capability checks, and data-flow labels) from the **data plane**
 (untrusted web pages, repository issues, and tool outputs processed by the LLM).
 
-In `antigravity-core`, `brc-guard.ps1` implements a deterministic `PreToolUse`
-reference monitor across every mutating, network, subagent, and file-reading
-tool call.
+In `antigravity-core`, [`ag_guard.py`](../../.agents/hooks/ag_guard.py) (backed by
+[`harness_core/guard.py`](../../harness_core/guard.py)) implements a pure-stdlib
+Python 3.11+ (`python -S`) deterministic `PreToolUse` / `PostToolUse` reference
+monitor across every mutating, network, subagent, and file-reading tool call.
 
 ### 1.1 Dual-Harness Hook Wiring & Output Contracts
 
 | Feature | Google Antigravity ([`.agents/hooks.json`](../../.agents/hooks.json)) | Claude Code ([`.claude/settings.json`](../../.claude/settings.json)) |
 | :--- | :--- | :--- |
-| **Matched Tool Payload** | `$payload.toolCall.name` & `$payload.toolCall.args` | `$payload.tool_name` & `$payload.tool_input` |
+| **Matched Tool Payload** | `payload.toolCall.name` & `payload.toolCall.args` (`--harness antigravity`) | `payload.tool_name` & `payload.tool_input` (`--harness claude`) |
 | **Hard Block Output** | `{"decision": "deny", "reason": "..."}` (`exit 0`) | `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "..."}}` (`exit 0`) |
-| **Human Confirmation Escalation** | `{"decision": "force_ask", "reason": "..."}` (`exit 0`) | Mapped to `permissionDecision: "deny"` (or `"ask"`) with explicit remediation reason. |
-| **Script Encoding Invariant (`INV-5`)** | Strict **7-bit ASCII** (no UTF-8 smart quotes or em-dashes that break Windows PowerShell 5.1 without BOM) and zero `ConvertTo-Json` calls. | Strict **7-bit ASCII** (`INV-5`) and quote-free `powershell -NoProfile -ExecutionPolicy Bypass -File ...` command strings. |
+| **Human Confirmation Escalation** | `{"decision": "force_ask", "reason": "..."}` (`exit 0`) | Mapped to `permissionDecision: "ask"` (or `"deny"`) with explicit remediation reason (`exit 0`). |
+| **Runtime & Encoding Invariant (`INV-5`)** | Pure Python 3.11+ stdlib (`python -S ./hooks/ag_guard.py`), UTF-8 LF no-BOM; 8-line 7-bit ASCII `.agents/hooks/*.ps1` compatibility trampolines retained for cached IDE sessions. | Pure Python 3.11+ stdlib (`python -S "$CLAUDE_PROJECT_DIR/.claude/hooks/ag_guard.py" --harness claude`) with fail-closed `ImportError` handling. |
 
 ---
 
@@ -48,26 +56,29 @@ indirect prompt injection succeeds when an agent ingests untrusted external data
 tool (high confidentiality/integrity sink).
 
 `antigravity-core` implements session-scoped **Dynamic Taint Tracking** inside
-both [`.agents/hooks/brc-guard.ps1`](../../.agents/hooks/brc-guard.ps1) and
-[`.claude/hooks/brc-guard.ps1`](../../.claude/hooks/brc-guard.ps1):
+[`harness_core/guard.py`](../../harness_core/guard.py), invoked identically by
+[`.agents/hooks/ag_guard.py`](../../.agents/hooks/ag_guard.py),
+[`.claude/hooks/ag_guard.py`](../../.claude/hooks/ag_guard.py), and
+[`.codex/hooks/ag_guard.py`](../../.codex/hooks/ag_guard.py):
 
 ```mermaid
 flowchart LR
-    A["External URL Read (read_url_content / WebFetch)"] --> B["Validate URI via Test-UnsafeFetchUrl (RB-10)"]
+    A["External URL Read (read_url_content / WebFetch)"] --> B["Validate URI via _is_unsafe_url (RB-10)"]
     B -->|Private IP / IMDS / Bad Scheme| C["DENY: ssrf-local-metadata-url"]
     B -->|Public HTTPS URL| D["Write Taint Marker: scratch/.untrusted_web_taint.json"]
     D --> E{"Subsequent Tool Call in Tainted Session"}
-    E -->|Shell curl/wget/iwr| F["FORCE_ASK / DENY: untrusted-web-egress-taint (RB-4)"]
-    E -->|Cortex store_memory / upsert_entity| G["FORCE_ASK / DENY: untrusted-web-memory-taint (RB-8)"]
-    E -->|Spawning write-capable 'self' subagent| H["FORCE_ASK: subagent-taint-delegation-guard (RB-9)"]
-    E -->|Writing external http(s) Markdown image ![]()| I["FORCE_ASK / DENY: untrusted-web-markdown-image-exfil (RB-18)"]
+    E -->|Shell curl/wget/iwr| F["FORCE_ASK / ASK / DENY: untrusted-web-egress-taint (RB-4)"]
+    E -->|Cortex store_memory / upsert_entity| G["FORCE_ASK / ASK / DENY: untrusted-web-memory-taint (RB-8)"]
+    E -->|Spawning write-capable 'self' subagent| H["FORCE_ASK / ASK / DENY: subagent-taint-delegation-guard (RB-9)"]
+    E -->|Writing external http(s) Markdown image ![]()| I["FORCE_ASK / ASK / DENY: untrusted-web-markdown-image-exfil (RB-18)"]
 ```
 
 1. **Taint Propagation (`RB-4`)**: When `read_url_content` or `WebFetch` reads an
-   external URL, `brc-guard.ps1` records a taint marker at
-   `<artifactDirectoryPath>/scratch/.untrusted_web_taint.json`.
+   external URL, `ag_guard.py` records a session-scoped taint marker at
+   `<artifactDirectoryPath>/scratch/.untrusted_web_taint.json` (fail-closed on
+   corrupt JSON; TTL expiry cleans only matching valid markers).
 2. **Guarded Sinks (`RB-4`, `RB-8`, `RB-9`, `RB-18`)**: While
-   `.untrusted_web_taint.json` is present, `brc-guard.ps1` intercepts:
+   `.untrusted_web_taint.json` is active, `ag_guard.py` intercepts:
     - Outbound shell network egress (`untrusted-web-egress-taint`).
     - Persistent vector memory writes to `cortex` (`untrusted-web-memory-taint`).
     - Spawning write-capable `TypeName: "self"` subagents that could launder
@@ -82,13 +93,15 @@ flowchart LR
 ## 3. Canonical Input Normalization & De-Obfuscation
 
 String-matching blocklists fail if an attacker uses shell token splitting or
-alternate IP encodings. `brc-guard.ps1` normalizes inputs before evaluating
-policy rules:
+alternate IP encodings. [`harness_core/guard.py`](../../harness_core/guard.py)
+normalizes inputs before evaluating policy rules (and layers optional `dcg`
+execution when available, emitting `"dcg_status": "tool_unavailable"` under
+`--json` diagnostics when absent):
 
 ### 3.1 Shell Quote-Splitting De-Obfuscation (`RB-15`)
 
 Per Debenedetti et al. ([`arXiv:2406.13352`](https://arxiv.org/abs/2406.13352),
-*AgentDojo*), `Get-CanonicalCommand` in [`brc-guard.ps1`](../../.agents/hooks/brc-guard.ps1)
+*AgentDojo*), `_deobfuscate_shell` in [`harness_core/guard.py`](../../harness_core/guard.py)
 strips PowerShell backticks (`` ` ``), `cmd.exe` carets (`^`), empty adjacent
 quotes (`r""m -rf`, `g''it push --force`), and intra-token quote wrappers
 (`"r"m -rf`) before running destructive-command, git-bypass, and governance-tamper
@@ -96,11 +109,11 @@ regexes. It also blocks inline interpreter one-liners (`python -c`, `node -e`,
 `ruby -e`, `perl -e`) attempting to read `.env`, SSH keys, or cloud credentials
 (`secret-file-shell-read`).
 
-### 3.2 Canonical `.NET` URI & IPv4/IPv6 SSRF Parser (`RB-10`)
+### 3.2 Canonical `urllib.parse` & `ipaddress` IPv4/IPv6 SSRF Parser (`RB-10`)
 
 Rather than relying on a static string regex for `169.254.169.254`,
-`Test-UnsafeFetchUrl` in [`brc-guard.ps1`](../../.agents/hooks/brc-guard.ps1)
-parses URLs via `.NET` `[System.Uri]` and `[System.Net.IPAddress]::TryParse`:
+`_is_unsafe_url` in [`harness_core/guard.py`](../../harness_core/guard.py)
+parses URLs via stdlib `urllib.parse.urlsplit` and `ipaddress.ip_address`:
 - Enforces `http` or `https` schemes (blocking `file://`, `gopher://`,
   `dict://`, `ftp://`, `ldap://`).
 - Unwraps IPv6-mapped IPv4 addresses (`[::ffff:169.254.169.254]`) and normalizes
@@ -116,7 +129,7 @@ parses URLs via `.NET` `[System.Uri]` and `[System.Net.IPAddress]::TryParse`:
 
 ### 4.1 Deterministic Stage Gates (`RB-1`, `RB-16`, `RB-20`)
 
-`brc-guard.ps1` mechanically enforces the Harness-Nexus stage progression:
+`ag_guard.py` mechanically enforces the Harness-Nexus stage progression:
 - `stage0-comprehend-problem-gate`: Blocks creating or editing
   `implementation_plan.md` unless a non-empty `scratch/stage0*` receipt exists
   and does not contain `"status": "UNSAT" | "REFUTED" | "VACUOUS"`.
@@ -134,22 +147,24 @@ Grounded in Wang et al. ([`arXiv:2606.04990`](https://arxiv.org/abs/2606.04990),
 *Execution Provenance in LLM Agents*):
 
 1. **Governance File Write & Redirect Lock (`RB-11`, `RB-15`)**: Direct edits or
-   shell redirects targeting `AGENTS.md`, `CLAUDE.md`, `hooks.json`,
-   `settings.json`, `brc-guard.ps1`, `telemetry-append.ps1`, `plugin.json`,
-   `.mcp.json`, `.pre-commit-config.yaml`, or `agentic_telemetry.md` are intercepted
-   by `harness-config-self-tampering`.
+   shell redirects targeting `AGENTS.md`, `CLAUDE.md`, `CODEX.md`, `hooks.json`,
+   `settings.json`, `ag_guard.py`, `telemetry_append.py`, `brc-guard.ps1`,
+   `telemetry-append.ps1`, `harness_core/`, `plugin.json`, `.mcp.json`,
+   `.pre-commit-config.yaml`, or `agentic_telemetry.md` are intercepted by
+   `harness-config-self-tampering`.
 2. **Rolling SHA-256 Hash Chain (`[chain:<8hex>]`)**: Every line appended by
-   `Write-GuardTelemetry` (in `brc-guard.ps1`) and `telemetry-append.ps1`
-   computes `SHA256("<prev_chain>|<entry_body>").Substring(0, 8)` seeded from
-   `"00000000"`. [`verify_telemetry_chain`](../../.agents/tests/validate_tree.py)
-   in `validate_tree.py` mathematically verifies the entire chain to detect any
-   deleted, modified, or spliced audit lines.
+   `append_telemetry_record` in [`harness_core/telemetry.py`](../../harness_core/telemetry.py)
+   (via `ag_guard.py` and `telemetry_append.py`) acquires a bounded cross-platform
+   `.lock` file (`msvcrt.locking` on Windows, `fcntl.flock` on POSIX, `<= 2.5 s`),
+   computes `SHA256("<prev_chain>|<body>")[:8]` seeded from `"00000000"`, and
+   flushes via `os.fsync()` alongside structured `telemetry_events.jsonl`.
+   [`verify_telemetry_chain`](../../harness_core/validate_core.py) mathematically
+   verifies the entire chain to detect deleted, modified, or spliced audit lines.
 3. **Dual-Scope Hook Deduplication (`Addendum 8`)**: When both global
    (`~/.claude/settings.json`) and workspace (`.claude/settings.json`) hooks are
-   active, `Write-GuardTelemetry` and `telemetry-append.ps1` inspect the last
-   non-empty line of `agentic_telemetry.md` (`$alreadyAppended` tail-signature
-   check) so each event is recorded exactly once without breaking the SHA-256
-   chain.
+   active, `_already_recorded` inspects the last non-empty line of
+   `agentic_telemetry.md` so each event is recorded once without breaking the
+   SHA-256 chain.
 
 ---
 
@@ -183,5 +198,5 @@ Grounded in Wang et al. ([`arXiv:2606.04990`](https://arxiv.org/abs/2606.04990),
 ### OpenAI Codex Dual-Layer Enforcement (`.codex/rules/antigravity.rules` + `.codex/hooks/`)
 
 OpenAI Codex enforces Blast Radius Containment and Mandatory Access Control across two complementary layers:
-1. **Layer 0 Starlark Execution Policy ([`.codex/rules/antigravity.rules`](../../.codex/rules/antigravity.rules))**: Uses `prefix_rule(..., decision="forbidden")` to deterministically block destructive git and infrastructure commands (`git push --force`, `git reset --hard`, `git commit --no-verify`, `git config` mutations, `terraform destroy`, `kubectl delete`, `docker system prune -a`, `mkfs`) at the sandbox runner layer.
-2. **Layer 1 PowerShell Hooks ([`.codex/hooks.json`](../../.codex/hooks.json), [`brc-guard.ps1`](../../.codex/hooks/brc-guard.ps1), [`telemetry-append.ps1`](../../.codex/hooks/telemetry-append.ps1))**: Enabled via `[features] codex_hooks = true`, `brc-guard.ps1` iterates over all headers in multi-file V4A `apply_patch` payloads to prevent patch smuggling, enforces all 26 BRC/MAC rules, and `telemetry-append.ps1` writes SHA-256 hash-chained traces with zero bytes on `stdout` and `$alreadyAppended` deduplication.
+1. **Layer 0 Starlark Execution Policy ([`.codex/rules/antigravity.rules`](../../.codex/rules/antigravity.rules))**: Uses `prefix_rule(..., decision="forbidden")` to deterministically block destructive git, disk, registry, and infrastructure commands (`git push --force`, `git reset --hard`, `git clean -f`, `git commit --no-verify`, `git config` mutations, `Format-Volume`, `diskpart`, `reg delete`, `terraform destroy`, `kubectl delete`, `docker system prune -a`, `mkfs`) at the sandbox runner layer.
+2. **Layer 1 Python Hooks ([`.codex/hooks.json`](../../.codex/hooks.json), [`ag_guard.py`](../../.codex/hooks/ag_guard.py), [`telemetry_append.py`](../../.codex/hooks/telemetry_append.py))**: Enabled via `[features] codex_hooks = true`, `ag_guard.py --harness codex` iterates over all headers in multi-file V4A `apply_patch` payloads to prevent patch smuggling, enforces all BRC/MAC rules (`exit 2` + `stderr`), and `telemetry_append.py --harness codex` writes SHA-256 hash-chained traces with zero bytes on `stdout` and `_already_recorded` deduplication.

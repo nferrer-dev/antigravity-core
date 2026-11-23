@@ -55,7 +55,7 @@ for interactive user approval until the 3-minute `schedule` timer expires.
 
 Grounded in Ji et al. ([`arXiv:2601.11893`](https://arxiv.org/abs/2601.11893),
 *SEAgent*) and Zhu et al. ([`arXiv:2512.11147`](https://arxiv.org/abs/2512.11147),
-*MiniScope*), [`brc-guard.ps1`](../../.agents/hooks/brc-guard.ps1) enforces four
+*MiniScope*), [`ag_guard.py`](../../.agents/hooks/ag_guard.py) enforces four
 runtime delegation guards on `invoke_subagent` and `send_message`:
 
 1. **`subagent-role-least-privilege` (`RB-9`)**: Blocks (`deny`) any
@@ -92,7 +92,7 @@ flowchart TD
    [`brainstorm-solutions`](../../.agents/skills/brainstorm-solutions/SKILL.md)
    spawns three parallel subagents with zero inter-agent communication across
    orthogonal cognitive frames (`Radical Innovator`, `Enterprise Minimalist`,
-   `Security Paranoiac`). `brc-guard.ps1` (`stage1-candidate-solutions-gate`)
+   `Security Paranoiac`). `ag_guard.py` (`stage1-candidate-solutions-gate`)
    blocks writing `scratch/candidate_solutions.md` unless all three lenses are
    present.
 2. **Stage 2 Blind Argument Anonymization & Canonical SHA-256 Digest Ordering (`RB-2`, `RB-20`)**:

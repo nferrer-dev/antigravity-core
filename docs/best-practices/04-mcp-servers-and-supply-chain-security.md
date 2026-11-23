@@ -117,17 +117,19 @@ trusted orchestration context.
 `antigravity-core` enforces a **three-layer defense (`RB-8`)** around `cortex`:
 
 1. **`PreToolUse` Payload Inspection (`cortex-memory-poisoning-guard`)**:
-   Both [`.agents/hooks/brc-guard.ps1`](../../.agents/hooks/brc-guard.ps1)
+   Both [`.agents/hooks/ag_guard.py`](../../.agents/hooks/ag_guard.py)
    (matching `call_mcp_tool` on `ServerName == "cortex"`) and
-   [`.claude/hooks/brc-guard.ps1`](../../.claude/hooks/brc-guard.ps1) (matching
-   `mcp__cortex__.*`) inspect write operations (`store_memory`, `upsert_entity`,
+   [`.claude/hooks/ag_guard.py`](../../.claude/hooks/ag_guard.py) (matching
+   `mcp__cortex__.*`, backed by [`harness_core/guard.py`](../../harness_core/guard.py);
+   `.agents/hooks/brc-guard.ps1` stays an 8-line compatibility trampoline for
+   cached IDE sessions) inspect write operations (`store_memory`, `upsert_entity`,
    `create_relation`, `store_procedure`, `import_memories`) and immediately
    **deny** payloads containing inline credentials, prompt-override directives,
    or forged consensus verdicts.
 2. **Dynamic Web-Taint Memory Gate (`untrusted-web-memory-taint`)**:
    If the active session has fetched external web content
-   (`scratch/.untrusted_web_taint.json`), `brc-guard.ps1` blocks autonomous
-   `cortex` memory writes (`force_ask` in Antigravity; `deny` in Claude Code)
+   (`scratch/.untrusted_web_taint.json`), `ag_guard.py` (`guard.py`) blocks autonomous
+   `cortex` memory writes (`force_ask` in Antigravity; `ask` in Claude Code)
    while continuing to allow read-only `recall` queries.
 3. **MemoryGraft Non-Authority Sanitization in [`cortex-librarian`](../../.agents/skills/cortex-librarian/SKILL.md)**:
    Recalled memories with `category != "foundational"` are treated strictly as

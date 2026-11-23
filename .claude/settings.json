@@ -6,8 +6,20 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/brc-guard.ps1\"",
-            "timeout": 10
+            "command": "python -S \"$CLAUDE_PROJECT_DIR/.claude/hooks/ag_guard.py\" --harness claude",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "WebFetch|Read|read_file|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -S \"$CLAUDE_PROJECT_DIR/.claude/hooks/ag_guard.py\" --harness claude --event PostToolUse",
+            "timeout": 5
           }
         ]
       }
@@ -17,8 +29,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/telemetry-append.ps1\"",
-            "timeout": 10
+            "command": "python -S \"$CLAUDE_PROJECT_DIR/.claude/hooks/telemetry_append.py\" --harness claude",
+            "timeout": 5
           }
         ]
       }
@@ -28,8 +40,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"$CLAUDE_PROJECT_DIR/.claude/hooks/telemetry-append.ps1\"",
-            "timeout": 10
+            "command": "python -S \"$CLAUDE_PROJECT_DIR/.claude/hooks/telemetry_append.py\" --harness claude",
+            "timeout": 5
           }
         ]
       }

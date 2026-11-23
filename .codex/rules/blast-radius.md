@@ -41,4 +41,4 @@ Any destructive command (including recursive deletions) executed exclusively wit
 
 ## Mechanical Enforcement (PreToolUse Hook)
 
-A PreToolUse hook (`.codex/hooks/brc-guard.ps1`) mechanically inspects shell commands and blocks the worst known patterns (recursive deletion of tracked paths, publish/deploy commands, destructive git operations) before they run. The hook is the deterministic floor; the `<BLAST_RADIUS>` XML self-assessment is the model-side complement that covers everything a pattern-matcher cannot see (novel commands, external databases, ambiguous targets). Passing the hook never waives the audit.
+A PreToolUse hook (`.codex/hooks/ag_guard.py`) mechanically inspects shell commands and blocks the worst known patterns (recursive deletion of tracked paths, publish/deploy commands, destructive git operations) before they run. The hook is the deterministic floor; the `<BLAST_RADIUS>` XML self-assessment is the model-side complement that covers everything a pattern-matcher cannot see (novel commands, external databases, ambiguous targets). Passing the hook never waives the audit.

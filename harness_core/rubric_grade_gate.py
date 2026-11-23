@@ -1114,7 +1114,7 @@ def _run_jev_stage0_self_tests() -> Optional[str]:
     """Verify Anti-Loophole hard clamp and calibrated Jev Stage 0 routing."""
     if (
         classify_stage0_prompt_features(
-            target_paths=["hooks/brc-guard.ps1"],
+            target_paths=["hooks/ag_guard.py"],
             jev_probabilities={"architectural_ambiguity": 0.0},
         )
         != "TIER_2"

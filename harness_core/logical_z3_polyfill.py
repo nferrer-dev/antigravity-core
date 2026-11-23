@@ -1396,29 +1396,97 @@ def _attach_program_target_metadata(result, compiled_spec):
     return result
 
 
-def solve_spec(spec, require_z3=False, strict_tools=False):
-    """Solve constraint spec using z3 if available, otherwise stdlib fallback."""
-    compiled = _compile_program_target_spec(spec)
-    for expr in _collect_all_spec_exprs(compiled):
-        _validate_safe_ast(ast.parse(expr, mode="eval"))
+def _probe_formal_cli(tool_name, args):
+    """Run external formal verifier CLI if available, emitting PASS | FAIL | TOOL_UNAVAILABLE."""
+    import shutil
+    import subprocess
+
+    binary = shutil.which(tool_name)
+    if not binary:
+        return {"tool": tool_name, "status": "TOOL_UNAVAILABLE", "engine": "unavailable"}
+    if not args:
+        return {"tool": tool_name, "status": "PASS", "engine": tool_name}
+    try:
+        proc = subprocess.run([binary, *args], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"tool": tool_name, "status": "FAIL", "engine": tool_name, "detail": str(exc)[:180]}
+    return {
+        "tool": tool_name,
+        "status": "PASS" if proc.returncode == 0 else "FAIL",
+        "engine": tool_name,
+        "detail": ((proc.stdout or "") + (proc.stderr or "")).strip()[:180],
+    }
+
+
+def _build_z3_adapter_rec(z3_mod, z3_res):
+    """Build tri-state receipt record for z3-solver Python package."""
+    if z3_mod is None:
+        return {"tool": "z3-solver", "status": "TOOL_UNAVAILABLE", "engine": "unavailable"}
+    z3_st = "FAIL" if (z3_res or {}).get("status") == "REFUTED" else "PASS"
+    return {"tool": "z3-solver", "status": z3_st, "engine": "z3-solver"}
+
+
+def _collect_formal_adapters(spec, z3_mod, z3_res):
+    """Collect z3-solver, CrossHair, and Quint tri-state OSS adapter receipts."""
+    z3_rec = _build_z3_adapter_rec(z3_mod, z3_res)
+    is_map = isinstance(spec, dict)
+    pt = spec.get("program_target") if is_map else None
+    pt_file = pt.get("file") if isinstance(pt, dict) else None
+    ch_args = ["check", str(pt_file)] if pt_file else []
+    q_spec = spec.get("quint_spec") if is_map else None
+    qu_args = ["typecheck", str(q_spec)] if isinstance(q_spec, str) and q_spec else []
+    return [z3_rec, _probe_formal_cli("crosshair", ch_args), _probe_formal_cli("quint", qu_args)]
+
+
+def _try_import_z3():
     try:
         import z3  # type: ignore
+
+        return z3
     except (ImportError, ModuleNotFoundError):
-        z3 = None
-    if z3 is not None:
-        res = _solve_with_z3(compiled, z3)
-        res.setdefault("z3_status", "ok")
-        return _attach_program_target_metadata(res, compiled)
-    if require_z3 or strict_tools:
-        res = {
+        return None
+
+
+def _build_strict_unavailable_res(z3_mod, adapters, require_z3, strict_tools):
+    """Return tool_unavailable receipt when require_z3 or strict_tools blocks fallback."""
+    if require_z3 and z3_mod is None:
+        return {
             "status": "tool_unavailable",
             "z3_status": "tool_unavailable",
             "engine": "stdlib-finite-domain",
             "reason": "z3-solver package unavailable",
+            "adapters": adapters,
         }
-        return _attach_program_target_metadata(res, compiled)
+    any_unavail = any(a["status"] == "TOOL_UNAVAILABLE" for a in adapters)
+    if strict_tools and any_unavail:
+        return {
+            "status": "tool_unavailable",
+            "z3_status": "ok" if z3_mod is not None else "tool_unavailable",
+            "engine": "z3-solver" if z3_mod is not None else "stdlib-finite-domain",
+            "reason": "One or more formal OSS adapters unavailable under --strict-tools",
+            "adapters": adapters,
+        }
+    return None
+
+
+def solve_spec(spec, require_z3=False, strict_tools=False):
+    """Solve constraint spec using z3/CrossHair/Quint if available, otherwise stdlib fallback."""
+    compiled = _compile_program_target_spec(spec)
+    for expr in _collect_all_spec_exprs(compiled):
+        _validate_safe_ast(ast.parse(expr, mode="eval"))
+    z3_mod = _try_import_z3()
+    z3_res = _solve_with_z3(compiled, z3_mod) if z3_mod is not None else None
+    adapters = _collect_formal_adapters(spec, z3_mod, z3_res)
+    blocked = _build_strict_unavailable_res(z3_mod, adapters, require_z3, strict_tools)
+    if blocked is not None:
+        return _attach_program_target_metadata(blocked, compiled)
+    if z3_res is not None:
+        z3_res.setdefault("z3_status", "ok")
+        z3_res["adapters"] = adapters
+        return _attach_program_target_metadata(z3_res, compiled)
     res = solve_finite_domain(compiled)
     res.setdefault("z3_status", "tool_unavailable")
+    res["adapters"] = adapters
     return _attach_program_target_metadata(res, compiled)
 
 

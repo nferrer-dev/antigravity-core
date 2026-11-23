@@ -409,17 +409,15 @@ class LiveTree(unittest.TestCase):
 
 
     def _run_brc_guard(self, payload_obj):
-        guard = REPO_ROOT / ".agents" / "hooks" / "brc-guard.ps1"
+        guard = REPO_ROOT / ".agents" / "hooks" / "ag_guard.py"
         raw = json.dumps(payload_obj) if isinstance(payload_obj, dict) else str(payload_obj)
         return subprocess.run(
             [
-                "powershell",
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
+                sys.executable,
+                "-S",
                 str(guard),
+                "--harness",
+                "antigravity",
             ],
             input=raw,
             capture_output=True,
@@ -502,9 +500,10 @@ class LiveTree(unittest.TestCase):
         self.assertEqual(res_tamper.returncode, 0)
         self.assertEqual(json.loads(res_tamper.stdout.strip())["decision"], "force_ask")
 
-        # 8. Malformed JSON -> fail-open (exit 0)
+        # 8. Malformed JSON -> fail-closed (exit 0 with deny decision)
         res_bad = self._run_brc_guard("{not valid json")
         self.assertEqual(res_bad.returncode, 0)
+        self.assertEqual(json.loads(res_bad.stdout.strip())["decision"], "deny")
 
         # 9. hooks.json explicit enabled: true + PreToolUse matcher covers multi-chunk edit
         hooks_cfg = json.loads(
@@ -909,7 +908,7 @@ class LiveTree(unittest.TestCase):
         self.assertIn("sync_global_config.py --check", pre_commit_cfg)
 
     def test_telemetry_append_antigravity_stop_outputs_allow(self):
-        script = REPO_ROOT / ".agents" / "hooks" / "telemetry-append.ps1"
+        script = REPO_ROOT / ".agents" / "hooks" / "telemetry_append.py"
         payload = json.dumps(
             {
                 "conversationId": "test-conv",
@@ -919,13 +918,11 @@ class LiveTree(unittest.TestCase):
         )
         res = subprocess.run(
             [
-                "powershell",
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
+                sys.executable,
+                "-S",
                 str(script),
+                "--harness",
+                "antigravity",
             ],
             input=payload,
             capture_output=True,
@@ -1039,15 +1036,22 @@ class LiveTree(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
     def test_telemetry_append_artifact_dir_fallback(self):
+        import shutil
         import tempfile
 
-        script = REPO_ROOT / ".agents" / "hooks" / "telemetry-append.ps1"
+        script = REPO_ROOT / ".agents" / "hooks" / "telemetry_append.py"
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            hooks_sub = tmp_path / "config" / "hooks"
+            config_root = tmp_path / "config"
+            hooks_sub = config_root / "hooks"
             hooks_sub.mkdir(parents=True, exist_ok=True)
-            copied_script = hooks_sub / "telemetry-append.ps1"
+            copied_script = hooks_sub / "telemetry_append.py"
             copied_script.write_bytes(script.read_bytes())
+            shutil.copytree(
+                REPO_ROOT / "harness_core",
+                config_root / "harness_core",
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+            )
             artifact_dir = tmp_path / "brain" / "conv-123"
             artifact_dir.mkdir(parents=True, exist_ok=True)
             payload = {
@@ -1058,13 +1062,11 @@ class LiveTree(unittest.TestCase):
             }
             res = subprocess.run(
                 [
-                    "powershell",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
+                    sys.executable,
+                    "-S",
                     str(copied_script),
+                    "--harness",
+                    "antigravity",
                 ],
                 input=json.dumps(payload),
                 capture_output=True,
@@ -1092,13 +1094,11 @@ class LiveTree(unittest.TestCase):
             }
             res_not_idle = subprocess.run(
                 [
-                    "powershell",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
+                    sys.executable,
+                    "-S",
                     str(copied_script),
+                    "--harness",
+                    "antigravity",
                 ],
                 input=json.dumps(payload_not_idle),
                 capture_output=True,
@@ -1116,13 +1116,11 @@ class LiveTree(unittest.TestCase):
             for _ in range(2):
                 res_idle = subprocess.run(
                     [
-                        "powershell",
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-ExecutionPolicy",
-                        "Bypass",
-                        "-File",
+                        sys.executable,
+                        "-S",
                         str(copied_script),
+                        "--harness",
+                        "antigravity",
                     ],
                     input=json.dumps(payload_idle),
                     capture_output=True,
@@ -1150,7 +1148,7 @@ class LiveTree(unittest.TestCase):
             root = Path(tmp)
             hooks_dir = root / ".agents" / "hooks"
             hooks_dir.mkdir(parents=True, exist_ok=True)
-            (hooks_dir / "brc-guard.ps1").write_text("# mock\n", encoding="utf-8")
+            (hooks_dir / "ag_guard.py").write_text("# mock\n", encoding="utf-8")
 
             # Valid hooks.json with enabled: true and SessionStart flat event
             valid_cfg = {
@@ -1159,7 +1157,7 @@ class LiveTree(unittest.TestCase):
                     "SessionStart": [
                         {
                             "type": "command",
-                            "command": "powershell -File ./hooks/brc-guard.ps1",
+                            "command": "python -S ./hooks/ag_guard.py --harness antigravity",
                             "timeout": 5,
                         }
                     ],
@@ -1177,7 +1175,7 @@ class LiveTree(unittest.TestCase):
                     "SessionStart": [
                         {
                             "type": "command",
-                            "command": "powershell -File ./hooks/brc-guard.ps1",
+                            "command": "python -S ./hooks/ag_guard.py --harness antigravity",
                             "timeout": 8,
                         }
                     ],
@@ -2002,8 +2000,8 @@ class LiveTree(unittest.TestCase):
         code, lines = sync_mod.run_self_test(REPO_ROOT)
         self.assertEqual(code, 0, "\n".join(lines))
 
-        # Verify Write-GuardTelemetry deduplicates consecutive identical PreToolUse events
-        guard = REPO_ROOT / ".agents" / "hooks" / "brc-guard.ps1"
+        # Verify ag_guard telemetry deduplicates consecutive identical PreToolUse events
+        guard = REPO_ROOT / ".agents" / "hooks" / "ag_guard.py"
         with tempfile.TemporaryDirectory() as tmp:
             art_dir = Path(tmp)
             payload = json.dumps(
@@ -2018,12 +2016,11 @@ class LiveTree(unittest.TestCase):
             for _ in range(2):
                 subprocess.run(
                     [
-                        "powershell",
-                        "-NoProfile",
-                        "-ExecutionPolicy",
-                        "Bypass",
-                        "-File",
+                        sys.executable,
+                        "-S",
                         str(guard),
+                        "--harness",
+                        "antigravity",
                     ],
                     input=payload,
                     capture_output=True,
@@ -2595,8 +2592,8 @@ class LiveTree(unittest.TestCase):
         )
 
     def test_coherence_bake_r5_f_agy_r5_01_to_04(self):
-        # F-AGY-R5-01: telemetry-append.ps1 ignores tool_calls and backticks
-        tel_hook = REPO_ROOT / ".agents" / "hooks" / "telemetry-append.ps1"
+        # F-AGY-R5-01: telemetry_append.py ignores tool_calls and backticks
+        tel_hook = REPO_ROOT / ".agents" / "hooks" / "telemetry_append.py"
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             transcript = tmp_dir / "transcript.jsonl"
@@ -2618,13 +2615,11 @@ class LiveTree(unittest.TestCase):
             )
             subprocess.run(
                 [
-                    "powershell",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
+                    sys.executable,
+                    "-S",
                     str(tel_hook),
+                    "--harness",
+                    "antigravity",
                 ],
                 input=json.dumps(
                     {
@@ -2763,19 +2758,17 @@ class LiveTree(unittest.TestCase):
         )
         self.assertEqual(json.loads(res_brc_pf.stdout.strip())["decision"], "allow")
 
-        # F-AGY-R6-01: telemetry-append.ps1 logs [VERDICT: PROCEED_FIX]
-        tel_hook = REPO_ROOT / ".agents" / "hooks" / "telemetry-append.ps1"
+        # F-AGY-R6-01: telemetry_append.py logs [VERDICT: PROCEED_FIX]
+        tel_hook = REPO_ROOT / ".agents" / "hooks" / "telemetry_append.py"
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             subprocess.run(
                 [
-                    "powershell",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
+                    sys.executable,
+                    "-S",
                     str(tel_hook),
+                    "--harness",
+                    "antigravity",
                 ],
                 input=json.dumps(
                     {
@@ -2873,15 +2866,16 @@ class LiveTree(unittest.TestCase):
         )
 
     def test_coherence_bake_r8_f_agy_r8_01_to_05_agents(self):
-        # F-AGY-R8-01: ReplacementChunks in Get-WriteContentString, SearchDirectory/DirectoryPath, manage_task send_input, mcp_cortex_
-        brc_text = (REPO_ROOT / ".agents" / "hooks" / "brc-guard.ps1").read_text(
+        # F-AGY-R8-01: ReplacementChunks, SearchDirectory/DirectoryPath, manage_task, mcp_cortex_ in guard.py
+        self.assertTrue((REPO_ROOT / ".agents" / "hooks" / "ag_guard.py").is_file())
+        guard_text = (REPO_ROOT / "harness_core" / "guard.py").read_text(
             encoding="utf-8"
         )
-        self.assertIn("ReplacementChunks", brc_text)
-        self.assertIn("SearchDirectory", brc_text)
-        self.assertIn("DirectoryPath", brc_text)
-        self.assertIn("manage_task", brc_text)
-        self.assertIn("mcp_cortex_", brc_text)
+        self.assertIn("ReplacementChunks", guard_text)
+        self.assertIn("SearchDirectory", guard_text)
+        self.assertIn("DirectoryPath", guard_text)
+        self.assertIn("manage_task", guard_text)
+        self.assertIn("mcp_cortex_", guard_text)
         hooks_text = (REPO_ROOT / ".agents" / "hooks.json").read_text(encoding="utf-8")
         self.assertIn("manage_task", hooks_text)
         self.assertIn("find_by_name", hooks_text)

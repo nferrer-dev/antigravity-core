@@ -446,7 +446,7 @@ class AutonomousFactoryTest(unittest.TestCase):
         self.assertIn("run_workflow", matcher)
         self.assertIn("swarm", matcher)
 
-        guard = REPO_ROOT / ".agents" / "hooks" / "brc-guard.ps1"
+        guard = REPO_ROOT / ".agents" / "hooks" / "ag_guard.py"
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             scratch = tmp_dir / "scratch"
@@ -481,7 +481,7 @@ class AutonomousFactoryTest(unittest.TestCase):
             ]
             for payload, expected_dec in cases:
                 res = subprocess.run(
-                    ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(guard)],
+                    [sys.executable, "-S", str(guard), "--harness", "antigravity"],
                     input=json.dumps(payload),
                     capture_output=True,
                     text=True,

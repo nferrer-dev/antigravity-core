@@ -733,12 +733,13 @@ def _item_commands_string(item):
     )
 
 
-def _replace_or_append_hook_entry(cur_list, req_entry, script_base):
-    """Replace existing hook entry matching script_base or append req_entry."""
+def _replace_or_append_hook_entry(cur_list, req_entry, script_bases):
+    """Replace existing hook entry matching any alias in script_bases or append req_entry."""
     replaced = False
     new_list = []
     for item in cur_list:
-        if script_base in _item_commands_string(item):
+        cmd_str = _item_commands_string(item)
+        if any(base in cmd_str for base in script_bases):
             if not replaced:
                 new_list.append(req_entry)
                 replaced = True
@@ -776,20 +777,19 @@ def _reconcile_required_hooks(data, required_hooks, json_path, apply_changes):
         cur_list = list(hooks_map.get(event_name) or [])
         for req_entry in req_entries:
             req_cmd = req_entry["hooks"][0]["command"]
-            script_base = (
-                "brc-guard.ps1" if "brc-guard.ps1" in req_cmd else "telemetry-append.ps1"
-            )
+            is_guard = ("ag_guard.py" in req_cmd) or ("brc-guard.ps1" in req_cmd)
+            script_bases = ("ag_guard.py", "brc-guard.ps1") if is_guard else ("telemetry_append.py", "telemetry-append.ps1")
             if req_entry in cur_list:
                 continue
             if apply_changes:
-                cur_list = _replace_or_append_hook_entry(cur_list, req_entry, script_base)
+                cur_list = _replace_or_append_hook_entry(cur_list, req_entry, script_bases)
                 hooks_map[event_name] = cur_list
                 data["hooks"] = hooks_map
                 modified = True
             else:
                 errors.append(
                     "Global %s missing or drifted hook %s (%s)"
-                    % (json_path, event_name, script_base)
+                    % (json_path, event_name, script_bases[0])
                 )
     return modified, errors
 
@@ -821,8 +821,14 @@ def _sync_hooks_container_file(
 
 def _build_claude_pairs(repo_root, c_src, claude_dir):
     """Build list of (src_path, dst_path) pairs for global Claude Code sync."""
-    pairs = [(repo_root / CLAUDE_MD_NAME, claude_dir / CLAUDE_MD_NAME)]
-    for sub, pat in (("rules", "*.md"), ("hooks", "*.ps1"), ("agents", "*.md")):
+    pairs = [
+        (repo_root / CLAUDE_MD_NAME, claude_dir / CLAUDE_MD_NAME),
+        (
+            repo_root / ".agents" / "scripts" / "prompt_injection_scan.py",
+            claude_dir / "scripts" / "prompt_injection_scan.py",
+        ),
+    ]
+    for sub, pat in (("rules", "*.md"), ("hooks", "*.py"), ("hooks", "*.ps1"), ("agents", "*.md")):
         sub_dir = c_src / sub
         if sub_dir.is_dir():
             for src_f in sorted(sub_dir.glob(pat)):
@@ -992,8 +998,12 @@ def _build_codex_pairs(repo_root, x_src, codex_dir):
             x_src / "rules" / "antigravity.rules",
             codex_dir / "rules" / "antigravity.rules",
         ),
+        (
+            repo_root / ".agents" / "scripts" / "prompt_injection_scan.py",
+            codex_dir / "scripts" / "prompt_injection_scan.py",
+        ),
     ]
-    for sub, pat in (("rules", "*.md"), ("hooks", "*.ps1"), ("agents", "*.toml")):
+    for sub, pat in (("rules", "*.md"), ("hooks", "*.py"), ("hooks", "*.ps1"), ("agents", "*.toml")):
         sub_dir = x_src / sub
         if sub_dir.is_dir():
             for src_f in sorted(sub_dir.glob(pat)):
@@ -1184,12 +1194,16 @@ def _build_agents_sync_pairs(repo_root, global_config_dir):
         (repo_root / ".agents" / "AGENTS.md", global_config_dir / "AGENTS.md"),
         (repo_root / ".agents" / "hooks.json", global_config_dir / "hooks.json"),
         (
-            repo_root / ".agents" / "hooks" / "brc-guard.ps1",
-            global_config_dir / "hooks" / "brc-guard.ps1",
+            repo_root / ".agents" / "hooks" / "ag_guard.py",
+            global_config_dir / "hooks" / "ag_guard.py",
         ),
         (
-            repo_root / ".agents" / "hooks" / "telemetry-append.ps1",
-            global_config_dir / "hooks" / "telemetry-append.ps1",
+            repo_root / ".agents" / "hooks" / "telemetry_append.py",
+            global_config_dir / "hooks" / "telemetry_append.py",
+        ),
+        (
+            repo_root / ".agents" / "scripts" / "prompt_injection_scan.py",
+            global_config_dir / "scripts" / "prompt_injection_scan.py",
         ),
     ]
     for sub in ("rules", "agents"):

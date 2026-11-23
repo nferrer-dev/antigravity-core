@@ -355,6 +355,19 @@ def _print_human_scan_report(findings, status):
         print("SECRET-SCAN BLOCK [%s] at %s (%s)" % (f["rule"], f["location"], f["fingerprint"]))
 
 
+def _build_secret_adapters(engine, status, findings):
+    """Build standardized tri-state adapter receipts for betterleaks and gitleaks."""
+    out = []
+    for name in ("betterleaks", "gitleaks"):
+        if name == engine and status == "ok":
+            out.append({"tool": name, "status": "FAIL" if findings else "PASS", "engine": name})
+        else:
+            found = shutil.which(name)
+            st = "PASS" if found else "TOOL_UNAVAILABLE"
+            out.append({"tool": name, "status": st, "engine": name if found else "unavailable"})
+    return out
+
+
 def _emit_scan_report(res, emit_json, strict_tools):
     """Print scan findings or JSON receipt and return process exit code."""
     findings = res["findings"]
@@ -366,6 +379,7 @@ def _emit_scan_report(res, emit_json, strict_tools):
             "status": out_status,
             "scanner_status": status,
             "scanner_engine": res["scanner_engine"],
+            "adapters": _build_secret_adapters(res["scanner_engine"], status, findings),
             "findings": findings,
         }
         print(json.dumps(payload, indent=2))

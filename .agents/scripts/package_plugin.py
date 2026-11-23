@@ -30,7 +30,7 @@ ALLOWED_PLUGIN_FIELDS = {
     "disabled",
 }
 PLUGIN_SCHEMA_URL = "https://antigravity.google/schemas/v1/plugin.json"
-BUNDLED_RUNTIME_SCRIPTS = ("secret_scan.py", "mcp_keyring_launcher.py")
+BUNDLED_RUNTIME_SCRIPTS = ("secret_scan.py", "mcp_keyring_launcher.py", "prompt_injection_scan.py")
 KEBAB_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 FORBIDDEN_CONTROL_BYTES = (
     set(range(0x00, 0x09)) | {0x0B, 0x0C, 0x0D} | set(range(0x0E, 0x20))
@@ -230,7 +230,7 @@ def _copy_metadata_and_sidecars(plugin_src_dir, agents_dir, output_dir, manifest
 
 
 def _copy_hooks_and_configs(agents_dir, output_dir):
-    """Copy hooks.json, mcp_config.json, and hooks/*.ps1 into output_dir."""
+    """Copy hooks.json, mcp_config.json, and hooks/*.{py,ps1} into output_dir."""
     for json_name in ("hooks.json", "mcp_config.json"):
         src = agents_dir / json_name
         if not src.is_file():
@@ -238,10 +238,11 @@ def _copy_hooks_and_configs(agents_dir, output_dir):
         (output_dir / json_name).write_bytes(src.read_bytes().replace(b"\r\n", b"\n"))
     hooks_dst = output_dir / "hooks"
     hooks_dst.mkdir(parents=True, exist_ok=True)
-    for ps1_path in sorted((agents_dir / "hooks").glob("*.ps1")):
-        (hooks_dst / ps1_path.name).write_bytes(
-            ps1_path.read_bytes().replace(b"\r\n", b"\n")
-        )
+    for pattern in ("*.py", "*.ps1"):
+        for h_path in sorted((agents_dir / "hooks").glob(pattern)):
+            (hooks_dst / h_path.name).write_bytes(
+                h_path.read_bytes().replace(b"\r\n", b"\n")
+            )
     return []
 
 
@@ -446,8 +447,10 @@ def _check_bundled_agents_and_scripts(repo_root, target):
     agent_errs = _check_bundled_custom_agents(repo_root, target)
     if agent_errs:
         return agent_errs
-    if not (target / "hooks" / "brc-guard.ps1").is_file():
-        return ["Self-test failed: missing hooks/brc-guard.ps1"]
+    if not (target / "hooks" / "ag_guard.py").is_file():
+        return ["Self-test failed: missing hooks/ag_guard.py"]
+    if not (target / "hooks" / "telemetry_append.py").is_file():
+        return ["Self-test failed: missing hooks/telemetry_append.py"]
     for script_name in BUNDLED_RUNTIME_SCRIPTS:
         if not (target / "scripts" / script_name).is_file():
             return ["Self-test failed: missing scripts/%s" % script_name]
@@ -482,30 +485,63 @@ def _check_bundle_encoding_and_tamper(target):
     return []
 
 
+def _check_bundled_hc_files(repo_root, target):
+    """Verify vendored harness_core files exist inside the bundle."""
+    if not (Path(repo_root) / "harness_core").is_dir():
+        return []
+    for req in ("__init__.py", "validate_core.py", "contract_schema.json"):
+        if not (target / "harness_core" / req).is_file():
+            return ["Self-test failed: missing bundled harness_core/%s" % req]
+    return []
+
+
+def _run_bundled_script_selftest(target, rel_script, ext_cwd):
+    script_path = target / rel_script
+    if not script_path.is_file():
+        return []
+    proc = subprocess.run(
+        [sys.executable, str(script_path), "--self-test"],
+        cwd=ext_cwd,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if proc.returncode != 0:
+        return ["Self-test failed: external cwd %s rc=%d (%s)" % (rel_script, proc.returncode, proc.stderr)]
+    return []
+
+
+def _run_bundled_guard_smoke(target, ext_cwd):
+    guard_hook = target / "hooks" / "ag_guard.py"
+    if not guard_hook.is_file():
+        return []
+    g_proc = subprocess.run(
+        [sys.executable, "-S", str(guard_hook), "--harness", "antigravity"],
+        input=json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": "git status"}}}),
+        cwd=ext_cwd,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if g_proc.returncode != 0 or '"allow"' not in g_proc.stdout:
+        return ["Self-test failed: bundled hooks/ag_guard.py external cwd failed: %s" % g_proc.stderr]
+    return []
+
+
 def _check_bundled_external_execution(repo_root, target):
     """Verify vendored harness_core and bundled shims execute from an external cwd."""
-    if (Path(repo_root) / "harness_core").is_dir():
-        for req in ("__init__.py", "validate_core.py", "contract_schema.json"):
-            if not (target / "harness_core" / req).is_file():
-                return ["Self-test failed: missing bundled harness_core/%s" % req]
+    hc_errs = _check_bundled_hc_files(repo_root, target)
+    if hc_errs:
+        return hc_errs
     with tempfile.TemporaryDirectory() as ext_cwd:
         for rel_script in (
             "skills/harness-scaffold/scripts/secret_scan.py",
             "skills/comprehend-problem/scripts/rubric_grade_gate.py",
         ):
-            script_path = target / rel_script
-            if not script_path.is_file():
-                continue
-            proc = subprocess.run(
-                [sys.executable, str(script_path), "--self-test"],
-                cwd=ext_cwd,
-                capture_output=True,
-                text=True,
-                timeout=20,
-            )
-            if proc.returncode != 0:
-                return ["Self-test failed: external cwd %s rc=%d (%s)" % (rel_script, proc.returncode, proc.stderr)]
-    return []
+            errs = _run_bundled_script_selftest(target, rel_script, ext_cwd)
+            if errs:
+                return errs
+        return _run_bundled_guard_smoke(target, ext_cwd)
 
 
 def run_self_test(repo_root):

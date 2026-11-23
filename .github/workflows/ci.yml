@@ -74,7 +74,7 @@ jobs:
         run: python .agents/skills/coherence-bake/scripts/coherence_bake_gate.py --self-test
 
       - name: Run Stage 5 coherence bake whole-repo surface audit
-        run: python .agents/skills/coherence-bake/scripts/coherence_bake_gate.py --audit-repo .
+        run: python .agents/skills/coherence-bake/scripts/coherence_bake_gate.py --audit-repo . --allow-degraded
 
       - name: Run Cortex ingest unit test suite
         run: node --test .agents/tests/cortex_ingest.test.js

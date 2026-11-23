@@ -110,7 +110,7 @@ flowchart TD
    explicitly validate and approve implementation plans before code is written.
    Uses the Hostile Adjudicator pattern to resolve deadlocks and prevent
    infinite oscillation loops.
-2. **Deterministic Lifecycle & Safety Gates (`brc-guard.ps1`)**:
+2. **Deterministic Lifecycle & Safety Gates (`ag_guard.py` / `harness_core/guard.py`)**:
    - `stage0-comprehend-problem-gate`: Blocks creating or editing
      `implementation_plan.md` unless a non-empty `scratch/stage0*` artifact
      exists in the active session directory.
@@ -127,7 +127,7 @@ flowchart TD
      mutations and any `git --no-verify` or `git commit -n` hook bypasses.
    - `secret-file-access` & `harness-config-self-tampering`: Blocks reading
      `.env`, SSH/cloud credentials, or inline API tokens and protects harness
-     configs (`hooks.json`, `brc-guard.ps1`, `settings.json`, `plugin.json`).
+     configs (`hooks.json`, `ag_guard.py`, `telemetry_append.py`, `harness_core/`, `settings.json`, `plugin.json`; `.agents/hooks/brc-guard.ps1` and `.agents/hooks/telemetry-append.ps1` remain 8-line compatibility trampolines for cached IDE sessions).
 3. **Workspace Isolation Protocol**: Forces exploratory coding and structural
    refactoring into branched, ephemeral sandboxes (`Workspace: "branch"`) to
    protect `master` from state contamination.
@@ -184,7 +184,7 @@ Antigravity executes these protocols via the 24 dynamic skills in
 
 ### Optional MCP Servers (`cortex` & `code-graph-context`)
 
-- **`cortex` (Optional Vector RAG Memory)**: Disabled by default in repository configs (`.agents/mcp_config.json`, `.mcp.json`, `.codex/config.toml`) so fresh clones work out of the box without running a local Cortex server on `127.0.0.1:8585`. When `cortex` is absent, `cortex-librarian` reports zero memories retrieved and `debate` (`technical-debate`, `design-validate`) falls back to `<scratchpad>/debate/<session-id>/survivors.md`. When `cortex` is opted in locally, `brc-guard.ps1` enforces `cortex-memory-poisoning-guard` and `untrusted-web-memory-taint`.
+- **`cortex` (Optional Vector RAG Memory)**: Disabled by default in repository configs (`.agents/mcp_config.json`, `.mcp.json`, `.codex/config.toml`) so fresh clones work out of the box without running a local Cortex server on `127.0.0.1:8585`. When `cortex` is absent, `cortex-librarian` reports zero memories retrieved and `debate` (`technical-debate`, `design-validate`) falls back to `<scratchpad>/debate/<session-id>/survivors.md`. When `cortex` is opted in locally, `ag_guard.py` (`harness_core/guard.py`) enforces `cortex-memory-poisoning-guard` and `untrusted-web-memory-taint`.
 - **`code-graph-context` (Optional AST Graph Engine)**: When the `cgc` CLI is unavailable, Stage 0 (`comprehend-problem`) automatically falls back to its bundled zero-dependency Python AST polyfill (`structural_graph_polyfill.py`).
 - `cortex-librarian`: Read-only specialist querying the optional local Cortex vector database to retrieve cited architectural best practices.
 - `skill-evolve`: Universal self-evolution hook that patches systemic edge-case failures into companion skill references (and optional Cortex memory when configured).

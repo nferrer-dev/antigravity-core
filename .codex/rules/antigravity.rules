@@ -89,3 +89,43 @@ prefix_rule(
         "mkfs /dev/sda1",
     ],
 )
+
+prefix_rule(
+    pattern = ["git", "clean", ["-f", "-fd", "-fx", "-fxd", "-df", "-xf", "--force"]],
+    decision = "forbidden",
+    justification = "BRC guard [recursive-force-delete]: Forced git clean removes untracked files irreversibly.",
+    match = [
+        "git clean -f",
+        "git clean -fd",
+    ],
+    not_match = [
+        "git clean -n",
+    ],
+)
+
+prefix_rule(
+    pattern = ["Format-Volume"],
+    decision = "forbidden",
+    justification = "BRC guard [disk-format]: Formatting disks via Format-Volume is forbidden.",
+    match = [
+        "Format-Volume -DriveLetter D",
+    ],
+)
+
+prefix_rule(
+    pattern = ["diskpart"],
+    decision = "forbidden",
+    justification = "BRC guard [disk-format]: Partition/disk destruction via diskpart is forbidden.",
+    match = [
+        "diskpart /s wipe.txt",
+    ],
+)
+
+prefix_rule(
+    pattern = ["reg", "delete"],
+    decision = "forbidden",
+    justification = "BRC guard [destructive-infrastructure-command]: Registry deletion via reg delete is forbidden.",
+    match = [
+        "reg delete HKCU\\Software\\App /f",
+    ],
+)

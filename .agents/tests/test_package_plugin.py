@@ -70,6 +70,8 @@ class TestPackagePlugin(unittest.TestCase):
                 "rules/AGENTS.md must not start with YAML frontmatter fence",
             )
             self.assertTrue((out_dir / "hooks.json").is_file())
+            self.assertTrue((out_dir / "hooks" / "ag_guard.py").is_file())
+            self.assertTrue((out_dir / "hooks" / "telemetry_append.py").is_file())
             self.assertTrue((out_dir / "hooks" / "brc-guard.ps1").is_file())
             self.assertTrue((out_dir / "hooks" / "telemetry-append.ps1").is_file())
             self.assertTrue((out_dir / "mcp_config.json").is_file())

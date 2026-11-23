@@ -115,7 +115,7 @@ class LiveTree(unittest.TestCase):
         self.assertEqual(first, second)
 
     def _run_codex_brc_guard(self, payload_dict):
-        guard = REPO_ROOT / ".codex" / "hooks" / "brc-guard.ps1"
+        guard = REPO_ROOT / ".codex" / "hooks" / "ag_guard.py"
         with tempfile.TemporaryDirectory() as default_tmp:
             (Path(default_tmp) / ".codex").mkdir(parents=True, exist_ok=True)
             effective = dict(payload_dict)
@@ -123,13 +123,11 @@ class LiveTree(unittest.TestCase):
             env = dict(os.environ, CODEX_PROJECT_DIR=str(effective["cwd"]))
             return subprocess.run(
                 [
-                    "powershell",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
+                    sys.executable,
+                    "-S",
                     str(guard),
+                    "--harness",
+                    "codex",
                 ],
                 input=json.dumps(effective),
                 capture_output=True,
@@ -297,7 +295,7 @@ class LiveTree(unittest.TestCase):
             self.assertEqual(res_forbid.returncode, 0, res_forbid.stderr)
             self.assertIn("forbidden", res_forbid.stdout)
 
-        stop_hook = REPO_ROOT / ".codex" / "hooks" / "telemetry-append.ps1"
+        stop_hook = REPO_ROOT / ".codex" / "hooks" / "telemetry_append.py"
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             (tmp_path / ".codex").mkdir(parents=True, exist_ok=True)
@@ -311,12 +309,11 @@ class LiveTree(unittest.TestCase):
             for _ in range(2):
                 res = subprocess.run(
                     [
-                        "powershell",
-                        "-NoProfile",
-                        "-ExecutionPolicy",
-                        "Bypass",
-                        "-File",
+                        sys.executable,
+                        "-S",
                         str(stop_hook),
+                        "--harness",
+                        "codex",
                     ],
                     input=payload,
                     capture_output=True,
@@ -665,16 +662,14 @@ class LiveTree(unittest.TestCase):
                 + "\n",
                 encoding="utf-8",
             )
-            tel_hook = REPO_ROOT / ".codex" / "hooks" / "telemetry-append.ps1"
+            tel_hook = REPO_ROOT / ".codex" / "hooks" / "telemetry_append.py"
             subprocess.run(
                 [
-                    "powershell",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
+                    sys.executable,
+                    "-S",
                     str(tel_hook),
+                    "--harness",
+                    "codex",
                 ],
                 input=json.dumps(
                     {
@@ -775,16 +770,14 @@ class LiveTree(unittest.TestCase):
 
             tel_root = tmp_path / "tel_r6"
             (tel_root / ".codex" / "telemetry").mkdir(parents=True, exist_ok=True)
-            tel_hook = REPO_ROOT / ".codex" / "hooks" / "telemetry-append.ps1"
+            tel_hook = REPO_ROOT / ".codex" / "hooks" / "telemetry_append.py"
             subprocess.run(
                 [
-                    "powershell",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
+                    sys.executable,
+                    "-S",
                     str(tel_hook),
+                    "--harness",
+                    "codex",
                 ],
                 input=json.dumps(
                     {
@@ -808,12 +801,13 @@ class LiveTree(unittest.TestCase):
         self.assertIn("cortex-librarian", vt.EXPECTED_CODEX_AGENTS)
 
     def test_coherence_bake_r8_f_agy_r8_01_to_05_codex(self):
-        brc_text = (REPO_ROOT / ".codex" / "hooks" / "brc-guard.ps1").read_text(
+        self.assertTrue((REPO_ROOT / ".codex" / "hooks" / "ag_guard.py").is_file())
+        guard_text = (REPO_ROOT / "harness_core" / "guard.py").read_text(
             encoding="utf-8"
         )
-        self.assertIn("ReplacementChunks", brc_text)
-        self.assertIn("SearchDirectory", brc_text)
-        self.assertIn("DirectoryPath", brc_text)
+        self.assertIn("ReplacementChunks", guard_text)
+        self.assertIn("SearchDirectory", guard_text)
+        self.assertIn("DirectoryPath", guard_text)
 
     def test_inv10_constitutional_universal_qualitative_rubric_rule_codex(self):
         self.assertEqual(

@@ -70,7 +70,10 @@ subagents unmonitored.
 
 - **Deterministic Enforcement (`schedule-patience-timer-condition`)**: Both
   [`.agents/AGENTS.md`](../../.agents/AGENTS.md) and
-  [`.agents/hooks/brc-guard.ps1`](../../.agents/hooks/brc-guard.ps1) reject
+  [`.agents/hooks/ag_guard.py`](../../.agents/hooks/ag_guard.py)
+  (backed by [`harness_core/guard.py`](../../harness_core/guard.py), with
+  [`.agents/hooks/brc-guard.ps1`](../../.agents/hooks/brc-guard.ps1) retained
+  as an 8-line compatibility trampoline for cached IDE sessions) reject
   one-shot `schedule` calls that set `TimerCondition="any"`, requiring
   `TimerCondition="never"` (`DurationSeconds=180`) until all awaited subagents
   have reported and been cleaned up via `manage_task(Action="kill")`.

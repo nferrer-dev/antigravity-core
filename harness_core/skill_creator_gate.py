@@ -418,6 +418,39 @@ def run_self_test() -> int:
     return 0
 
 
+def _probe_skill_tool(tool_name: str, args: list[str]) -> dict[str, str]:
+    """Run one external skill validator CLI and emit PASS | FAIL | TOOL_UNAVAILABLE receipt."""
+    import shutil
+    import subprocess
+
+    binary = shutil.which(tool_name)
+    if not binary:
+        return {"tool": tool_name, "status": "TOOL_UNAVAILABLE", "engine": "unavailable"}
+    try:
+        proc = subprocess.run([binary, *args], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"tool": tool_name, "status": "FAIL", "engine": tool_name, "detail": str(exc)[:180]}
+    status = "PASS" if proc.returncode == 0 else "FAIL"
+    detail = ((proc.stdout or "") + (proc.stderr or "")).strip()[:180]
+    return {"tool": tool_name, "status": status, "engine": tool_name, "detail": detail}
+
+
+def run_skill_oss_adapters(skill_dir: Path) -> dict[str, object]:
+    """Run optional skills-ref and skill-scanner OSS adapters on skill_dir."""
+    adapters = [
+        _probe_skill_tool("skills-ref", ["validate", str(skill_dir)]),
+        _probe_skill_tool("skill-scanner", ["scan", str(skill_dir)]),
+    ]
+    statuses = {a["status"] for a in adapters}
+    if "FAIL" in statuses:
+        summary = "FAIL"
+    elif "TOOL_UNAVAILABLE" in statuses:
+        summary = "TOOL_UNAVAILABLE"
+    else:
+        summary = "PASS"
+    return {"adapter_status": summary, "adapters": adapters}
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse CLI arguments for skill_creator_gate."""
     parser = argparse.ArgumentParser(description="Skill creator verification and corpus gate.")
@@ -433,6 +466,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--require-slots", type=str, default="", help="Comma-separated slot IDs.")
     parser.add_argument("--compile-corpus-manifest", type=Path, help="Extractions root directory.")
     parser.add_argument("--output", type=Path, help="Output JSON path for compiled manifest.")
+    parser.add_argument("--strict-tools", action="store_true", help="Fail if external OSS adapters are unavailable.")
     return parser.parse_args(argv)
 
 
@@ -455,7 +489,7 @@ def _resolve_subpath(skill_dir: Path, subpath: Path | None) -> Path | None:
 
 
 def _run_audit_mode(args: argparse.Namespace, slots: list[str]) -> int:
-    """Execute --audit-skill mode."""
+    """Execute --audit-skill mode with tri-state OSS adapter receipts."""
     errs = audit_frontmatter_and_body(args.audit_skill, args.harness, args.max_skill_lines)
     errs.extend(
         audit_edge_cases_and_refs(args.audit_skill, args.max_edge_bullets, args.modular_ref_max_lines)
@@ -465,9 +499,17 @@ def _run_audit_mode(args: argparse.Namespace, slots: list[str]) -> int:
     tmpl_path = _resolve_subpath(args.audit_skill, args.templates_json)
     if pb_path and slots:
         errs.extend(audit_slot_coverage(pb_path, tmpl_path, slots, canon_path))
-    report = {"status": "VALID" if not errs else "INVALID", "violations": errs}
+    oss = run_skill_oss_adapters(args.audit_skill)
+    ad_status = str(oss["adapter_status"])
+    strict_fail = bool(args.strict_tools and ad_status == "TOOL_UNAVAILABLE")
+    report = {
+        "status": "VALID" if (not errs and ad_status != "FAIL" and not strict_fail) else "INVALID",
+        "adapter_status": ad_status,
+        "adapters": oss["adapters"],
+        "violations": errs,
+    }
     print(json.dumps(report, indent=2, sort_keys=True))
-    return 0 if not errs else 1
+    return 0 if report["status"] == "VALID" else 1
 
 
 def main(argv: list[str] | None = None) -> int:

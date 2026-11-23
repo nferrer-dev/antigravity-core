@@ -97,8 +97,8 @@ Stage 0 (`comprehend-problem`):
     - When an implication invariant `Implies(P, Q)` has an unsatisfiable
       precondition (`Constraints + [P] == UNSAT`), the solver returns
       `"status": "VACUOUS"` (`"vacuous_invariant"`) so trivially true
-      specifications are rejected by [`brc-guard.ps1`](../../.agents/hooks/brc-guard.ps1)
-      (`stage0-comprehend-problem-gate`).
+      specifications are rejected by [`ag_guard.py`](../../.agents/hooks/ag_guard.py)
+      (`stage0-comprehend-problem-gate`; `.agents/hooks/brc-guard.ps1` remains an 8-line compatibility trampoline).
 
 ### 3.2 Stage 0 & Stage 4 Structural AST Polyfill ([`structural_graph_polyfill.py`](../../.agents/skills/comprehend-problem/scripts/structural_graph_polyfill.py))
 

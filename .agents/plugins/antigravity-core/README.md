@@ -1,6 +1,6 @@
 # Antigravity Core Harness Plugin
 
-`antigravity-core` packages the Stage 0-5 epistemic engineering pipeline, consensus committees, Blast Radius Containment (`brc-guard.ps1`) and Causal Telemetry (`telemetry-append.ps1`) lifecycle hooks, MCP server configuration, and language style skills into a single distributable Antigravity plugin bundle.
+`antigravity-core` packages the Stage 0-5 epistemic engineering pipeline, consensus committees, Blast Radius Containment (`ag_guard.py`) and Causal Telemetry (`telemetry_append.py`) lifecycle hooks (backed by `harness_core/`, with 8-line `.agents/hooks/*.ps1` compatibility trampolines), MCP server configuration, and language style skills into a single distributable Antigravity plugin bundle.
 
 ## Why `disabled: true` in the Source Repository
 
@@ -41,7 +41,7 @@ To prevent duplicate hook execution (`hooks.json`) and double consumption of the
    - Active automatically when opening `C:\Projects\antigravity-core` as your workspace.
    - `.agents/plugins/antigravity-core/plugin.json` keeps `"disabled": true` so the workspace `.agents/hooks.json` and `.agents/AGENTS.md` execute once.
 2. **Mode B — Local Maintainer Global Sync (`sync_global_config.py`)**:
-   - Syncs `.agents/AGENTS.md`, `.agents/rules/*.md`, `.agents/hooks.json`, and `.agents/hooks/*.ps1` directly to `~/.gemini/config/` and links `~/.gemini/config/skills` via directory junction.
+   - Syncs `.agents/AGENTS.md`, `.agents/rules/*.md`, `.agents/hooks.json`, `.agents/hooks/*.py`, `.agents/scripts/prompt_injection_scan.py`, and `harness_core/` directly to `~/.gemini/config/` and links `~/.gemini/config/skills` via directory junction.
    - Do **not** simultaneously enable an installed copy at `~/.gemini/config/plugins/antigravity-core` or `~/.gemini/antigravity-cli/plugins/antigravity-core`. Verify parity and zero double-load conflicts with:
      ```powershell
      python .agents/scripts/sync_global_config.py --check

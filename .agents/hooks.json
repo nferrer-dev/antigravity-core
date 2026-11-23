@@ -7,7 +7,19 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./hooks/brc-guard.ps1",
+            "command": "python -S ./hooks/ag_guard.py --harness antigravity",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "read_url_content|WebFetch|view_file|read_file|Read|call_mcp_tool|mcp_.*|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -S ./hooks/ag_guard.py --harness antigravity --event PostToolUse",
             "timeout": 5
           }
         ]
@@ -19,7 +31,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./hooks/telemetry-append.ps1",
+        "command": "python -S ./hooks/telemetry_append.py --harness antigravity",
         "timeout": 5
       }
     ]

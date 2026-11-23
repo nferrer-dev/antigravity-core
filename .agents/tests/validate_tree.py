@@ -67,7 +67,7 @@ _PROFILE_STATIC_EXPORTS = (
 
 NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 FM_LINE_RE = re.compile(r"([a-z][a-z0-9_-]*):(?:\s+(.*))?")
-HOOK_SCRIPT_RE = re.compile(r"(?:\./hooks|\.agents/hooks)/([A-Za-z0-9._-]+\.ps1)")
+HOOK_SCRIPT_RE = re.compile(r"(?:\./hooks|\.agents/hooks)/([A-Za-z0-9._-]+\.(?:py|ps1))")
 CONCRETE_PATH_RE = re.compile(
     r"(?:^|[\s(`\"'])(?:(\.agents/[A-Za-z0-9._/-]+)|file:///C:/Projects/antigravity-core/(\.agents/[A-Za-z0-9._/-]+))"
 )

@@ -669,22 +669,22 @@ def _audit_cross_tree_skill_parity(repo_root: Path) -> List[str]:
 
 
 def _check_agents_hook_surface(repo_root: Path) -> int:
-    """Check present Antigravity hooks.json for mandatory subagent and search matchers."""
+    """Check present Antigravity hooks.json for mandatory subagent, search, and Python guard matchers."""
     ag_hooks = repo_root / ("." + "agents") / "hooks.json"
     if not ag_hooks.is_file():
         return 0
     txt = ag_hooks.read_text(encoding="utf-8", errors="replace")
-    req = ("define_" + "subagent", "grep_" + "search", "manage_" + "task", "-NonInteractive")
+    req = ("define_" + "subagent", "grep_" + "search", "manage_" + "task", "ag_guard.py")
     return _missing_token_count(txt, req)
 
 
 def _check_claude_hook_surface(repo_root: Path) -> int:
-    """Check present Claude settings.json for mandatory Grep and NonInteractive flags."""
+    """Check present Claude settings.json for mandatory Grep, spawn_agent, and Python guard hooks."""
     cl_settings = repo_root / ("." + "claude") / "settings.json"
     if not cl_settings.is_file():
         return 0
     txt = cl_settings.read_text(encoding="utf-8", errors="replace")
-    return _missing_token_count(txt, ("Grep", "-NonInteractive", "spawn_agent"))
+    return _missing_token_count(txt, ("Grep", "ag_guard.py", "spawn_agent"))
 
 
 def _missing_token_count(text: str, required_tokens: Sequence[str]) -> int:
@@ -696,40 +696,43 @@ def _missing_token_count(text: str, required_tokens: Sequence[str]) -> int:
     return missing
 
 
+def _read_preferred_src(primary: Optional[Path], fallback: Path) -> str:
+    """Read primary path if present, otherwise fallback path."""
+    if primary is not None and primary.is_file():
+        return primary.read_text(encoding="utf-8", errors="replace")
+    if fallback.is_file():
+        return fallback.read_text(encoding="utf-8", errors="replace")
+    return ""
+
+
 def _check_single_tree_scripts(tree_root: Path, repo_root: Optional[Path] = None) -> int:
-    """Check brc-guard.ps1, telemetry-append.ps1, and validate_tree.py/validate_core.py."""
-    gaps = 0
-    brc = tree_root / "hooks" / "brc-guard.ps1"
-    if brc.is_file():
-        gaps += _missing_token_count(
-            brc.read_text(encoding="utf-8", errors="replace"),
+    """Check Python hook entrypoints, harness_core guard/telemetry, and validate_tree/core."""
+    specs: Tuple[Tuple[Path, str, Tuple[str, ...]], ...] = (
+        (
+            tree_root / "hooks" / "ag_guard.py",
+            "guard.py",
             (
                 "SearchPath",
                 "SearchDirectory",
                 "ReplacementChunks",
-                "Get-WriteContentString",
                 "AIRTIGHT_HALT",
                 "PROCEED_FIX",
                 "subagent-role-least-privilege",
                 "explorer|research",
             ),
-        )
-    tel = tree_root / "hooks" / "telemetry-append.ps1"
-    if tel.is_file():
-        gaps += _missing_token_count(
-            tel.read_text(encoding="utf-8", errors="replace"),
+        ),
+        (
+            tree_root / "hooks" / "telemetry_append.py",
+            "telemetry.py",
             (
-                "Get-TranscriptAssistantText",
-                "Remove-BacktickCodeSpans",
+                "_extract_transcript_assistant_text",
+                "_strip_code_spans",
                 "[VERDICT: PROCEED_FIX]",
             ),
-        )
-    vt_py = tree_root / "tests" / "validate_tree.py"
-    vc_py = (repo_root / "harness_core" / "validate_core.py") if repo_root else None
-    target_vt = vc_py if (vc_py is not None and vc_py.is_file()) else vt_py
-    if vt_py.is_file() and target_vt.is_file():
-        gaps += _missing_token_count(
-            target_vt.read_text(encoding="utf-8", errors="replace"),
+        ),
+        (
+            tree_root / "tests" / "validate_tree.py",
+            "validate_core.py",
             (
                 "_compute_func_mccabe",
                 "_check_rubric_schema_and_script_parity",
@@ -738,7 +741,14 @@ def _check_single_tree_scripts(tree_root: Path, repo_root: Optional[Path] = None
                 "FORBIDDEN_PS1_CALL",
                 "FORBIDDEN_CONTROL_BYTES",
             ),
-        )
+        ),
+    )
+    gaps = 0
+    for local_p, hc_name, tokens in specs:
+        if not local_p.is_file():
+            continue
+        hc_p = (repo_root / "harness_core" / hc_name) if repo_root else None
+        gaps += _missing_token_count(_read_preferred_src(hc_p, local_p), tokens)
     return gaps
 
 
@@ -1731,6 +1741,68 @@ def run_self_test() -> Tuple[int, List[str]]:
     return 0, ["SELF_TEST_OK: coherence_bake_gate verified all 4 categories."]
 
 
+_OSS_ADAPTER_SPECS: Tuple[Tuple[str, Tuple[str, ...], str], ...] = (
+    ("opengrep", ("scan", "--quiet", "--json", "."), ""),
+    ("deptry", (".",), "pyproject.toml"),
+    ("knip", ("--no-progress",), "package.json"),
+    ("vulture", ("--min-confidence", "80", "--exclude", "*tests*,*node_modules*,*.git*,*__pycache__*,*scratch*,*.venv*,*dist*", "."), ""),
+    ("lychee", ("--offline", "--no-progress", "."), ""),
+    ("conftest", ("test", "policy"), "policy"),
+)
+
+
+def _resolve_oss_cmd(tool: str, cmd_args: Tuple[str, ...]) -> Optional[List[str]]:
+    """Resolve CLI command for an OSS adapter via PATH or python -m ruff."""
+    import importlib.util
+    import shutil
+
+    binary = shutil.which(tool)
+    if binary:
+        return [binary, *cmd_args]
+    if tool == "ruff" and importlib.util.find_spec("ruff") is not None:
+        return [sys.executable, "-m", "ruff", *cmd_args]
+    return None
+
+
+def _run_oss_subprocess(cmd: List[str], repo_root: Path, tool: str) -> Dict[str, Any]:
+    """Execute resolved OSS adapter subprocess and normalize PASS/FAIL receipt."""
+    try:
+        proc = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"tool": tool, "status": "FAIL", "engine": tool, "detail": str(exc)[:180]}
+    status = "PASS" if proc.returncode == 0 else "FAIL"
+    detail = (proc.stdout + proc.stderr).strip()[:200]
+    return {"tool": tool, "status": status, "engine": tool, "detail": detail}
+
+
+def _probe_single_oss_tool(
+    repo_root: Path,
+    tool: str,
+    cmd_args: Tuple[str, ...],
+    req_rel: str,
+) -> Dict[str, Any]:
+    """Run one external OSS adapter and emit PASS | FAIL | TOOL_UNAVAILABLE receipt."""
+    cmd = _resolve_oss_cmd(tool, cmd_args)
+    if cmd is None:
+        return {"tool": tool, "status": "TOOL_UNAVAILABLE", "engine": "unavailable"}
+    if req_rel and not (repo_root / req_rel).exists():
+        return {"tool": tool, "status": "PASS", "engine": tool, "detail": f"skipped ({req_rel} absent)"}
+    return _run_oss_subprocess(cmd, repo_root, tool)
+
+
+def run_oss_adapters(repo_root: Path) -> Dict[str, Any]:
+    """Run optional OSS static adapters emitting structured PASS | FAIL | TOOL_UNAVAILABLE receipts."""
+    resolved = repo_root.resolve()
+    adapters = [
+        _probe_single_oss_tool(resolved, "ruff", ("check", "--quiet", "--extend-exclude", "scratch", "."), "")
+    ]
+    for tool, cmd_args, req_rel in _OSS_ADAPTER_SPECS:
+        adapters.append(_probe_single_oss_tool(resolved, tool, cmd_args, req_rel))
+    statuses = {a["status"] for a in adapters}
+    overall = "FAIL" if "FAIL" in statuses else ("TOOL_UNAVAILABLE" if "TOOL_UNAVAILABLE" in statuses else "PASS")
+    return {"status": overall, "adapters": adapters}
+
+
 def _build_arg_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser for coherence_bake_gate."""
     parser = argparse.ArgumentParser(
@@ -1775,6 +1847,21 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--scope",
         default="",
         help="Optional feature subpath prefix (defaults to 100%% of repo_root).",
+    )
+    parser.add_argument(
+        "--allow-degraded",
+        action="store_true",
+        help="Allow audit pass with stderr warnings when optional OSS CLIs are TOOL_UNAVAILABLE.",
+    )
+    parser.add_argument(
+        "--strict-tools",
+        action="store_true",
+        help="Exit non-zero if any optional OSS adapter is TOOL_UNAVAILABLE or FAIL.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit structured JSON audit and OSS adapter receipt for --audit-repo.",
     )
     return parser
 
@@ -1825,6 +1912,56 @@ def _execute_cli_gate(args: argparse.Namespace) -> int:
     return 2 if result["status"] == "INCOMPLETE_AUDIT_RETRY" else 0
 
 
+def _compute_audit_status(
+    gaps: Sequence[str],
+    adapters: Sequence[Dict[str, Any]],
+    strict_tools: bool,
+) -> tuple[str, List[str]]:
+    """Compute overall PASS | FAIL | TOOL_UNAVAILABLE audit status and missing tools list."""
+    any_fail = any(a["status"] == "FAIL" for a in adapters)
+    unavail = [str(a["tool"]) for a in adapters if a["status"] == "TOOL_UNAVAILABLE"]
+    if gaps or any_fail:
+        return "FAIL", unavail
+    if strict_tools and unavail:
+        return "TOOL_UNAVAILABLE", unavail
+    return "PASS", unavail
+
+
+def _print_audit_repo_text(
+    gaps: Sequence[str],
+    adapters: Sequence[Dict[str, Any]],
+    unavail: Sequence[str],
+) -> None:
+    """Print human-readable gaps, failing adapter details, and unavailable tool warnings."""
+    if unavail:
+        print(f"OSS adapters TOOL_UNAVAILABLE: {', '.join(unavail)}", file=sys.stderr)
+    for gap in gaps:
+        print(gap)
+    for ad in adapters:
+        if ad["status"] == "FAIL":
+            print(f"{ad['tool']}: {ad.get('detail', 'failed')}")
+
+
+def _run_audit_repo_cli(args: argparse.Namespace) -> int:
+    """Execute --audit-repo mode with tri-state OSS adapter receipts and --strict-tools/--allow-degraded."""
+    repo_p = Path(args.audit_repo)
+    gaps = audit_repo_surfaces(repo_p)
+    oss = run_oss_adapters(repo_p)
+    adapters = oss["adapters"]
+    status, unavail = _compute_audit_status(gaps, adapters, bool(args.strict_tools))
+    if args.json:
+        payload = {
+            "status": status,
+            "gaps": gaps,
+            "adapters": adapters,
+            "allow_degraded": bool(args.allow_degraded),
+        }
+        print(json.dumps(payload, indent=2))
+    else:
+        _print_audit_repo_text(gaps, adapters, unavail)
+    return 0 if status == "PASS" else 1
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """CLI entry point for coherence_bake_gate."""
     parser = _build_arg_parser()
@@ -1841,10 +1978,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         return 0
     if args.audit_repo:
-        gaps = audit_repo_surfaces(Path(args.audit_repo))
-        for gap in gaps:
-            print(gap)
-        return 1 if gaps else 0
+        return _run_audit_repo_cli(args)
     if not all(
         (args.ast_json, args.z3_json, args.findings_json, args.output_json)
     ):

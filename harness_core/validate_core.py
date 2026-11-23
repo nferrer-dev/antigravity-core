@@ -1604,10 +1604,29 @@ def check_inv2_codex(root, expected_agents, link_re):
     return violations
 
 
-def _check_ps1_markers(script_text, script_label, noun, tokens):
+def _check_ps1_markers(script_text, script_label, noun, tokens, require_chain=True):
     violations = ["INV-3: %s: missing %s %r" % (script_label, noun, tok) for tok in tokens if tok not in script_text]
-    if "[chain:" not in script_text:
+    if require_chain and "[chain:" not in script_text:
         violations.append("INV-3: %s: missing SHA-256 telemetry chain tag" % script_label)
+    return violations
+
+
+def _validate_py_hook_content(root, target, script_label, script_text, cmds, label, req_brc, req_tel):
+    violations = [
+        "INV-3: %s: python hook command %r must invoke python" % (label, cmd)
+        for cmd in cmds
+        if "python" not in cmd.lower()
+    ]
+    if "parents[1:3]" not in script_text:
+        violations.append("INV-3: %s: python entrypoint must resolve harness_core via parents[1:3]" % script_label)
+    if target.name == "ag_guard.py":
+        guard_py = root / "harness_core" / "guard.py"
+        body = guard_py.read_bytes().decode("utf-8", errors="replace") if guard_py.is_file() else script_text
+        violations.extend(_check_ps1_markers(body, script_label, "required rule ID", req_brc, require_chain=False))
+    elif target.name == "telemetry_append.py":
+        tel_py = root / "harness_core" / "telemetry.py"
+        body = tel_py.read_bytes().decode("utf-8", errors="replace") if tel_py.is_file() else script_text
+        violations.extend(_check_ps1_markers(body, script_label, "causal marker", req_tel, require_chain=True))
     return violations
 
 
@@ -1618,10 +1637,14 @@ def _validate_ps1_hook_content(
     label,
     req_brc=REQUIRED_BRC_GUARD_RULES_BASE,
     req_tel=REQUIRED_TELEMETRY_MARKERS,
+    root=None,
 ):
     script_text = target.read_bytes().decode("utf-8", errors="replace")
     if script_text.strip().startswith("# mock"):
         return []
+    if target.suffix == ".py":
+        eff_root = root if root is not None else target.parents[2]
+        return _validate_py_hook_content(eff_root, target, script_label, script_text, cmds, label, req_brc, req_tel)
     violations = [
         "INV-3: %s: hook command %r must include -NoProfile and -NonInteractive" % (label, cmd)
         for cmd in cmds
@@ -1642,7 +1665,7 @@ def _collect_hook_handler(handler, label, max_t, hook_script_re, refs):
     cmd = handler.get("command", "")
     if '"' in cmd:
         violations.append(
-            "INV-3: %s: hook command %r must not contain inner double quotes (use -File ./hooks/<script>.ps1)"
+            "INV-3: %s: hook command %r must not contain inner double quotes (use python -S ./hooks/<script>.py)"
             % (label, cmd)
         )
     for s_name in hook_script_re.findall(cmd):
@@ -1732,7 +1755,7 @@ def _finalize_ps1_hook_checks(root, tree_rel, label, total_t, max_total, refs, r
         if not target.is_file():
             violations.append("INV-3: %s: referenced hook script missing" % script_label)
             continue
-        violations.extend(_validate_ps1_hook_content(target, script_label, refs[script_name], label, req_brc, req_tel))
+        violations.extend(_validate_ps1_hook_content(target, script_label, refs[script_name], label, req_brc, req_tel, root=root))
     return violations
 
 
@@ -1766,7 +1789,7 @@ def _check_claude_hook_targets(root, refs, req_brc, req_tel, label):
         elif not str(target.resolve()).startswith(str(hooks_dir)):
             violations.append("INV-3: %s: resolves outside %s/hooks" % (ref, _DOT_CL))
         else:
-            violations.extend(_validate_ps1_hook_content(target, ref, refs[ref], label, req_brc, req_tel))
+            violations.extend(_validate_ps1_hook_content(target, ref, refs[ref], label, req_brc, req_tel, root=root))
     return violations
 
 
@@ -1914,12 +1937,29 @@ def check_inv4_pipeline_table(root, doc_filename, tree_rel, max_bytes):
     return violations
 
 
+def _check_py_hook_safety(root, py_path):
+    """Verify Python hook entrypoints parse cleanly without shell=True."""
+    label = rel(root, py_path)
+    try:
+        text = py_path.read_bytes().decode("utf-8")
+        ast.parse(text)
+    except (UnicodeDecodeError, SyntaxError) as exc:
+        return ["INV-5: %s: invalid UTF-8/Python syntax (%s)" % (label, exc)]
+    if "shell=True" in text:
+        return ["INV-5: %s: forbidden shell=True in hook entrypoint" % label]
+    return []
+
+
 def check_inv5_ps1_only(root, tree_rel):
-    """Run INV-5 strict 7-bit ASCII and dynamic-eval check on hooks/*.ps1."""
-    ps1_files = sorted((root / tree_rel / "hooks").glob("*.ps1"))
-    if not ps1_files:
-        return ["INV-5: no .ps1 hook scripts found in %s/hooks" % tree_rel]
+    """Run INV-5 hook safety check across hooks/*.py and legacy hooks/*.ps1."""
+    hooks_dir = root / tree_rel / "hooks"
+    py_files = sorted(hooks_dir.glob("*.py")) if hooks_dir.is_dir() else []
+    ps1_files = sorted(hooks_dir.glob("*.ps1")) if hooks_dir.is_dir() else []
+    if not py_files and not ps1_files:
+        return ["INV-5: no hook scripts found in %s/hooks" % tree_rel]
     violations = []
+    for path in py_files:
+        violations.extend(_check_py_hook_safety(root, path))
     for path in ps1_files:
         label = rel(root, path)
         try:
@@ -1933,7 +1973,7 @@ def check_inv5_ps1_only(root, tree_rel):
 
 
 def check_inv5_rules_and_ps1(root, doc_filename, tree_rel, empty_ps1_error=True):
-    """Run INV-5 rules module pointer checks plus PowerShell hook safety."""
+    """Run INV-5 rules module pointer checks plus hook script safety."""
     doc_path = root / doc_filename
     if not doc_path.is_file():
         return ["INV-5: %s missing" % doc_filename]
@@ -1946,10 +1986,10 @@ def check_inv5_rules_and_ps1(root, doc_filename, tree_rel, empty_ps1_error=True)
             violations.append(
                 "INV-5: %s points at rules module %r but %s/rules/%s.md is missing" % (doc_filename, stem, tree_rel, stem)
             )
-    ps1_errs = check_inv5_ps1_only(root, tree_rel)
-    if not empty_ps1_error and ps1_errs == ["INV-5: no .ps1 hook scripts found in %s/hooks" % tree_rel]:
+    hook_errs = check_inv5_ps1_only(root, tree_rel)
+    if not empty_ps1_error and hook_errs == ["INV-5: no hook scripts found in %s/hooks" % tree_rel]:
         return violations
-    violations.extend(ps1_errs)
+    violations.extend(hook_errs)
     return violations
 
 
@@ -2149,6 +2189,7 @@ def check_rubric_schema_and_script_parity(root, tree_rel, agent_files, include_r
                     violations.append("INV-10: %s: missing required <RUBRIC_SCORE> schema key %s" % (rel(root, ag_path), k))
     violations.extend(_check_parity_hashes(root, tree_rel))
     prod_py = list((root / tree_rel / "skills").glob("*/scripts/*.py"))
+    prod_py.extend((root / tree_rel / "hooks").glob("*.py"))
     if include_root_scripts:
         prod_py.extend((root / tree_rel / "scripts").glob("*.py"))
     if (root / "harness_core").is_dir():

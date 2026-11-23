@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./.codex/hooks/brc-guard.ps1",
+            "command": "python -S ./.codex/hooks/ag_guard.py --harness codex",
             "timeout": 5
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./.codex/hooks/telemetry-append.ps1",
+            "command": "python -S ./.codex/hooks/telemetry_append.py --harness codex",
             "timeout": 5
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./.codex/hooks/telemetry-append.ps1",
+            "command": "python -S ./.codex/hooks/telemetry_append.py --harness codex",
             "timeout": 5
           }
         ]
