@@ -12,7 +12,7 @@ import re
 import stat
 import sys
 import tempfile
-from typing import Any
+from typing import Any, TypeGuard
 import xml.etree.ElementTree as ET
 
 
@@ -606,7 +606,7 @@ def _parse_go_json(text: str) -> tuple[list[str], int, int] | None:
     return (list(dict.fromkeys(fails)), passed + len(fails), passed) if seen else None
 
 
-def _is_cargo_test_event(ev: dict[str, Any] | None) -> bool:
+def _is_cargo_test_event(ev: dict[str, Any] | None) -> TypeGuard[dict[str, Any]]:
     if not ev or ev.get("type") != "test":
         return False
     return ev.get("event") in ("ok", "failed")

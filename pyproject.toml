@@ -37,6 +37,39 @@ evals = [
 [tool.setuptools]
 py-modules = []
 
+[tool.basedpyright]
+pythonVersion = "3.11"
+typeCheckingMode = "basic"
+include = ["harness_core", ".agents/scripts", ".agents/hooks"]
+exclude = ["**/__pycache__", "scratch", "dist", "build"]
+reportMissingImports = "warning"
+reportMissingModuleSource = "none"
+
+[tool.deptry]
+known_first_party = ["harness_core"]
+extend_exclude = ["scratch", "dist", "evals", "\\.agents/tests", "\\.claude/tests", "\\.codex/tests"]
+
+[tool.deptry.per_rule_ignores]
+DEP001 = ["keyring"]
+DEP002 = [
+    "jsonschema",
+    "tomlkit",
+    "basedpyright",
+    "pytest",
+    "z3-solver",
+    "crosshair-tool",
+    "ruff",
+    "deptry",
+    "vulture",
+    "pip-audit",
+    "skills-ref",
+    "cisco-ai-skill-scanner",
+    "cisco-ai-mcp-scanner",
+    "cosmic-ray",
+    "agentdojo",
+]
+DEP004 = ["jsonschema", "z3"]
+
 [tool.pytest.ini_options]
 testpaths = [".agents/tests", ".claude/tests", ".codex/tests"]
 

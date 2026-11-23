@@ -15,6 +15,16 @@ startup_timeout_sec = 20
 # [mcp_servers.cortex]
 # url = "http://127.0.0.1:8585/mcp"
 
+# Optional: opt-in OpenTelemetry export targeting Arize Phoenix (:6006) or MLflow (:5000).
+# Port 3000 is reserved for the antigravity-remote-control sidecar.
+# [otel]
+# environment = "dev"
+# log_user_prompt = false
+#
+# [otel.trace_exporter."otlp-http"]
+# endpoint = "http://127.0.0.1:6006/v1/traces" # Arize Phoenix (alternative MLflow: http://127.0.0.1:5000/v1/traces)
+# protocol = "binary"
+
 # Suppress duplicate discovery of .agents/skills/* inside antigravity-core
 # so Codex uses the Codex-native .codex/skills/* definitions.
 [[skills.config]]

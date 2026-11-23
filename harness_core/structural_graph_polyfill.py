@@ -16,6 +16,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 IGNORED_DIRS = {
     "__pycache__",
@@ -676,7 +677,7 @@ def _write_json_output(payload, dest_str):
 def _run_high_complexity_cli(target_dir, threshold, dest_str):
     """Execute --high-complexity scan, optionally writing enriched graph JSON."""
     if dest_str:
-        graph = build_graph(target_dir)
+        graph: dict[str, Any] = build_graph(target_dir)
         high = find_high_complexity_functions(graph, threshold=threshold)
         non_test_high = [
             item for item in high if not _is_test_path(item.get("file", ""))

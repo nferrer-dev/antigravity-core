@@ -427,12 +427,12 @@ def parse_frontmatter(
 ):
     """Parse a SKILL.md byte payload. Returns (mapping_or_None, violations)."""
     lines, violations, fatal = _decode_fm_lines(data, label)
-    if fatal is not None:
-        return None, fatal
+    if fatal is not None or lines is None or violations is None:
+        return None, fatal or []
     violations.extend(_check_skill_line_cap(lines, label, max_lines, cap_mode))
     close, err = _find_fm_close(lines, label, violations)
-    if err is not None:
-        return None, err
+    if err is not None or close is None:
+        return None, err or []
     mapping, kv_errs = _parse_fm_kv(lines[1:close], label, fm_line_re, allow_optional)
     violations.extend(kv_errs)
     violations.extend(_validate_skill_fm_fields(mapping, label, name_re, allow_optional))
@@ -514,15 +514,15 @@ def _validate_rule_fields(mapping, label):
 def parse_rule_frontmatter(data, label, fm_line_re):
     """Parse a modular rules/*.md byte payload. Returns (mapping_or_None, violations)."""
     lines, violations, fatal = _decode_fm_lines(data, label)
-    if fatal is not None:
-        return None, fatal
+    if fatal is not None or lines is None or violations is None:
+        return None, fatal or []
     if len(data) > RULE_FILE_MAX_BYTES:
         violations.append(
             "%s: size %d bytes exceeds %d-byte rule file cap" % (label, len(data), RULE_FILE_MAX_BYTES)
         )
     close, err = _find_fm_close(lines, label, violations)
-    if err is not None:
-        return None, err
+    if err is not None or close is None:
+        return None, err or []
     mapping, kv_errs = _parse_rule_kv(lines[1:close], label, fm_line_re)
     violations.extend(kv_errs)
     violations.extend(_validate_rule_fields(mapping, label))
@@ -798,21 +798,37 @@ def _validate_one_mcp_server(srv_name, cfg, label, name_re, allow_user_paths):
     return violations
 
 
+def _validate_mcp_server_group(servers, label, name_re, allow_user_paths):
+    violations = []
+    if "chiasmus" in servers:
+        violations.append("INV-2: %s: contains broken 'chiasmus' MCP server entry" % label)
+    for srv_name, cfg in servers.items():
+        violations.extend(_validate_one_mcp_server(srv_name, cfg, label, name_re, allow_user_paths))
+    return violations
+
+
+def _validate_optional_mcp_group(data, label, name_re, allow_user_paths):
+    if "optional_mcp_servers" not in data:
+        return []
+    opt_servers = data.get("optional_mcp_servers")
+    if not isinstance(opt_servers, dict):
+        return ["INV-2: %s: 'optional_mcp_servers' must be an object" % label]
+    return _validate_mcp_server_group(opt_servers, label, name_re, allow_user_paths)
+
+
 def validate_mcp_config(data, label, name_re, allow_user_paths=False):
     """Validate mcp_config.json schema, portability, supply-chain pins, and secret hygiene."""
     if not isinstance(data, dict):
         return ["INV-2: %s: top-level JSON value must be an object" % label]
     violations = []
-    unknown_top = sorted(set(data.keys()) - {"mcpServers"})
+    unknown_top = sorted(set(data.keys()) - {"mcpServers", "optional_mcp_servers"})
     if unknown_top:
         violations.append("INV-2: %s: unsupported top-level keys %s" % (label, unknown_top))
     servers = data.get("mcpServers")
     if not isinstance(servers, dict) or not servers:
         return violations + ["INV-2: %s: 'mcpServers' must be a non-empty object" % label]
-    if "chiasmus" in servers:
-        violations.append("INV-2: %s: contains broken 'chiasmus' MCP server entry" % label)
-    for srv_name, cfg in servers.items():
-        violations.extend(_validate_one_mcp_server(srv_name, cfg, label, name_re, allow_user_paths))
+    violations.extend(_validate_mcp_server_group(servers, label, name_re, allow_user_paths))
+    violations.extend(_validate_optional_mcp_group(data, label, name_re, allow_user_paths))
     return violations
 
 
@@ -1414,7 +1430,7 @@ def _check_claude_agent_md(root, agent_md, fm_line_re):
     a_label = rel(root, agent_md)
     a_lines = agent_md.read_bytes().decode("utf-8", errors="replace").split("\n")
     a_map, hdr_errs = _parse_claude_agent_header(a_lines, a_label, fm_line_re)
-    if hdr_errs:
+    if hdr_errs or a_map is None:
         return hdr_errs
     violations = []
     if a_map.get("name") != agent_md.stem:

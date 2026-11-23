@@ -1,0 +1,18 @@
+title = "Antigravity Core Secret Scanning Policy"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow safe documentation placeholders and example templates"
+paths = [
+    '''\.env\.(?:example|sample|template|dist|schema)$''',
+    '''(?:^|/)evals/promptfooconfig\.yaml$''',
+]
+stopwords = [
+    "__REDACTED_IN_WINVAULT__",
+    "EXAMPLE_TOKEN",
+    "YOUR_API_KEY_HERE",
+    "REPLACE_ME",
+    "__REDACTED__",
+]

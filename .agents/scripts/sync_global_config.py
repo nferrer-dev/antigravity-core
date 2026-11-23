@@ -328,8 +328,67 @@ def _read_and_optionally_clean_bytes(path, apply_changes):
     return raw
 
 
+def _load_mcp_pin_checker(repo_root):
+    """Load _check_mcp_pkg_pins from harness_core.validate_core without external deps."""
+    import importlib.util
+
+    for base in (Path(repo_root), Path(__file__).resolve().parents[2]):
+        vc_path = base / "harness_core" / "validate_core.py"
+        if not vc_path.is_file():
+            continue
+        spec = importlib.util.spec_from_file_location("_sgc_validate_core", str(vc_path))
+        if spec is None or spec.loader is None:
+            continue
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return getattr(mod, "_check_mcp_pkg_pins", None)
+    return None
+
+
+def _scan_one_mcp_server_pins(checker, srv_name, cfg):
+    """Run RB-5 pin validation on one MCP server mapping when eligible."""
+    if checker is None or not isinstance(cfg, dict):
+        return []
+    cmd_val = cfg.get("command")
+    args_val = cfg.get("args", [])
+    if isinstance(cmd_val, str) and cmd_val.strip() and isinstance(args_val, list):
+        if all(isinstance(a, str) for a in args_val):
+            return checker(cmd_val, args_val, "mcp_config.json", srv_name)
+    return []
+
+
+def _scan_mcp_server_group(repo_root, servers_map, pin_checker=None):
+    """Validate plaintext secrets and RB-5 package pins across an MCP server mapping."""
+    checker = pin_checker if pin_checker is not None else _load_mcp_pin_checker(repo_root)
+    errors = []
+    for srv_name, cfg in servers_map.items():
+        errors.extend(_scan_single_mcp_server_secrets("mcp_config.json", srv_name, cfg))
+        errors.extend(_scan_one_mcp_server_pins(checker, srv_name, cfg))
+    return errors
+
+
+def _validate_global_mcp_sections(repo_root, global_data, repo_data):
+    """Check required mcpServers, optional_mcp_servers omission safety, secrets, and RB-5 pins."""
+    global_servers = global_data.get("mcpServers", {})
+    if not isinstance(global_servers, dict):
+        return ["Global mcp_config.json 'mcpServers' must be an object"], 0
+    opt_servers = global_data.get("optional_mcp_servers")
+    if opt_servers is not None and not isinstance(opt_servers, dict):
+        return ["Global mcp_config.json 'optional_mcp_servers' must be an object"], 0
+    errors = [
+        "Global mcp_config.json missing required repo server %r" % req_srv
+        for req_srv in repo_data.get("mcpServers", {})
+        if req_srv not in global_servers
+    ]
+    pin_checker = _load_mcp_pin_checker(repo_root)
+    errors.extend(_scan_mcp_server_group(repo_root, global_servers, pin_checker=pin_checker))
+    if isinstance(opt_servers, dict):
+        errors.extend(_scan_mcp_server_group(repo_root, opt_servers, pin_checker=pin_checker))
+    return errors, len(global_servers)
+
+
 def check_global_mcp_config(repo_root, global_config_dir, apply_changes=False):
-    """Verify global mcp_config.json encoding, core server presence, and zero plaintext secrets."""
+    """Verify global mcp_config.json encoding, core server presence, RB-5 pins, and secrets."""
     repo_mcp_path = repo_root / ".agents" / "mcp_config.json"
     global_mcp_path = Path(global_config_dir) / "mcp_config.json"
     if not global_mcp_path.is_file():
@@ -349,23 +408,14 @@ def check_global_mcp_config(repo_root, global_config_dir, apply_changes=False):
     except Exception as exc:
         return ["Failed to parse mcp_config.json: %s" % exc], []
 
-    global_servers = global_data.get("mcpServers", {})
-    if not isinstance(global_servers, dict):
-        return ["Global mcp_config.json 'mcpServers' must be an object"], []
-
-    errors = [
-        "Global mcp_config.json missing required repo server %r" % req_srv
-        for req_srv in repo_data.get("mcpServers", {})
-        if req_srv not in global_servers
-    ]
-    for srv_name, cfg in global_servers.items():
-        errors.extend(_scan_single_mcp_server_secrets("mcp_config.json", srv_name, cfg))
-    errors.extend(_scan_mcp_schemas_for_injection(Path(global_config_dir)))
+    errors, server_count = _validate_global_mcp_sections(repo_root, global_data, repo_data)
+    if not errors:
+        errors.extend(_scan_mcp_schemas_for_injection(Path(global_config_dir)))
 
     if errors:
         return errors, []
     return [], [
-        "mcp_config.json OK (%d servers, 0 plaintext secrets)" % len(global_servers)
+        "mcp_config.json OK (%d servers, 0 plaintext secrets)" % server_count
     ]
 
 
@@ -464,7 +514,7 @@ def check_or_sync_claude_mcp(
     claude_json_path = Path(claude_json_path)
     desired_servers = _collect_desired_claude_mcp_servers(repo_root, global_config_dir)
     claude_data, init_errs = _load_or_init_claude_json(claude_json_path, apply_changes)
-    if init_errs:
+    if init_errs or claude_data is None:
         return init_errs, []
 
     mcp_servers = claude_data["mcpServers"]

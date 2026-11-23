@@ -1,3 +1,4 @@
+default_install_hook_types: [pre-commit]
 repos:
   - repo: local
     hooks:
@@ -6,28 +7,46 @@ repos:
         entry: python .agents/scripts/secret_scan.py --staged
         language: system
         pass_filenames: false
+        stages: [pre-commit]
+      - id: antigravity-ruff-check
+        name: Ruff Lint & McCabe Complexity Check
+        entry: python -m ruff check .
+        language: system
+        pass_filenames: false
+        stages: [pre-commit]
       - id: antigravity-validate-agents-tree
         name: Validate .agents Tree Invariants
         entry: python .agents/tests/validate_tree.py
         language: system
         pass_filenames: false
+        stages: [pre-commit]
       - id: antigravity-validate-claude-tree
         name: Validate .claude Tree Invariants
         entry: python .claude/tests/validate_tree.py
         language: system
         pass_filenames: false
+        stages: [pre-commit]
       - id: antigravity-validate-codex-tree
         name: Validate .codex Tree Invariants
         entry: python .codex/tests/validate_tree.py
         language: system
         pass_filenames: false
+        stages: [pre-commit]
       - id: antigravity-sync-global-config-check
         name: Verify Global Config Sync (.agents -> ~/.gemini/config, .claude -> ~/.claude, .codex -> ~/.codex)
         entry: python .agents/scripts/sync_global_config.py --check
         language: system
         pass_filenames: false
+        stages: [pre-commit]
       - id: antigravity-prompt-injection-tamper
         name: Check Config Tampering (Prompt Injection & Linter Guard)
         entry: python .agents/scripts/prompt_injection_scan.py --check-config-tamper
         language: system
         pass_filenames: false
+        stages: [pre-commit]
+      - id: antigravity-sandbox-runner-self-test
+        name: Verify OS Sandbox Runner Self-Test
+        entry: python harness_core/sandbox_runner.py --self-test
+        language: system
+        pass_filenames: false
+        stages: [pre-commit]

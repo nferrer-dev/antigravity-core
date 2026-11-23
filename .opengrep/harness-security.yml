@@ -1,0 +1,46 @@
+rules:
+  - id: python-subprocess-shell-true
+    message: "Avoid shell=True in subprocess calls; pass an argv list instead (CWE-78)."
+    severity: ERROR
+    languages:
+      - python
+    pattern-either:
+      - pattern: subprocess.run(..., shell=True, ...)
+      - pattern: subprocess.Popen(..., shell=True, ...)
+      - pattern: subprocess.call(..., shell=True, ...)
+      - pattern: subprocess.check_call(..., shell=True, ...)
+      - pattern: subprocess.check_output(..., shell=True, ...)
+    paths:
+      exclude:
+        - ".agents/tests/**"
+        - ".claude/tests/**"
+        - ".codex/tests/**"
+
+  - id: python-dynamic-eval-exec
+    message: "Avoid dynamic eval() or exec() on untrusted inputs; use ast.literal_eval()."
+    severity: ERROR
+    languages:
+      - python
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+    paths:
+      exclude:
+        - ".agents/tests/**"
+        - ".claude/tests/**"
+        - ".codex/tests/**"
+
+  - id: js-shell-exec-interpolation
+    message: "Avoid interpolated shell commands in exec/execSync; use execFileSync with argv arrays (CWE-78)."
+    severity: ERROR
+    languages:
+      - javascript
+      - typescript
+    pattern-either:
+      - pattern: execSync(`...${...}...`, ...)
+      - pattern: exec(`...${...}...`, ...)
+    paths:
+      exclude:
+        - ".agents/tests/**"
+        - ".claude/tests/**"
+        - ".codex/tests/**"

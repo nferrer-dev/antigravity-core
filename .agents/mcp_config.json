@@ -4,5 +4,19 @@
       "command": "cgc",
       "args": ["mcp", "start"]
     }
+  },
+  "optional_mcp_servers": {
+    "mcp-language-server": {
+      "command": "mcp-language-server",
+      "args": ["--workspace", ".", "--lsp", "basedpyright-langserver", "--", "--stdio"]
+    },
+    "playwright-mcp": {
+      "command": "cmd",
+      "args": ["/c", "npx", "-y", "@playwright/mcp@0.0.86"]
+    },
+    "chrome-devtools-mcp": {
+      "command": "cmd",
+      "args": ["/c", "npx", "-y", "chrome-devtools-mcp@1.13.0"]
+    }
   }
 }

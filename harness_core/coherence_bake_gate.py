@@ -34,7 +34,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple, TypeGuard
 
 VALID_CATEGORIES: Tuple[str, ...] = (
     "COHERENCE_CONTRACT",
@@ -263,7 +263,7 @@ def _check_sota_fields(normalized: Mapping[str, Any]) -> Optional[str]:
     return None
 
 
-def _is_valid_bars_int(val: Any) -> bool:
+def _is_valid_bars_int(val: Any) -> TypeGuard[int]:
     """Return True if val is an integer in 0..3 and not a boolean."""
     return not isinstance(val, bool) and isinstance(val, int) and 0 <= val <= 3
 
@@ -1790,6 +1790,13 @@ def _probe_single_oss_tool(
     return _run_oss_subprocess(cmd, repo_root, tool)
 
 
+def _resolve_oss_adapter_args(resolved: Path, tool: str, cmd_args: Tuple[str, ...]) -> Tuple[str, ...]:
+    """Pin local .opengrep rules when present so CI scans stay deterministic and offline."""
+    if tool == "opengrep" and (resolved / ".opengrep").is_dir():
+        return ("scan", "--config", ".opengrep", "--quiet", "--json", ".")
+    return cmd_args
+
+
 def run_oss_adapters(repo_root: Path) -> Dict[str, Any]:
     """Run optional OSS static adapters emitting structured PASS | FAIL | TOOL_UNAVAILABLE receipts."""
     resolved = repo_root.resolve()
@@ -1797,7 +1804,8 @@ def run_oss_adapters(repo_root: Path) -> Dict[str, Any]:
         _probe_single_oss_tool(resolved, "ruff", ("check", "--quiet", "--extend-exclude", "scratch", "."), "")
     ]
     for tool, cmd_args, req_rel in _OSS_ADAPTER_SPECS:
-        adapters.append(_probe_single_oss_tool(resolved, tool, cmd_args, req_rel))
+        effective_args = _resolve_oss_adapter_args(resolved, tool, cmd_args)
+        adapters.append(_probe_single_oss_tool(resolved, tool, effective_args, req_rel))
     statuses = {a["status"] for a in adapters}
     overall = "FAIL" if "FAIL" in statuses else ("TOOL_UNAVAILABLE" if "TOOL_UNAVAILABLE" in statuses else "PASS")
     return {"status": overall, "adapters": adapters}
@@ -1871,6 +1879,7 @@ def _normalize_cli_findings_payload(
     scope_prefix: str,
 ) -> Mapping[str, Any]:
     """Enforce 100% repo/feature manifest requirement by default on CLI inputs."""
+    payload: Dict[str, Any]
     if isinstance(findings_data, Mapping):
         payload = dict(findings_data)
     elif isinstance(findings_data, list):

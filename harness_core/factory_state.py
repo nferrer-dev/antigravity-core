@@ -14,13 +14,14 @@ import os
 import posixpath
 import random
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -506,7 +507,7 @@ def _verify_stage3_receipt(receipt_path: str) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
-def _is_nonempty_str_list(val: Any) -> bool:
+def _is_nonempty_str_list(val: Any) -> TypeGuard[list[str]]:
     return isinstance(val, list) and bool(val) and all(isinstance(x, str) and bool(x) for x in val)
 
 
@@ -1703,7 +1704,7 @@ class _DiffCtx:
         self.pb = pb
         self.seen_from = ""
         self.seen_to = ""
-        self.hunk_rem = (0, 0)
+        self.hunk_rem: tuple[int, int] = (0, 0)
 
 
 def _parse_hunk_counts(line: str) -> tuple[int, int] | None:
@@ -1949,6 +1950,154 @@ def record_qc(
         return {"task_id": task_id, "layer": layer_name, "status": status}
 
     return _run_tx(db_path, _op)
+
+
+def _is_contained_file(root: Path, canon: str) -> bool:
+    target = root / canon
+    if target.is_symlink() or not target.is_file():
+        return False
+    return target.resolve().is_relative_to(root)
+
+
+def _is_valid_mutable_target(root: Path, rel: str) -> str | None:
+    if not rel.endswith(".py"):
+        return None
+    try:
+        canon = _canonicalize_rel_path(rel)
+    except ValueError:
+        return None
+    if _is_test_filename(canon):
+        return None
+    return canon if _is_contained_file(root, canon) else None
+
+
+def _filter_mutable_py_targets(repo_root: str, changed_files: list[str]) -> list[str]:
+    root = Path(repo_root).resolve()
+    out: list[str] = []
+    for item in changed_files:
+        cand = _is_valid_mutable_target(root, item)
+        if cand:
+            out.append(cand)
+    return sorted(dict.fromkeys(out))
+
+
+def _write_cosmic_ray_config(cfg_path: Path, targets: list[str], test_cmd: str) -> None:
+    mod_list = ", ".join(json.dumps(t) for t in targets)
+    lines = [
+        "[cosmic-ray]",
+        f"module-path = [{mod_list}]",
+        "timeout = 10.0",
+        "excluded-modules = []",
+        f"test-command = {json.dumps(test_cmd)}",
+        "",
+        "[cosmic-ray.execution-engine]",
+        'name = "local"',
+        "",
+    ]
+    cfg_path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+
+
+def _run_cr_step(cmd: list[str], cwd: Path) -> tuple[int, str]:
+    try:
+        proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=60, check=False)
+        return proc.returncode, (proc.stdout + "\n" + proc.stderr).strip()[:240]
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, str(exc)[:240]
+
+
+def _exec_cosmic_ray_session(
+    cr_bin: str, repo: Path, targets: list[str], test_cmd: str
+) -> tuple[str, int, str]:
+    with tempfile.TemporaryDirectory() as tmp:
+        td = Path(tmp)
+        cfg_p, db_f = td / "cosmic-ray.toml", td / "session.sqlite"
+        _write_cosmic_ray_config(cfg_p, targets, test_cmd)
+        rc_init, msg_init = _run_cr_step([cr_bin, "init", str(cfg_p), str(db_f)], repo)
+        if rc_init != 0:
+            return "FAIL", rc_init, f"cosmic-ray init failed: {msg_init}"
+        rc_exec, msg_exec = _run_cr_step([cr_bin, "exec", str(cfg_p), str(db_f)], repo)
+        if rc_exec != 0:
+            return "FAIL", rc_exec, f"cosmic-ray exec failed: {msg_exec}"
+        rep_bin = shutil.which("cr-report")
+        if rep_bin:
+            rc_rep, msg_rep = _run_cr_step([rep_bin, str(db_f)], repo)
+            return ("PASS" if rc_rep == 0 else "FAIL"), rc_rep, msg_rep
+        return "PASS", 0, "cosmic-ray exec ok"
+
+
+def _record_optional_l7_mutation(
+    record_l7: bool,
+    db_path: str | None,
+    run_id: str | None,
+    task_id: str | None,
+    wave_idx: int,
+    status: str,
+    exit_code: int,
+    detail: str,
+) -> None:
+    if record_l7 and db_path and run_id and task_id:
+        record_qc(db_path, run_id, task_id, wave_idx, "L7_wave_integration", status, exit_code, detail)
+
+
+def _handle_missing_cosmic_ray(
+    targets: list[str],
+    db_path: str | None,
+    run_id: str | None,
+    task_id: str | None,
+    wave_idx: int,
+    strict_tools: bool,
+    record_l7: bool,
+) -> dict[str, Any]:
+    qc_stat = "FAIL" if strict_tools else "PASS"
+    rc = 1 if strict_tools else 0
+    _record_optional_l7_mutation(
+        record_l7, db_path, run_id, task_id, wave_idx, qc_stat, rc, "cosmic-ray TOOL_UNAVAILABLE"
+    )
+    return {
+        "status": "TOOL_UNAVAILABLE",
+        "engine": "unavailable",
+        "layer": "L7_wave_integration",
+        "targets": targets,
+        "ok": not strict_tools,
+    }
+
+
+def run_diff_mutation_check(
+    repo_root: str,
+    changed_files: list[str],
+    test_cmd: str = "python -m unittest discover",
+    db_path: str | None = None,
+    run_id: str | None = None,
+    task_id: str | None = None,
+    wave_idx: int = 0,
+    strict_tools: bool = False,
+    record_l7: bool = False,
+) -> dict[str, Any]:
+    """Run opt-in diff-scoped cosmic-ray mutation check, never failing offline when absent."""
+    targets = _filter_mutable_py_targets(repo_root, changed_files)
+    if not targets:
+        return {
+            "status": "PASS",
+            "engine": "skipped-no-targets",
+            "layer": "L7_wave_integration",
+            "targets": [],
+            "ok": True,
+        }
+    cr_bin = shutil.which("cosmic-ray")
+    if not cr_bin:
+        return _handle_missing_cosmic_ray(
+            targets, db_path, run_id, task_id, wave_idx, strict_tools, record_l7
+        )
+    status, rc, detail = _exec_cosmic_ray_session(cr_bin, Path(repo_root).resolve(), targets, test_cmd)
+    _record_optional_l7_mutation(record_l7, db_path, run_id, task_id, wave_idx, status, rc, detail)
+    return {
+        "status": status,
+        "engine": "cosmic-ray",
+        "layer": "L7_wave_integration",
+        "targets": targets,
+        "ok": status == "PASS",
+        "detail": detail,
+    }
 
 
 def _assert_qc_complete(
@@ -2371,6 +2520,17 @@ def _add_wave_subparsers(sub: Any) -> None:
     p_ri.add_argument("--reason", required=True)
     p_ri.add_argument("--scratch-dir")
 
+    p_mc = sub.add_parser("mutation-check")
+    p_mc.add_argument("--repo-root", default=".")
+    p_mc.add_argument("--files", required=True)
+    p_mc.add_argument("--test-cmd", default="python -m unittest discover")
+    p_mc.add_argument("--db")
+    p_mc.add_argument("--run-id")
+    p_mc.add_argument("--task-id")
+    p_mc.add_argument("--wave-idx", type=int, default=0)
+    p_mc.add_argument("--strict-tools", action="store_true")
+    p_mc.add_argument("--record-l7", action="store_true")
+
 
 _CLI_HANDLERS = {
     "init": lambda a: init_run(a.db, a.run_id, a.repo_root, a.max_waves, a.max_total_invocations),
@@ -2421,6 +2581,17 @@ _CLI_HANDLERS = {
     "status": lambda a: get_status(a.db, a.run_id),
     "wakeup-report": lambda a: {"report": wakeup_report(a.db, a.run_id)},
     "normalize-policy": lambda a: _cli_normalize_policy(a.policy),
+    "mutation-check": lambda a: run_diff_mutation_check(
+        a.repo_root,
+        json.loads(a.files),
+        test_cmd=a.test_cmd,
+        db_path=a.db,
+        run_id=a.run_id,
+        task_id=a.task_id,
+        wave_idx=a.wave_idx,
+        strict_tools=bool(a.strict_tools),
+        record_l7=bool(a.record_l7),
+    ),
 }
 
 

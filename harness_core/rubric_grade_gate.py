@@ -19,7 +19,7 @@ import re
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, TypeGuard
 
 VALID_VERDICTS: Tuple[str, ...] = (
     "APPROVE",
@@ -55,7 +55,7 @@ ANTI_LOOPHOLE_PATH_RE = re.compile(
 )
 
 
-def _is_strict_int(value: Any) -> bool:
+def _is_strict_int(value: Any) -> TypeGuard[int]:
     """Return True if value is an int and not a bool."""
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -411,7 +411,7 @@ def _verify_criterion_witnesses(
     )
 
 
-def _is_valid_criterion_score(score: Any) -> bool:
+def _is_valid_criterion_score(score: Any) -> TypeGuard[int]:
     """Return True if score is a strict int in 0..3."""
     return _is_strict_int(score) and 0 <= int(score) <= 3
 

@@ -113,3 +113,23 @@ strict structural and WCAG 2.1 AA visual invariants:
 ### OpenAI Codex Multi-Agent Patience & Worktree Isolation (`CODEX.md` & `.codex/`)
 
 In OpenAI Codex sessions governed by [`CODEX.md`](../../CODEX.md) and [`.codex/rules/context-and-isolation.md`](../../.codex/rules/context-and-isolation.md), parallel subagent waves launched via `spawn_agent` are awaited to completion via `wait_agent` and deterministically cleaned up via `close_agent`, while decoupled sidecars (`.agents/sidecars/sidecar.json`) remain process-isolated on port `3000`.
+
+## 5. Opt-In Token Compression, Usage Accounting & OpenTelemetry
+
+1. **Opt-In CLI Output Compression (`rtk`, `Apache-2.0`)**: Operators who want compact CLI output in local terminal sessions can build `rtk` from [`rtk-ai/rtk`](https://github.com/rtk-ai/rtk) without the optional non-Apache `rtk-engine` feature so only the `Apache-2.0` core is compiled (or install via Homebrew `brew install rtk-ai/tap/rtk-oss`), and disable runtime telemetry via `RTK_TELEMETRY_DISABLED=1`:
+
+   ```bash
+   cargo install --git https://github.com/rtk-ai/rtk --locked rtk --no-default-features
+   RTK_TELEMETRY_DISABLED=1 rtk --version
+   ```
+
+   Never auto-rewrite global shell profiles or enable `rtk` telemetry hooks inside repository CI scripts.
+
+2. **Opt-In Session Usage Auditing (`ccusage`)**: For local token-cost reporting outside CI, operators can run `npx ccusage` read-only against local session logs without modifying repository config files.
+
+3. **Additive OpenTelemetry (MLflow `:5000` / Arize Phoenix `:6006`, Sparing `:3000`)**:
+
+    - **Claude Code**: Copy [`.claude/settings.otel.example.json`](../../.claude/settings.otel.example.json) fields into your local `~/.claude/settings.json` (never overwrite tracked `.claude/settings.json`), setting `CLAUDE_CODE_ENABLE_TELEMETRY=1`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, and `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:6006` for Arize Phoenix (or `http://127.0.0.1:5000` for MLflow).
+    - **OpenAI Codex**: Uncomment the `[otel]` and `[otel.trace_exporter."otlp-http"]` blocks in [`.codex/config.toml`](../../.codex/config.toml) pointing to `http://127.0.0.1:6006/v1/traces` (Arize Phoenix) or `http://127.0.0.1:5000/v1/traces` (MLflow).
+    - **Port Isolation Invariant**: Never bind OTel collectors or sidecars to port `3000`, which remains dedicated to the `antigravity-remote-control` Phone UI sidecar.
+    - **Core Harness Parity**: The shared `.agents/` verification scripts remain pure Python stdlib and offline-safe when no OTel collector is listening.

@@ -164,7 +164,7 @@ def verify_plugin_bundle(bundle_dir):
     """Verify a packaged plugin bundle against its integrity_manifest.json."""
     bundle_dir = Path(bundle_dir)
     expected_files, load_errs = _load_expected_manifest_files(bundle_dir)
-    if load_errs:
+    if load_errs or expected_files is None:
         return 1, load_errs
 
     violations = []

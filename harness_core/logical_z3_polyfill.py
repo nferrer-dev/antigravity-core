@@ -1145,7 +1145,7 @@ def _is_valid_vcgen_node(node, func_name):
     """Return True if node is allowed inside a VCGen target function."""
     if isinstance(node, _SAFE_FUNC_AST_TYPES):
         return True
-    if isinstance(node, ast.Call) and _is_safe_call_node(node):
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and _is_safe_call_node(node):
         return node.func.id != func_name
     return False
 
