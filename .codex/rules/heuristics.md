@@ -59,7 +59,7 @@ Curated heuristics adopted from the Antigravity SOP audit. Binding unless a more
 1. **Minimalist Abstraction**: Anti-over-engineering constraint — do not add features, refactor, or introduce abstractions beyond what the immediate task requires.
 2. **Data-Driven Completeness**: Ban lazy placeholders (e.g., "TODO: Implement here").
 3. **No Thinking in Code**: Ban using code comments or shell-script comments as reasoning scratchpads.
-4. **Memory Scope Filtering**: Never save raw code patterns, git history, or transient file paths to the Cortex vector DB — restrict memory strictly to user preferences, project deadlines, and feedback-loop results.
+4. **Memory Scope Filtering**: Never save raw code patterns, git history, or transient file paths to durable local Markdown notes or opt-in MCP memory servers — sanitize untrusted payloads and restrict durable lessons strictly to workspace invariants, user preferences, and verified feedback-loop results.
 
 ## Advanced Memory & Context Hygiene
 

@@ -183,7 +183,7 @@ REQUIRED_BRC_GUARD_RULES_BASE = (
     "subagent-message-injection-guard",
     "subagent-role-least-privilege",
     "subagent-taint-delegation-guard",
-    "cortex-memory-poisoning-guard",
+    "mcp-memory-poisoning-guard",
     "untrusted-web-memory-taint",
     "ssrf-local-metadata-url",
     "obfuscated-encoded-command",
@@ -800,8 +800,9 @@ def _validate_one_mcp_server(srv_name, cfg, label, name_re, allow_user_paths):
 
 def _validate_mcp_server_group(servers, label, name_re, allow_user_paths):
     violations = []
-    if "chiasmus" in servers:
-        violations.append("INV-2: %s: contains broken 'chiasmus' MCP server entry" % label)
+    for retired in ("chiasmus", "cortex"):
+        if retired in servers:
+            violations.append("INV-2: %s: contains retired '%s' MCP server entry" % (label, retired))
     for srv_name, cfg in servers.items():
         violations.extend(_validate_one_mcp_server(srv_name, cfg, label, name_re, allow_user_paths))
     return violations
@@ -1734,6 +1735,30 @@ def _parse_agents_hook_group(grp, ev_map, label, grouped_events, valid_events, h
     return total_t, violations
 
 
+def _entry_runs_ag_guard(entry):
+    """Return True if a hook entry invokes ag_guard.py."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+        return False
+    return any(isinstance(h, dict) and "ag_guard.py" in str(h.get("command", "")) for h in entry["hooks"])
+
+
+def _check_pretool_mcp_matcher(entries, label, required_tokens):
+    """Verify PreToolUse ag_guard.py matcher entries cover required MCP tokens."""
+    if not isinstance(entries, list):
+        return []
+    violations = []
+    for entry in entries:
+        if not _entry_runs_ag_guard(entry):
+            continue
+        matcher = str(entry.get("matcher") or "")
+        missing = [tok for tok in required_tokens if tok not in matcher]
+        if missing:
+            violations.append(
+                "INV-3: %s: PreToolUse ag_guard.py matcher missing %s" % (label, ", ".join(missing))
+            )
+    return violations
+
+
 def check_inv3_agents(
     root,
     hook_script_re,
@@ -1756,6 +1781,10 @@ def check_inv3_agents(
         dt, errs = _parse_agents_hook_group(grp, ev_map, label, grouped_events, valid_events, hook_script_re, refs)
         total_t += dt
         violations.extend(errs)
+        if isinstance(ev_map, dict):
+            violations.extend(
+                _check_pretool_mcp_matcher(ev_map.get("PreToolUse"), label, ("call_mcp_tool", "mcp_.*", "mcp__.*"))
+            )
     return violations + _finalize_ps1_hook_checks(root, _DOT_AG, label, total_t, 15, refs, req_brc, req_tel)
 
 
@@ -1832,6 +1861,7 @@ def check_inv3_claude(
     ]
     total_t, refs, ref_errs = _collect_claude_hook_refs(hooks_map, label, candidate_re, gate_re)
     violations.extend(ref_errs)
+    violations.extend(_check_pretool_mcp_matcher(hooks_map.get("PreToolUse"), label, ("mcp__.*",)))
     if total_t > 30:
         violations.append("INV-3: %s: total hook timeout %ds exceeds 30s cap" % (label, total_t))
     if not refs:

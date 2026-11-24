@@ -68,7 +68,7 @@ flowchart LR
     B -->|Public HTTPS URL| D["Write Taint Marker: scratch/.untrusted_web_taint.json"]
     D --> E{"Subsequent Tool Call in Tainted Session"}
     E -->|Shell curl/wget/iwr| F["FORCE_ASK / ASK / DENY: untrusted-web-egress-taint (RB-4)"]
-    E -->|Cortex store_memory / upsert_entity| G["FORCE_ASK / ASK / DENY: untrusted-web-memory-taint (RB-8)"]
+    E -->|MCP memory write e.g. store_memory / upsert_entity| G["FORCE_ASK / ASK / DENY: untrusted-web-memory-taint (RB-8)"]
     E -->|Spawning write-capable 'self' subagent| H["FORCE_ASK / ASK / DENY: subagent-taint-delegation-guard (RB-9)"]
     E -->|Writing external http(s) Markdown image ![]()| I["FORCE_ASK / ASK / DENY: untrusted-web-markdown-image-exfil (RB-18)"]
 ```
@@ -80,7 +80,7 @@ flowchart LR
 2. **Guarded Sinks (`RB-4`, `RB-8`, `RB-9`, `RB-18`)**: While
    `.untrusted_web_taint.json` is active, `ag_guard.py` intercepts:
     - Outbound shell network egress (`untrusted-web-egress-taint`).
-    - Persistent vector memory writes to `cortex` (`untrusted-web-memory-taint`).
+    - Persistent MCP memory writes (`untrusted-web-memory-taint`).
     - Spawning write-capable `TypeName: "self"` subagents that could launder
       taint (`subagent-taint-delegation-guard`).
     - Writing external `http(s)://` Markdown image tags (`![...](https://...)`)

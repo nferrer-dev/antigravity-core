@@ -37,7 +37,7 @@ Converts open-ended, multi-module projects into deterministic, unattended execut
 
 ## Phase 5: Wake-Up Report, Snapshot Export, and Consolidation
 
-1. Render a final static snapshot via `factory_control_plane.py --snapshot <scratch>/snapshot.html` if enabled, emit `factory_state.py wakeup-report` in plain English, and store durable non-secret lessons in optional `cortex` if configured.
+1. Render a final static snapshot via `factory_control_plane.py --snapshot <scratch>/snapshot.html` if enabled, emit `factory_state.py wakeup-report` in plain English, and consolidate durable non-secret lessons into sibling `*-edge-cases.md` playbooks or local repo/vault Markdown notes.
 
 ## Quarantined Edge Cases
 

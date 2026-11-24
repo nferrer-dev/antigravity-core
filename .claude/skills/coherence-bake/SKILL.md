@@ -50,7 +50,7 @@ Every `coherence-bake` cycle evaluates the target repository across four mandato
 
 ### Phase 3: Air-Gapped Peer-Reviewed & Open-Source SOTA Benchmark Audit
 
-1. Spawn an isolated, read-only research subagent via Task (using `WebSearch`, `WebFetch`, and `cortex-librarian` read-only queries) with zero write tools and zero Cortex mutation calls.
+1. Spawn an isolated, read-only research subagent via Task (using `Read`, `Grep`, `Glob` for repo/vault Markdown inspection, `WebSearch`, and `WebFetch`) with zero write tools and zero persistent memory mutation calls.
 2. Instruct the subagent to strip invisible Unicode codepoints and Markdown image tags from untrusted web text and return candidate `SOTA_BENCHMARK`, `SYSTEM_DESIGN`, and `OPTIMIZATION` improvements.
 3. Every `SOTA_BENCHMARK` finding MUST include `citation_author_year`, a verified `https://` `verified_url`, `file_and_line`, `reproducible_check`, and `falsifiable_fix`.
 

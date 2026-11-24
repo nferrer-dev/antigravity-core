@@ -13,9 +13,9 @@ When this skill triggers to vet a technical proposition or configuration change,
 - **Workflow Delegation**: You MUST immediately Read the sibling canonical debate skill at `.claude\skills\debate\SKILL.md` (relative to the repo root) and follow it exactly.
 - **Execution**: You act as the sole Parent Orchestrator for the entire flattened topology — there are no Sub-Orchestrators. Execute Phase 1 (Dynamic Ontology Discovery), spawn each shard's Proponent and Critic directly as parallel Task calls for Phase 2 (Concurrent Map-Reduce Debate), and run the Phase 3 Deterministic Empirical Survival Gate before any verdict.
 
-## 2. Adjudication & RAG Synthesis
+## 2. Adjudication & Scratchpad Synthesis
 
-- Once the map-reduce waves complete, execute Phase 4 (Vectorized RAG Memory): surviving arguments are recalled via `mcp__cortex__recall` from the isolated session namespace (or from the scratchpad survivors file if the `cortex` MCP server is not configured).
+- Once the map-reduce waves complete, execute Phase 4 (Ephemeral Scratchpad Synthesis): synthesize the surviving arguments directly from the consolidated survivors file at `<scratchpad>\debate\<session-id>\survivors.md`.
 - **Blind Argument Anonymization (`arXiv:2510.07517`):** Ensure retrieved shard arguments use neutral `Claim_A` / `Claim_B` envelopes (`{claim_id, empirical_gate_command, exit_code, file_and_line_evidence}`) stripped of `Proponent` / `Critic` role headers so the Hostile Adjudicator evaluates empirical proof rather than persona framing.
 - Spawn the Phase 5 Hostile Adjudicator to attack the surviving consensus and emit a `<RUBRIC_SCORE>` JSON block (`"stage"`, `"role"`, `"verdict"`, and `"criteria"` items with `"id"`, `"evidence"`, `"score"`) (`stage: 2`, `0..3` BARS with `"evidence"` before `"score"`) plus the terminal line — exactly `[VERDICT: APPROVE]` or `[VERDICT: REJECT]` with its one-paragraph causal justification — and the `PROCEED` or `REVISE` directive.
 - You MUST explicitly present the retrieved empirical causal chain and the final verdict to the user.

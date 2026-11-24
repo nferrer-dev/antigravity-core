@@ -207,9 +207,6 @@ jobs:
       - name: Run Stage 5 coherence bake whole-repo strict audit
         run: python .agents/skills/coherence-bake/scripts/coherence_bake_gate.py --audit-repo . --strict-tools
 
-      - name: Run Cortex ingest unit test suite
-        run: node --test .agents/tests/cortex_ingest.test.js
-
   supply-chain-and-bundle:
     needs: validate-and-test
     runs-on: ubuntu-latest

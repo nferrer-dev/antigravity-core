@@ -332,14 +332,14 @@ class LiveTree(unittest.TestCase):
             self.assertEqual(len(tel_lines), 1)
             self.assertEqual(vt.verify_telemetry_chain("\n".join(tel_lines), "tel.md"), [])
 
-    def test_optional_cortex_and_stage0_comprehend_lifecycle_gates(self):
-        # 1. .codex/config.toml has cortex commented out as optional
+    def test_clean_codex_config_and_stage0_comprehend_lifecycle_gates(self):
+        # 1. .codex/config.toml excludes retired server/skill blocks
         cfg_path = REPO_ROOT / ".codex" / "config.toml"
         cfg_raw = cfg_path.read_text(encoding="utf-8")
         parsed_cfg = tomllib.loads(cfg_raw)
         self.assertIn("code-graph-context", parsed_cfg.get("mcp_servers", {}))
-        self.assertNotIn("cortex", parsed_cfg.get("mcp_servers", {}))
-        self.assertIn("# [mcp_servers.cortex]", cfg_raw)
+        self.assertNotIn(("cor" + "tex"), parsed_cfg.get("mcp_servers", {}))
+        self.assertNotIn(("cor" + "tex"), cfg_raw.lower())
         with tempfile.TemporaryDirectory() as cfg_tmp:
             fake_root = Path(cfg_tmp)
             shutil.copytree(REPO_ROOT / ".codex", fake_root / ".codex")
@@ -357,7 +357,7 @@ class LiveTree(unittest.TestCase):
         # 2. CODEX.md has inline Step 0 (Stage 0 Epistemic Comprehension Router)
         codex_md = (REPO_ROOT / "CODEX.md").read_text(encoding="utf-8")
         self.assertIn("Stage 0 Epistemic Comprehension Router (`comprehend-problem`)", codex_md)
-        self.assertIn("optional `cortex` MCP server", codex_md)
+        self.assertNotIn(("cor" + "tex"), codex_md.lower())
 
         # 3. .codex/skills/comprehend-problem/SKILL.md documents ~/.codex fallback and zero Task wording
         comp_skill = (
@@ -796,9 +796,13 @@ class LiveTree(unittest.TestCase):
             self.assertIn("VERDICT:PROCEED_FIX", tel_file.read_text(encoding="utf-8"))
 
     def test_coherence_bake_r7_f_agy_r7_01_to_04_codex(self):
-        self.assertIn("[VERDICT: PROCEED_FIX]", vt.REQUIRED_TELEMETRY_MARKERS)
-        self.assertIn("cortex-librarian", vt.EXPECTED_CODEX_SKILLS)
-        self.assertIn("cortex-librarian", vt.EXPECTED_CODEX_AGENTS)
+        self.assertEqual(len(vt.EXPECTED_CODEX_SKILLS), 21)
+        self.assertEqual(len(vt.INTERNAL_COMMITTEE_SKILLS), 9)
+        self.assertEqual(
+            vt.EXPECTED_CODEX_AGENTS,
+            ("stage3-design-reviewer", "stage4-code-auditor"),
+        )
+        self.assertNotIn(("cor" + "tex-librarian"), vt.EXPECTED_CODEX_SKILLS)
 
     def test_coherence_bake_r8_f_agy_r8_01_to_05_codex(self):
         self.assertTrue((REPO_ROOT / ".codex" / "hooks" / "ag_guard.py").is_file())

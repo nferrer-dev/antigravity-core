@@ -38,7 +38,3 @@ Then run the `harness-scaffold` skill in the target repo to create `tests/`, the
   "args": ["-m", "chiasmus.mcp"]
 }
 ```
-
-## Graceful Degradation: cortex
-
-Two features (debate Phase 4 RAG synthesis and the `cortex-librarian` agent) use the local `cortex` MCP server. When that server is absent, both degrade gracefully: the debate synthesizes from its scratchpad survivors file instead of vector recall, and the librarian reports "Cortex offline, zero memories retrieved" rather than stalling or fabricating. No stage hard-fails on a missing cortex server.

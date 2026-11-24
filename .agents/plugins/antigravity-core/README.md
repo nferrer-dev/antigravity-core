@@ -14,7 +14,7 @@ To materialize a complete, self-contained plugin directory (with `"disabled": fa
 python .agents/scripts/package_plugin.py --output-dir <target-dir> --enable
 ```
 
-Repository-only build and maintenance scripts (`package_plugin.py`, `sync_global_config.py`, `cortex_ingest.js`) are intentionally excluded from the packaged bundle.
+Repository-only build and maintenance scripts (`package_plugin.py`, `sync_global_config.py`) are intentionally excluded from the packaged bundle.
 
 To run the built-in self-test:
 

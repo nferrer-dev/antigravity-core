@@ -11,10 +11,6 @@ command = "cgc"
 args = ["mcp", "start"]
 startup_timeout_sec = 20
 
-# Optional: uncomment if running a local Cortex vector memory server on port 8585
-# [mcp_servers.cortex]
-# url = "http://127.0.0.1:8585/mcp"
-
 # Optional: opt-in OpenTelemetry export targeting Arize Phoenix (:6006) or MLflow (:5000).
 # Port 3000 is reserved for the antigravity-remote-control sidecar.
 # [otel]
@@ -33,10 +29,6 @@ enabled = false
 
 [[skills.config]]
 path = ".agents/skills/comprehend-problem/SKILL.md"
-enabled = false
-
-[[skills.config]]
-path = ".agents/skills/cortex-librarian/SKILL.md"
 enabled = false
 
 [[skills.config]]

@@ -73,7 +73,6 @@ EXPECTED_CLAUDE_SKILLS = (
     "brainstorm-solutions",
     "coherence-bake",
     "comprehend-problem",
-    "cortex-librarian",
     "debate",
     "design-validate",
     "harness-scaffold",
@@ -93,7 +92,6 @@ EXPECTED_CLAUDE_SKILLS = (
     "technical-debate",
 )
 EXPECTED_CLAUDE_AGENTS = (
-    "cortex-librarian",
     "stage3-design-reviewer",
     "stage4-code-auditor",
 )

@@ -44,14 +44,14 @@ three-part formula:
 
 ### 2.2 Separating User Slash Workflows from Internal Subagent Rubrics
 
-Out of the 24 skills in `antigravity-core`, interactive orchestration
+Out of the 23 skills in `antigravity-core`, interactive orchestration
 workflows include `comprehend-problem`, `brainstorm-solutions`,
 `technical-debate`, `debate`, `design-validate`, `iterative-implement`,
 `coherence-bake`, `autonomous-factory`, `harness-scaffold`,
-`reverse-engineer-anything`, and `restart-phone-ui`, while **10
+`reverse-engineer-anything`, and `restart-phone-ui`, while **9
 are internal specialist rubrics** (`style-python`, `style-cpp`, `style-go`,
 `style-java`, `style-js`, `style-rust`, `markdown-style-expert`,
-`security-auditor`, `skill-evolve`, `cortex-librarian`).
+`security-auditor`, `skill-evolve`).
 
 To prevent internal subagent rubrics from cluttering the user's `/` slash menu
 while keeping them 100% discoverable in the agent's skill catalog:
@@ -152,8 +152,8 @@ five deterministic quarantine invariants (`RB-6`):
    requires an **ACE Curator Compaction Pass** that merges overlapping rules
    first.
 4. **Dual Pre-Flight Gate (`markdown-style-expert` + `security-auditor`)**:
-   Before any heuristic is written to `[skillname]-edge-cases.md` or stored in
-   Cortex vector memory, it must pass both `markdown-style-expert` (`1–2`
+   Before any heuristic is written to `[skillname]-edge-cases.md` or durable
+   Markdown notes, it must pass both `markdown-style-expert` (`1–2`
    sentence conciseness check) and `security-auditor` (verifying zero prompt
    injection or weakened security controls).
 
@@ -190,4 +190,4 @@ five deterministic quarantine invariants (`RB-6`):
 
 ### OpenAI Codex Skills (`.codex/skills/`, `agents/openai.yaml`, & `[[skills.config]]`)
 
-OpenAI Codex discovers all 22 portable `harness-nexus` skills under `.codex/skills/<name>/SKILL.md` (linked into `~/.codex/skills/<name>` via NTFS directory junctions while preserving `~/.codex/skills/.system`). All 10 `INTERNAL_COMMITTEE_SKILLS` include `agents/openai.yaml` with `policy.allow_implicit_invocation: false` so internal committee rubrics never trigger implicitly on user prompts, and [`.codex/config.toml`](../../.codex/config.toml) declares 24 explicit `[[skills.config]]` blocks (`enabled = false`) suppressing duplicate discovery of `.agents/skills/*` inside `antigravity-core`.
+OpenAI Codex discovers all 21 portable `harness-nexus` skills under `.codex/skills/<name>/SKILL.md` (linked into `~/.codex/skills/<name>` via NTFS directory junctions while preserving `~/.codex/skills/.system`). All 9 `INTERNAL_COMMITTEE_SKILLS` include `agents/openai.yaml` with `policy.allow_implicit_invocation: false` so internal committee rubrics never trigger implicitly on user prompts, and [`.codex/config.toml`](../../.codex/config.toml) declares 23 explicit `[[skills.config]]` blocks (`enabled = false`) suppressing duplicate discovery of `.agents/skills/*` inside `antigravity-core`.

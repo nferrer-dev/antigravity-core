@@ -57,7 +57,7 @@ pose a high blast-radius risk ([`arXiv:2505.23643`](https://arxiv.org/abs/2505.2
    Author `sidecar.json` with `"enabled": false` first, execute the workflow
    once interactively to observe the exact tool calls required, and populate
    `agent_permissions.access_grants` with narrow, explicit grants
-   (`read_file(/abs/path)`, `mcp(cortex/recall)`). **Never grant wildcard
+   (`read_file(/abs/path)`, `mcp(code-graph-context/find_code)`). **Never grant wildcard
    permissions (`command(*)`, `read_file(*)`, `mcp(*)`) to an unattended
    automation.**
 

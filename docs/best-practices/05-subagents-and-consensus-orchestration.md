@@ -45,9 +45,8 @@ for interactive user approval until the 3-minute `schedule` timer expires.
   restricting committee subagents to pure read-only inspection (`view_file`,
   `grep_search`, `find_by_name`).
 - **Claude Code ([`.claude/agents/*.md`](../../.claude/agents/))**:
-  All 3 auditor/reviewer manifests
-  ([`cortex-librarian.md`](../../.claude/agents/cortex-librarian.md),
-  [`stage3-design-reviewer.md`](../../.claude/agents/stage3-design-reviewer.md),
+  Both auditor/reviewer manifests
+  ([`stage3-design-reviewer.md`](../../.claude/agents/stage3-design-reviewer.md)
   and [`stage4-code-auditor.md`](../../.claude/agents/stage4-code-auditor.md))
   declare `tools: Read, Grep, Glob` and `disallowedTools: Write, Edit, MultiEdit, Bash, NotebookEdit`, while write-capable coding subagents execute in isolated git worktrees (`isolation: worktree`).
 
@@ -62,7 +61,7 @@ runtime delegation guards on `invoke_subagent` and `send_message`:
    `invoke_subagent` call that attempts to spawn a read-only reviewer or
    explorer role (`Style Expert`, `Security Auditor`, `Code Health Agent`,
    `Idea Skeptic`, `System Architect`, `Requirements Engineer`,
-   `Scope Reviewer`, `Cortex Librarian`, `Codebase Explorer`) with write-capable
+   `Scope Reviewer`, `Codebase Explorer`) with write-capable
    `TypeName: "self"`.
 2. **`subagent-taint-delegation-guard` (`RB-9`)**: Requires human confirmation
    (`force_ask`) if a web-tainted parent session (`scratch/.untrusted_web_taint.json`)
@@ -156,7 +155,7 @@ rejects:
 
 ### 4.3 OpenAI Codex Declarative Subagents (`.codex/agents/*.toml`)
 
-OpenAI Codex defines custom subagents in [`.codex/agents/stage3-design-reviewer.toml`](../../.codex/agents/stage3-design-reviewer.toml), [`.codex/agents/stage4-code-auditor.toml`](../../.codex/agents/stage4-code-auditor.toml), and [`.codex/agents/cortex-librarian.toml`](../../.codex/agents/cortex-librarian.toml). Each TOML manifest places top-level `name`, `description`, `sandbox_mode = "read-only"`, and `developer_instructions` strictly before the `[features]` table (`shell_tool = false`, `request_permissions_tool = false`), ensuring read-only committee reviewers cannot execute shell commands or trigger interactive permission prompts when invoked via `spawn_agent`, `send_input`, `wait_agent`, and `close_agent`.
+OpenAI Codex defines custom subagents in [`.codex/agents/stage3-design-reviewer.toml`](../../.codex/agents/stage3-design-reviewer.toml) and [`.codex/agents/stage4-code-auditor.toml`](../../.codex/agents/stage4-code-auditor.toml). Each TOML manifest places top-level `name`, `description`, `sandbox_mode = "read-only"`, and `developer_instructions` strictly before the `[features]` table (`shell_tool = false`, `request_permissions_tool = false`), ensuring read-only committee reviewers cannot execute shell commands or trigger interactive permission prompts when invoked via `spawn_agent`, `send_input`, `wait_agent`, and `close_agent`.
 
 ---
 

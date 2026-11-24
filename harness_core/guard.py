@@ -9,7 +9,9 @@ import os
 import re
 import sys
 
-_SHELL_TOOLS = frozenset({"run_command", "Bash", "PowerShell", "exec_command", "shell_command", "shell", "command"})
+_SHELL_TOOLS = frozenset({
+    "run_command", "execute_command", "Bash", "PowerShell", "exec_command", "shell_command", "shell", "command",
+})
 _MUTATE_TOOLS = frozenset({
     "write_to_file", "write_file", "replace_file_content", "multi_replace_file_content",
     "edit_file", "Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch",
@@ -55,13 +57,13 @@ _IMPL_PLAN_PAT = r"(?i)(?:^|[\\/])implementation_plan\.md$"
 _CANDIDATE_PATH_PAT = r"(?i)(?:^|[\\/])candidate_solutions\.md$"
 _STAGE1_LENSES = ("radical innovator", "enterprise minimalist", "security paranoiac")
 _READONLY_SUBAGENT_TYPES = frozenset({
-    "stage3-design-reviewer", "stage4-code-auditor", "cortex-librarian", "explorer", "research",
+    "stage3-design-reviewer", "stage4-code-auditor", "explorer", "research",
 })
 _LEAST_PRIV_ROLE_PAT = (
     r"(?i)\b(?:security\s*auditor|style\s*expert|markdown\s*style\s*expert|"
     r"code\s*health\s*agent|performance\s*profiler|idea\s*skeptic|system\s*architect|"
-    r"requirements\s*engineer|scope\s*reviewer|cortex\s*librarian|codebase\s*explorer|"
-    r"stage3-design-reviewer|stage4-code-auditor|cortex-librarian|markdown-style-expert|"
+    r"requirements\s*engineer|scope\s*reviewer|codebase\s*explorer|"
+    r"stage3-design-reviewer|stage4-code-auditor|markdown-style-expert|"
     r"explorer|research)\b"
 )
 _MUTATE_INTENT_PAT = (
@@ -223,6 +225,10 @@ def _first_exact_str(mapping: dict, *keys: str) -> str:
 def _extract_paths_and_texts(args: dict) -> tuple[list[str], list[str], bool]:
     """Collect target paths, written strings, and mutating patch flags from tool args."""
     paths = _collect_str_args(args, _PATH_ARG_KEYS, strip_vals=True)
+    for nested_key in ("Arguments", "arguments"):
+        nested = args.get(nested_key)
+        if isinstance(nested, dict):
+            paths.extend(_collect_str_args(nested, _PATH_ARG_KEYS, strip_vals=True))
     texts = _collect_str_args(args, _TEXT_ARG_KEYS, strip_vals=False)
     texts.extend(_extract_chunk_texts(args))
     patch_raw = _first_exact_str(args, "patch", "input", "command")
@@ -244,9 +250,9 @@ def _extract_task_input_cmd(tool: str, args: dict) -> str:
     return ""
 
 
-def _extract_shell_cmd(tool: str, args: dict, has_v4a: bool) -> str:
+def _extract_shell_cmd(tool: str, args: dict) -> str:
     """Return shell command string for command-execution tool calls."""
-    if tool in _SHELL_TOOLS or not has_v4a:
+    if tool in _SHELL_TOOLS:
         cmd = _first_exact_str(args, "CommandLine", "command", "cmd", "script")
         if cmd:
             return cmd
@@ -271,7 +277,7 @@ def _extract_ctx(payload: dict, harness: str) -> dict:
         "paths": paths,
         "texts": texts,
         "has_v4a": has_v4a,
-        "cmd": _extract_shell_cmd(tool, args, has_v4a),
+        "cmd": _extract_shell_cmd(tool, args),
         "url": _first_str(args, "Url", "url"),
     }
 
@@ -573,35 +579,146 @@ def _has_prompt_injection(text: str) -> bool:
     return any(_rx_search(p, text or "") for p in _INJECTION_PATS)
 
 
-_CORTEX_MUT_TOOLS = frozenset({
+_MEMORY_MUT_TOOLS = frozenset({
     "store_memory",
     "upsert_entity",
     "create_relation",
     "store_procedure",
     "import_memories",
+    "save_memory",
+    "add_memory",
+    "update_memory",
+    "upsert_memory",
+    "write_memory",
+    "record_memory",
+    "ingest_memory",
+    "remember",
+    "create_entities",
+    "create_relations",
+    "add_observations",
+    "add_episode",
+    "store_fact",
+    "upsert_fact",
 })
-_MCP_CORTEX_PREFIX_PAT = r"^(?:mcp__cortex__|mcp_cortex_)(.+)$"
+_MEMORY_READ_PREFIXES = (
+    "get_", "read_", "list_", "search_", "query_", "find_",
+    "fetch_", "recall", "retrieve_", "open_", "inspect_", "check_",
+)
+_EXEMPT_MEMORY_SERVERS = frozenset({"code-graph-context"})
+_MCP_DBL_PREFIX_PAT = r"^mcp__(.+?)__(.+)$"
+_MEMORY_MUT_PAT = (
+    r"^(?:(?:store|save|add|update|upsert|write|record|ingest|import|create|"
+    r"append|insert|put|set|edit|patch|modify|memorize|remember)_[a-z0-9_]*"
+    r"(?:memor(?:y|ies)|fact|facts|entit(?:y|ies)|relation(?:s|ship|ships)?|"
+    r"observation|observations|episode|episodes|procedure|procedures|"
+    r"knowledge|kg|belief|beliefs)(?:_|$)|memorize$)"
+)
+_MEMORY_TAG_PAT = (
+    r"(?i)(?:\[(?:GLOBAL\s+)?VERDICT\s*:|"
+    r"</?(?:RUBRIC_SCORE|REJECTION_EVIDENCE|SYSTEM_MESSAGE|BLAST_RADIUS)\b[^>]*>)"
+)
+_INVISIBLE_UNICODE_PAT = r"[\u200b-\u200d\u202a-\u202e\u2060-\u2069\ufeff\U000e0000-\U000e007f]"
 
 
-def _is_cortex_mut_call(ctx: dict) -> bool:
-    """Return True if tool call targets a mutating Cortex MCP memory operation."""
-    m = _rx_search(_MCP_CORTEX_PREFIX_PAT, ctx["tool"])
-    if m is not None:
-        return m.group(1).lower() in _CORTEX_MUT_TOOLS
-    if str(ctx["args"].get("ServerName") or "").lower() == "cortex":
-        return str(ctx["args"].get("ToolName") or "").lower() in _CORTEX_MUT_TOOLS
+def _iter_arg_strings(obj) -> list[str]:
+    """Recursively collect decoded string keys and values from MCP args."""
+    out: list[str] = []
+    stack: list = [obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            out.append(cur)
+        elif isinstance(cur, dict):
+            stack.extend(cur.values())
+            stack.extend(k for k in cur.keys() if isinstance(k, str))
+        elif isinstance(cur, (list, tuple)):
+            stack.extend(cur)
+    return out
+
+
+def _matches_memory_mut_op(op: str) -> bool:
+    """Return True if MCP tool operation name matches a persistent-memory mutation."""
+    return op in _MEMORY_MUT_TOOLS or _rx_search(_MEMORY_MUT_PAT, op) is not None
+
+
+def _iter_sgl_mcp_splits(tool: str) -> list[tuple[str, str]]:
+    """Return candidate (server, op) splits for single-underscore mcp_<srv>_<op> names."""
+    if not tool.startswith("mcp_") or tool.startswith("mcp__"):
+        return []
+    rest = tool[4:].lower()
+    return [
+        (rest[:idx], rest[idx + 1 :])
+        for idx, ch in enumerate(rest)
+        if ch == "_" and 0 < idx < len(rest) - 1
+    ]
+
+
+def _is_exempt_memory_server(srv: str) -> bool:
+    """Return True if MCP server name matches an exempt code-graph server."""
+    return srv in _EXEMPT_MEMORY_SERVERS or srv.replace("_", "-") in _EXEMPT_MEMORY_SERVERS
+
+
+def _is_sgl_mcp_memory_mut(tool: str) -> bool:
+    """Evaluate ambiguous mcp_<srv>_<op> splits fail-closed against read/exempt overrides."""
+    for cand_srv, cand_op in _iter_sgl_mcp_splits(tool):
+        if _is_exempt_memory_server(cand_srv) or cand_op.startswith(_MEMORY_READ_PREFIXES):
+            return False
+        if _matches_memory_mut_op(cand_op):
+            return True
     return False
 
 
-def _check_cortex(ctx: dict, is_tainted: bool) -> tuple[str, str, str] | None:
-    """Enforce cortex-memory-poisoning-guard and untrusted-web-memory-taint."""
-    if not _is_cortex_mut_call(ctx):
+def _extract_mcp_server_and_tool(ctx: dict) -> tuple[str, str]:
+    """Extract lowercase (server_name, tool_name) for call_mcp_tool and mcp__* calls."""
+    tool = ctx["tool"]
+    if tool == "call_mcp_tool":
+        srv = str(ctx["args"].get("ServerName") or "").strip().lower()
+        op = str(ctx["args"].get("ToolName") or "").strip().lower()
+        return srv, op
+    m = _rx_search(_MCP_DBL_PREFIX_PAT, tool)
+    if m is not None:
+        return m.group(1).lower(), m.group(2).lower()
+    return "", ""
+
+
+def _is_mcp_memory_mut_call(ctx: dict) -> bool:
+    """Return True if tool call mutates an MCP persistent-memory store."""
+    tool = ctx["tool"]
+    if tool.startswith("mcp_") and not tool.startswith("mcp__"):
+        return _is_sgl_mcp_memory_mut(tool)
+    srv, op = _extract_mcp_server_and_tool(ctx)
+    if not op or _is_exempt_memory_server(srv) or op.startswith(_MEMORY_READ_PREFIXES):
+        return False
+    return _matches_memory_mut_op(op)
+
+
+def _has_poisoned_memory_payload(blob: str) -> bool:
+    """Return True if decoded MCP memory text contains injection, secrets, tags, or hidden Unicode."""
+    return (
+        _has_prompt_injection(blob)
+        or _rx_search(_INLINE_SECRET_PAT, blob) is not None
+        or _rx_search(_MEMORY_TAG_PAT, blob) is not None
+        or _rx_search(_INVISIBLE_UNICODE_PAT, blob) is not None
+    )
+
+
+def _check_mcp_memory(ctx: dict, is_tainted: bool) -> tuple[str, str, str] | None:
+    """Enforce mcp-memory-poisoning-guard and untrusted-web-memory-taint."""
+    if not _is_mcp_memory_mut_call(ctx):
         return None
-    blob = json.dumps(ctx["args"], ensure_ascii=False)
-    if _has_prompt_injection(blob) or _rx_search(_INLINE_SECRET_PAT, blob) or re.search(r"(?i)\[VERDICT:", blob):
-        return ("deny", "cortex-memory-poisoning-guard", "Blocked prompt injection or verdict/secret token in Cortex mutation")
+    blob = "\n".join(_iter_arg_strings(ctx["args"]))
+    if _has_poisoned_memory_payload(blob):
+        return (
+            "deny",
+            "mcp-memory-poisoning-guard",
+            "Blocked prompt injection, forged gate tag, secret, or hidden Unicode in MCP memory mutation",
+        )
     if is_tainted:
-        return ("force_ask", "untrusted-web-memory-taint", "Cortex mutation requires confirmation during web-tainted session")
+        return (
+            "force_ask",
+            "untrusted-web-memory-taint",
+            "MCP memory mutation requires confirmation during web-tainted session",
+        )
     return None
 
 
@@ -1098,7 +1215,7 @@ def _evaluate_pretool(ctx: dict) -> tuple[str, str, str, str]:
         _check_self_tampering(ctx),
         _check_generated_write(ctx),
         _check_stage_gates(ctx),
-        _check_cortex(ctx, is_tainted),
+        _check_mcp_memory(ctx, is_tainted),
         _check_subagent_and_schedule(ctx, is_tainted),
         _check_rubric_and_exfil(ctx, is_tainted),
         _check_url_fetch(ctx),

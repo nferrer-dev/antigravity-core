@@ -112,7 +112,7 @@ synchronizes both **Google Antigravity (`~/.gemini`)** and **Claude Code
 | **`~/.gemini/config/skills` & `~/.claude/skills/<name>`** | Directory junction (`_winapi.CreateJunction`) to `.agents/skills` and per-skill junctions to `.claude/skills/<name>`. | Uses `os.path.lexists` before `_winapi.CreateJunction` to prevent `WinError 183` on repeated `--apply` runs while preserving user-created custom skills. |
 | **`~/.claude/rules/*.md`, `agents/*.md`, `hooks/*.py`, `harness_core/`** | Per-file canonical sync with path-variable rewriting (`$CLAUDE_PROJECT_DIR/.claude/hooks` -> `~/.claude/hooks`) and unconditional `harness_core/` vendoring. | Preserves unmanaged user agents/rules in `~/.claude/`. |
 | **`~/.claude/settings.json`** | Structural JSON hook upsert across `PreToolUse`, `Stop`, and `SubagentStop`. | Preserves all user top-level settings (`skipWorkflowUsageWarning`, etc.) and deduplicates hook entries by script basename. |
-| **`~/.claude.json` (`mcpServers`)** | Non-destructive key-level upsert (`check_or_sync_claude_mcp`) for `cortex`, `code-graph-context`, and `rea`. | Preserves existing user MCP servers (`http` or `stdio`) and scans only managed core entries for credential leaks. |
+| **`~/.claude.json` (`mcpServers`)** | Non-destructive key-level upsert (`check_or_sync_claude_mcp`) for `code-graph-context` and `rea`. | Preserves existing user MCP servers (`http` or `stdio`) and scans only managed core entries for credential leaks. |
 
 ---
 

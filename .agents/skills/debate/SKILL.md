@@ -1,6 +1,6 @@
 ---
 name: debate
-description: The canonical Level 4 Map-Reduce orchestration engine for harness-nexus executing Concurrent Hierarchical Map-Reduce technical debates with Dynamic Ontology Discovery, Deterministic Empirical Survival, and Vectorized RAG Memory isolation. Use when delegated by technical-debate (Stage 2) or design-validate (Stage 3). Do not invoke for Stage 4 code diffs.
+description: The canonical Level 4 Map-Reduce orchestration engine for harness-nexus executing Concurrent Hierarchical Map-Reduce technical debates with Dynamic Ontology Discovery, Deterministic Empirical Survival, and Ephemeral Scratchpad Synthesis. Use when delegated by technical-debate (Stage 2) or design-validate (Stage 3). Do not invoke for Stage 4 code diffs.
 ---
 
 # Canonical Debate Engine (Level 4 Orchestration)
@@ -32,22 +32,21 @@ Subjective LLM scoring is strictly banned to prevent infinite hallucination loop
 2. **Execution-Grounded Rejection Gate (VeriHarness):** Any `[VERDICT: REJECT]` issued by a Critic or Adjudicator MUST include a `<REJECTION_EVIDENCE>` block with `FILE_AND_LINE`, `REPRODUCIBLE_CHECK`, and `FALSIFIABLE_FIX`.
 3. **Fail-Closed Pruning:** If an argument fails the empirical gate or lacks `<REJECTION_EVIDENCE>`, it is deterministically rejected. Only mathematically sound, empirically verified arguments survive.
 
-### 3. Phase 3: Vectorized RAG Memory (State Isolation)
+### 3. Phase 3: Ephemeral Scratchpad Synthesis (State Isolation)
 
-1. **Native Integration & `SQLITE_BUSY` Retry:** Sub-Orchestrators MUST first read the lazy MCP tool schema (`mcp/cortex/store_memory.json`) via `view_file` and commit their verified arguments and PoC outputs directly to the **`cortex` MCP server**, retrying with brief backoff if concurrent shard writes encounter `SQLITE_BUSY`.
-2. **Session-ID Namespace Bounding:** To prevent concurrent cross-talk between shards, all RAG ingestion via `store_memory` MUST be heavily tagged with a unique session ID tied strictly to that active workflow instance.
-3. **Synthesis via Retrieval:** The Hostile Adjudicator MUST NOT read a monolithic text transcript. It MUST invoke `recall` on the `cortex` server to query the isolated shard arguments.
-4. **Graceful Degradation (Optional Cortex Server):** If the `cortex` MCP server is not configured or is offline, skip vector ingestion without failing the debate: write the surviving shard arguments to `<appDataDir>\brain\<conversation-id>\scratch\debate\<session-id>\survivors.md` and synthesize directly from that file.
-5. **Blind Argument Anonymization & Canonical Digest Ordering (`arXiv:2510.07517`, `arXiv:2505.19477`, `arXiv:2406.07791`):** Before ingesting shard arguments via `store_memory` or presenting them to the Hostile Adjudicator, Sub-Orchestrators MUST strip persona role labels (`Proponent`, `Critic`, `Radical Innovator`, `Enterprise Minimalist`, `Security Paranoiac`), sort surviving claims by the lexicographical SHA-256 digest of their normalized `{empirical_gate_command, exit_code, file_and_line_evidence}` payload (so `Proponent` is never deterministically placed in slot 1), and re-key each claim as neutral `Claim_A` / `Claim_B` (`Claim_1` / `Claim_2`) envelopes. When two claims have identical empirical exit codes, the Hostile Adjudicator MUST verify verdict consistency across both `(Claim_A, Claim_B)` and `(Claim_B, Claim_A)` orderings.
+1. **Ephemeral Scratchpad Staging:** Sub-Orchestrators write verified surviving arguments and PoC outputs directly to `<appDataDir>\brain\<conversation-id>\scratch\debate\<session-id>\survivors.md` (one scoped section per shard).
+2. **Session-ID Path Bounding:** To prevent concurrent cross-talk between shards or debates, all surviving outputs are isolated under a unique `<session-id>` directory tied strictly to that active workflow instance.
+3. **Synthesis via Scratchpad Retrieval:** The Hostile Adjudicator MUST NOT read a monolithic text transcript. It reads only `<appDataDir>\brain\<conversation-id>\scratch\debate\<session-id>\survivors.md` via `view_file` to synthesize the isolated shard arguments.
+4. **Blind Argument Anonymization & Canonical Digest Ordering (`arXiv:2510.07517`, `arXiv:2505.19477`, `arXiv:2406.07791`):** Before writing `survivors.md` for the Hostile Adjudicator, Sub-Orchestrators MUST strip persona role labels (`Proponent`, `Critic`, `Radical Innovator`, `Enterprise Minimalist`, `Security Paranoiac`), sort surviving claims by the lexicographical SHA-256 digest of their normalized `{empirical_gate_command, exit_code, file_and_line_evidence}` payload (so `Proponent` is never deterministically placed in slot 1), and re-key each claim as neutral `Claim_A` / `Claim_B` (`Claim_1` / `Claim_2`) envelopes. When two claims have identical empirical exit codes, the Hostile Adjudicator MUST verify verdict consistency across both `(Claim_A, Claim_B)` and `(Claim_B, Claim_A)` orderings.
 
 ## Resource Cleanup (Anti-Leak Protocol)
-To prevent system instability and memory leaks, the Parent Orchestrator MUST explicitly kill all spawned entities once their arguments are ingested or if the debate loop is aborted.
+To prevent system instability and memory leaks, the Parent Orchestrator MUST explicitly kill all spawned entities once their arguments are written to `survivors.md` or if the debate loop is aborted.
 1. **Subagent Sweeps:** Immediately after adopting the Hostile Adjudicator role (or upon a premature halt), use the `manage_subagents` tool with the `kill` action, passing the `ConversationIds` of ALL spawned Explorers, Sub-Orchestrators, Proponents, and Critics.
 2. **Background Task Sweeps:** Use `manage_task` with the `list` action to identify any lingering timeout tasks (e.g., from `schedule`), server mocks, or PoC spikes, and explicitly `kill` them.
 3. **Timeout & Deadlock Fallback:** If a Sub-Orchestrator shard times out (e.g., hitting the 3-minute limit), you MUST still execute this global kill sweep of subagents and tasks to free resources before synthesizing the final verdict.
 
 ## Final Output Structure
-The Parent (acting as Hostile Adjudicator) synthesizes the retrieved vectors and outputs a highly distilled summary containing:
+The Parent (acting as Hostile Adjudicator) synthesizes the anonymized arguments from `survivors.md` and outputs a highly distilled summary containing:
 1. **Global Verdict & `<RUBRIC_SCORE>`** (`[GLOBAL VERDICT: PROCEED]` or `[GLOBAL VERDICT: REJECT]` accompanied by a `<RUBRIC_SCORE>` JSON block (`"stage"`, `"role"`, `"verdict"`, and `"criteria"` items with `"id"`, `"evidence"`, `"score"`) with `"evidence"` before `"score"`, `min_score >= 2`, and `total_score >= threshold` on `PROCEED`)
 2. **Retrieved Empirical Causal Chain** (citing the specific compiler/PoC successes that defeated the rebuttals)
 3. **Mathematical Dependency Map** (proving zero blind spots)

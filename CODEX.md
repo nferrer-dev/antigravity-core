@@ -52,7 +52,7 @@ OpenAI Codex sessions operating on non-Codex tasks MUST treat other harness dire
 4. **Stage 4 Iterative-Implement Loop (`iterative-implement`)**:
    - **Bounded Pre-Flight Gate**: Run the project's linter and unit test suite on modified files ONCE before invoking the Stage 4 committee (no unmanaged test-and-fix loops).
    - **Context-Dependent Roster**: Spawn read-only `stage4-code-auditor` subagents passing only the git diff and file paths: Language-Specific Style Expert (`style-python`, `style-js`, `style-go`, `style-cpp`, `style-java`, `style-rust` + companion `*-edge-cases.md`), `security-auditor` (for auth/crypto/inputs/network/hooks), Performance Profiler (for hot loops/pipelines), and `markdown-style-expert` (for Markdown/docs).
-   - **Self-Evolution (`skill-evolve`)**: When a rejection or BRC yield stems from a missing skill heuristic, update the relevant `*-edge-cases.md` file (respecting the 150-line / 10-bullet ACE cap) and store the lesson via `mcp__cortex__store_memory` (when the optional `cortex` MCP server is configured).
+   - **Self-Evolution (`skill-evolve`)**: When a rejection or BRC yield stems from a missing skill heuristic, update the relevant `*-edge-cases.md` file cleanly (respecting the 150-line / 10-bullet ACE cap) or promote durable workspace facts to repo/Obsidian Markdown.
 
 ## Agentic Test-Driven Development (TDD) & No Code Without Design Artifact
 
@@ -106,4 +106,4 @@ The core invariants above are self-contained in this file; deep-dive reference m
 - **blast-radius** — Blast Radius Containment (`<BLAST_RADIUS>` XML audit), Starlark `.rules` policies, and `ag_guard.py` defense-in-depth guards.
 - **telemetry** — Causal Telemetry schema, SHA-256 rolling hash chain (`[chain:<8hex>]`), and centralized trace routing.
 - **context-and-isolation** — Minimal Viable Context (`<= 200`-line cap), git-worktree sandboxing, BOM-free patch transfer, and checkpointing.
-- **heuristics** — Operational, tool, workflow, and memory hygiene (port cleanup, non-interactive git flags, and Cortex memory sanitization).
+- **heuristics** — Operational, tool, workflow, and memory hygiene (port cleanup, non-interactive git flags, and persistent MCP memory sanitization).

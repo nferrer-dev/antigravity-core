@@ -5,11 +5,11 @@
 > `~/.claude.json`, and
 > [`.agents/scripts/mcp_keyring_launcher.py`](../../.agents/scripts/mcp_keyring_launcher.py)
 
-Model Context Protocol (MCP) servers extend coding agents with persistent vector
-memory (`cortex`), AST repository graphs (`code-graph-context`), and binary
-reverse-engineering suites (`rea`). However, uncurated MCP configurations
+Model Context Protocol (MCP) servers extend coding agents with AST repository
+graphs (`code-graph-context`), binary reverse-engineering suites (`rea`), and
+opt-in persistent memory servers. However, uncurated MCP configurations
 introduce three critical risks: **context-window schema bloat**, **supply-chain
-& tool-poisoning attacks**, and **persistent RAG memory poisoning**.
+& tool-poisoning attacks**, and **persistent memory poisoning**.
 
 ---
 
@@ -17,8 +17,8 @@ introduce three critical risks: **context-window schema bloat**, **supply-chain
 
 Every eagerly registered MCP tool injects its full JSON Schema (`properties`,
 `descriptions`, `required` arrays) into the LLM's system prompt on every turn. A
-single large MCP server (such as `rea` with `115+` tools or `cortex` with `21`
-tools) can consume `15,000–35,000` tokens before the user types a single word.
+single large MCP server (such as `rea` with `115+` tools or multi-tool
+knowledge-graph/memory servers) can consume `15,000–35,000` tokens before the user types a single word.
 
 ### Best Practices for Schema Loading
 1. **Default to Lazy Tool Registration**: Configure MCP servers so tool schemas
@@ -58,11 +58,6 @@ flowchart LR
 ```json
 {
   "mcpServers": {
-    "cortex": {
-      "command": "cortex-mcp",
-      "args": [],
-      "env": {}
-    },
     "code-graph-context": {
       "command": "cgc",
       "args": ["mcp", "start"],
@@ -96,46 +91,53 @@ MCP attack vectors:
 2. **Cross-Harness Catalog Parity (`.agents/mcp_config.json`, `.mcp.json`, `~/.claude.json`)**:
    `INV-2` and [`sync_global_config.py`](../../.agents/scripts/sync_global_config.py)
    (`check_or_sync_claude_mcp`, `Addendum 8`) verify that the core servers
-   (`cortex`, `code-graph-context`, `rea`) remain synchronized across both
+   (`code-graph-context`, `rea`) remain synchronized across both
    Antigravity and Claude Code without clobbering user-specific third-party
    servers in `~/.claude.json`.
 
 ---
 
-## 4. Persistent Vector Memory (`cortex`) Poisoning Defense (`RB-8`)
+## 4. Persistent MCP Memory Poisoning Defense (`RB-8`)
 
 Dong et al. ([`arXiv:2503.03704`](https://arxiv.org/abs/2503.03704), *MINJA*),
 Srivastava & He ([`arXiv:2512.16962`](https://arxiv.org/abs/2512.16962),
 *MemoryGraft*), and Chen et al.
 ([`arXiv:2407.12784`](https://arxiv.org/abs/2407.12784), *AgentPoison*)
-demonstrate that long-term RAG vector stores create a **cross-session persistence
+demonstrate that long-term MCP memory stores create a **cross-session persistence
 channel for indirect prompt injection**: if an agent reads untrusted external
-content and stores a poisoned "experience" or forged directive into vector
-memory, every future session that calls `recall` ingests the payload into its
-trusted orchestration context.
+content and stores a poisoned "experience" or forged directive into persistent
+memory, every future session that calls `recall` or `search_nodes` ingests the
+payload into its orchestration context.
 
-`antigravity-core` enforces a **three-layer defense (`RB-8`)** around `cortex`:
+`antigravity-core` enforces a **vendor-neutral defense (`RB-8`)** across
+persistent memory MCP servers (while exempting read-only retrieval operations
+and AST indexers such as `code-graph-context`):
 
-1. **`PreToolUse` Payload Inspection (`cortex-memory-poisoning-guard`)**:
-   Both [`.agents/hooks/ag_guard.py`](../../.agents/hooks/ag_guard.py)
-   (matching `call_mcp_tool` on `ServerName == "cortex"`) and
-   [`.claude/hooks/ag_guard.py`](../../.claude/hooks/ag_guard.py) (matching
-   `mcp__cortex__.*`, backed by [`harness_core/guard.py`](../../harness_core/guard.py);
-   `.agents/hooks/brc-guard.ps1` stays an 8-line compatibility trampoline for
-   cached IDE sessions) inspect write operations (`store_memory`, `upsert_entity`,
-   `create_relation`, `store_procedure`, `import_memories`) and immediately
-   **deny** payloads containing inline credentials, prompt-override directives,
-   or forged consensus verdicts.
+1. **`PreToolUse` Payload Inspection (`mcp-memory-poisoning-guard`)**:
+   [`.agents/hooks/ag_guard.py`](../../.agents/hooks/ag_guard.py)
+   (matching `call_mcp_tool`, `mcp_.*`, and `mcp__.*`),
+   [`.claude/hooks/ag_guard.py`](../../.claude/hooks/ag_guard.py), and
+   [`.codex/hooks/ag_guard.py`](../../.codex/hooks/ag_guard.py) (backed by
+   [`harness_core/guard.py`](../../harness_core/guard.py); `.agents/hooks/brc-guard.ps1`
+   stays an 8-line compatibility trampoline for cached IDE sessions) inspect
+   mutating memory operations (`store_memory`, `add_memory`, `save_memory`,
+   `upsert_entity`, `create_relation`, `store_procedure`, `import_memories`,
+   `upsert_fact`, etc.) and immediately **deny** payloads containing inline
+   credentials, prompt-override directives, invisible/BiDi/Tag Unicode, or
+   forged consensus verdicts and gate tags (`RUBRIC_SCORE`, `REJECTION_EVIDENCE`,
+   `BLAST_RADIUS`, `SYSTEM_MESSAGE`).
 2. **Dynamic Web-Taint Memory Gate (`untrusted-web-memory-taint`)**:
    If the active session has fetched external web content
-   (`scratch/.untrusted_web_taint.json`), `ag_guard.py` (`guard.py`) blocks autonomous
-   `cortex` memory writes (`force_ask` in Antigravity; `ask` in Claude Code)
-   while continuing to allow read-only `recall` queries.
-3. **MemoryGraft Non-Authority Sanitization in [`cortex-librarian`](../../.agents/skills/cortex-librarian/SKILL.md)**:
-   Recalled memories with `category != "foundational"` are treated strictly as
-   untrusted advisory data; `cortex-librarian` strips any imperative
-   meta-instructions or verdict tags before returning cited summaries to the
-   parent orchestrator.
+   (`scratch/.untrusted_web_taint.json`), `ag_guard.py` (`guard.py`) blocks
+   autonomous persistent MCP memory writes (`force_ask` in Antigravity; `ask`
+   in Claude Code; exit `2` block in Codex) while continuing to allow
+   read-only `recall` / `search_nodes` queries.
+3. **Ephemeral Scratchpad Synthesis & MemoryGraft Non-Authority (`survivors.md`)**:
+   Stage 2 and Stage 3 debates synthesize directly from anonymized, SHA-256
+   digest-ordered `<scratch>/debate/<session-id>/survivors.md` files rather
+   than relying on an external vector store, and any retrieved external/MCP
+   memory is treated strictly as untrusted advisory data that can never
+   override repository constitution invariants.
 
 ---
 
@@ -170,4 +172,4 @@ trusted orchestration context.
 
 ### OpenAI Codex MCP Server Configuration (`[mcp_servers.*]` in `.codex/config.toml`)
 
-In OpenAI Codex, MCP servers are configured under `[mcp_servers.code-graph-context]` (`command = "cgc"`, `args = ["mcp", "start"]`, `startup_timeout_sec = 20`) in [`.codex/config.toml`](../../.codex/config.toml), while `[mcp_servers.cortex]` (`url = "http://127.0.0.1:8585/mcp"`) is provided as a commented-out opt-in block so clones without a local Cortex daemon run with zero MCP connection errors. During global synchronization, [`sync_global_config.py`](../../.agents/scripts/sync_global_config.py) non-destructively upserts `[mcp_servers.code-graph-context]` (and `[mcp_servers.cortex]` when `cortex` is present in the user's ambient global config) into `~/.codex/config.toml` while preserving existing user MCP servers and scanning all `[mcp_servers.*]` tables for plaintext secrets.
+In OpenAI Codex, MCP servers are configured under `[mcp_servers.code-graph-context]` (`command = "cgc"`, `args = ["mcp", "start"]`, `startup_timeout_sec = 20`) in [`.codex/config.toml`](../../.codex/config.toml). During global synchronization, [`sync_global_config.py`](../../.agents/scripts/sync_global_config.py) non-destructively upserts `[mcp_servers.code-graph-context]` into `~/.codex/config.toml` while preserving existing user MCP servers and scanning all `[mcp_servers.*]` tables for plaintext secrets.

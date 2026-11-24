@@ -23,7 +23,7 @@ flowchart TD
     A["User Request"]
     B["Stage 0: Epistemic Router (CodeGraphContext / SMT)"]
     C["Stage 1: Divergent Brainstorm (Zero-Shared-Context Swarms)"]
-    D["Stage 2: Technical Debate (Map-Reduce / Cortex Vector)"]
+    D["Stage 2: Technical Debate (Map-Reduce / Scratchpad)"]
     E["Stage 3: Artifact Validation (Parallel Review / Arbitration)"]
     F["Stage 4: Iterative-Implement (Agentic TDD / Expert Roster)"]
     G["Production Code"]
@@ -69,7 +69,7 @@ flowchart TD
     D --> D1["Dynamic Ontology Discovery: AST Sharder"]
     D1 --> D2["Concurrent Map-Reduce Debate"]
     D2 --> D3["Deterministic Empirical Survival Gate"]
-    D3 --> D4["Vectorized RAG Memory: Cortex Ingestion"]
+    D3 --> D4["Ephemeral Scratchpad: Anonymized Survivors"]
     D4 --> D5["Hostile Adjudicator: Terminal Verdict"]
     end
 
@@ -143,9 +143,9 @@ flowchart TD
 
 ---
 
-## 🛠️ The Ecosystem (24 Skills & Declarative Subagents)
+## 🛠️ The Ecosystem (23 Skills & Declarative Subagents)
 
-Antigravity executes these protocols via the 24 dynamic skills in
+Antigravity executes these protocols via the 23 dynamic skills in
 `.agents/skills/` and declarative read-only subagent manifests in
 `.agents/agents/` (`stage3-design-reviewer.md`, `stage4-code-auditor.md`):
 
@@ -182,12 +182,10 @@ Antigravity executes these protocols via the 24 dynamic skills in
   `style-rust`: Authoritative language-specific style guides, companion
   `-edge-cases.md` references, and mechanical linters.
 
-### Optional MCP Servers (`cortex` & `code-graph-context`)
+### Optional MCP Servers & Self-Evolution (`code-graph-context` & `skill-evolve`)
 
-- **`cortex` (Optional Vector RAG Memory)**: Disabled by default in repository configs (`.agents/mcp_config.json`, `.mcp.json`, `.codex/config.toml`) so fresh clones work out of the box without running a local Cortex server on `127.0.0.1:8585`. When `cortex` is absent, `cortex-librarian` reports zero memories retrieved and `debate` (`technical-debate`, `design-validate`) falls back to `<scratchpad>/debate/<session-id>/survivors.md`. When `cortex` is opted in locally, `ag_guard.py` (`harness_core/guard.py`) enforces `cortex-memory-poisoning-guard` and `untrusted-web-memory-taint`.
-- **`code-graph-context` (Optional AST Graph Engine)**: When the `cgc` CLI is unavailable, Stage 0 (`comprehend-problem`) automatically falls back to its bundled zero-dependency Python AST polyfill (`structural_graph_polyfill.py`).
-- `cortex-librarian`: Read-only specialist querying the optional local Cortex vector database to retrieve cited architectural best practices.
-- `skill-evolve`: Universal self-evolution hook that patches systemic edge-case failures into companion skill references (and optional Cortex memory when configured).
+- **`code-graph-context` (Optional AST Graph Engine)**: When the `cgc` CLI is unavailable, Stage 0 (`comprehend-problem`) automatically falls back to its bundled zero-dependency Python AST polyfill (`structural_graph_polyfill.py`). Any opt-in persistent memory MCP servers added locally remain guarded by `ag_guard.py` (`harness_core/guard.py`) via `mcp-memory-poisoning-guard` and `untrusted-web-memory-taint`.
+- `skill-evolve`: Universal self-evolution hook that patches systemic edge-case failures into companion `*-edge-cases.md` skill references and durable local Markdown notes.
 
 ### Tooling & Reverse Engineering
 

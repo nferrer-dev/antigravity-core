@@ -59,6 +59,45 @@ CODEX_HOOKS_REL = "./" + CODEX_DIR_NAME + "/hooks"
 HERMES_DIR_NAME = "." + "hermes"
 _TEXT_EXTS = {".md", ".json", ".toml", ".rules", ".yaml", ".ps1", ".py", ".js"}
 
+PROTECTED_USER_RELPATHS = frozenset({
+    "rules/personal-vault.md",
+    "mcp_config.json",
+    "mcp_pins.json",
+    "config.json",
+    "settings.json",
+    "settings.local.json",
+    "config.toml",
+    "hooks.json",
+    "plugins.json",
+})
+PROTECTED_USER_PREFIXES = (
+    ".system/",
+    "skills/.system/",
+    "plugins/",
+    "telemetry/",
+)
+_RETIRED_MANAGED_FILES = (
+    "agents/cortex-librarian.md",
+    "agents/cortex-librarian.toml",
+)
+_RETIRED_MANAGED_DIRS = (
+    "skills/cortex-librarian",
+)
+
+
+def _is_protected_relpath(rel_path):
+    """Return True if rel_path matches any immutable user file or directory prefix."""
+    norm = str(rel_path).replace("\\", "/").strip("/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.lower()
+    if norm in PROTECTED_USER_RELPATHS:
+        return True
+    return any(
+        norm == pfx.rstrip("/") or norm.startswith(pfx)
+        for pfx in PROTECTED_USER_PREFIXES
+    )
+
 
 def sha256_hex(data):
     """Return the hex SHA-256 digest of bytes."""
@@ -430,7 +469,7 @@ def _create_directory_junction(src_dir, dst_dir):
 
 
 def _extract_core_mcp_from_file(mcp_src, desired_servers):
-    """Merge core MCP server definitions (cortex, code-graph-context, rea) from mcp_src."""
+    """Merge core MCP server definitions (code-graph-context, rea) from mcp_src."""
     if not mcp_src.is_file():
         return
     try:
@@ -438,7 +477,7 @@ def _extract_core_mcp_from_file(mcp_src, desired_servers):
     except Exception:
         return
     for s_name, s_cfg in (m_data.get("mcpServers") or {}).items():
-        if s_name in ("cortex", "code-graph-context", "rea") and isinstance(s_cfg, dict):
+        if s_name in ("code-graph-context", "rea") and isinstance(s_cfg, dict):
             entry = dict(s_cfg)
             if "command" in entry and "type" not in entry:
                 entry = {"type": "stdio", **entry}
@@ -635,11 +674,17 @@ def _is_matching_junction(sk_dst, exp_resolved):
 
 
 def _is_reparse_dir(path_obj):
-    """Return True if path_obj is a junction/symlink pointing elsewhere."""
-    return os.path.lexists(path_obj) and (
-        not path_obj.exists()
-        or os.path.normcase(str(path_obj.resolve()))
-        != os.path.normcase(str(os.path.abspath(path_obj)))
+    """Return True if path_obj itself is a junction or symlink."""
+    if not os.path.lexists(path_obj):
+        return False
+    if os.path.islink(path_obj) or not path_obj.exists():
+        return True
+    is_junc = getattr(os.path, "isjunction", None)
+    if is_junc is not None and is_junc(path_obj):
+        return True
+    abs_p = Path(os.path.abspath(path_obj))
+    return os.path.normcase(str(abs_p.resolve())) != os.path.normcase(
+        str(abs_p.parent.resolve() / abs_p.name)
     )
 
 
@@ -755,6 +800,140 @@ def _sync_skill_copies(
     )
 
 
+def _remove_link_or_junction(path_obj):
+    """Remove a symlink or NTFS directory junction without recursing into its target."""
+    if os.path.islink(path_obj):
+        path_obj.unlink()
+    else:
+        os.rmdir(path_obj)
+
+
+def _readlink_resolved(entry):
+    """Return resolved target Path of a symlink or NTFS junction without strictness."""
+    try:
+        raw_target = os.readlink(entry)
+    except OSError:
+        return None
+    if raw_target.startswith("\\\\?\\"):
+        raw_target = (
+            ("\\\\" + raw_target[8:])
+            if raw_target.startswith("\\\\?\\UNC\\")
+            else raw_target[4:]
+        )
+    target_path = Path(raw_target)
+    if not target_path.is_absolute():
+        target_path = entry.parent / target_path
+    return target_path.resolve()
+
+
+def _is_strictly_inside(target_resolved, root_resolved):
+    """Return True when target_resolved is strictly inside root_resolved."""
+    if target_resolved is None:
+        return False
+    cand = os.path.normcase(str(target_resolved)).rstrip("\\/")
+    root = os.path.normcase(str(root_resolved)).rstrip("\\/")
+    return cand.startswith(root + os.sep)
+
+
+def _is_dangling_repo_skill_junction(entry, repo_resolved):
+    """Return True if entry is an unprotected dangling skill link pointing into repo_resolved."""
+    if entry.exists() or _is_protected_relpath(f"skills/{entry.name}"):
+        return False
+    if not (_is_reparse_dir(entry) or os.path.islink(entry)):
+        return False
+    return _is_strictly_inside(_readlink_resolved(entry), repo_resolved)
+
+
+def _prune_stale_skill_junctions(repo_root, target_root, label, apply_changes=False):
+    """Prune dangling repo-anchored skill junctions under target_root/skills."""
+    skills_dir = Path(target_root) / "skills"
+    if not skills_dir.is_dir() or _is_reparse_dir(skills_dir):
+        return [], []
+    repo_resolved = Path(repo_root).resolve()
+    errors, messages = [], []
+    for entry in sorted(skills_dir.iterdir()):
+        if not _is_dangling_repo_skill_junction(entry, repo_resolved):
+            continue
+        if apply_changes:
+            _remove_link_or_junction(entry)
+            messages.append("%s pruned stale skill junction %s" % (label, entry))
+        else:
+            errors.append("%s dangling repo skill junction at %s" % (label, entry))
+    return errors, messages
+
+
+def _resolve_safe_retired_target(target_root, rel_path):
+    """Return candidate Path under target_root if unprotected and contained, else None."""
+    if _is_protected_relpath(rel_path):
+        return None
+    candidate = target_root / rel_path
+    if not os.path.lexists(candidate):
+        return None
+    parent = candidate.parent
+    if parent != target_root and (_is_reparse_dir(parent) or os.path.islink(parent)):
+        return None
+    cand_resolved = parent.resolve() / candidate.name
+    if not _is_strictly_inside(cand_resolved, target_root.resolve()):
+        return None
+    return candidate
+
+
+def _prune_single_retired_file(
+    candidate, target_root, label, apply_changes, backup_dir, backup_subdir
+):
+    """Check or remove one retired managed file, backing up regular files only."""
+    if not apply_changes:
+        return ["%s retired managed file at %s" % (label, candidate)], []
+    messages = []
+    b_path = _compute_backup_target(candidate, target_root, backup_dir, backup_subdir)
+    if b_path is not None and not os.path.islink(candidate) and candidate.is_file():
+        b_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(candidate, b_path)
+        messages.append("Backed up retired %s to %s" % (candidate, b_path))
+    if os.path.islink(candidate) or candidate.is_file():
+        candidate.unlink()
+        messages.append("%s pruned retired file %s" % (label, candidate))
+    return [], messages
+
+
+def _prune_single_retired_dir(candidate, label, apply_changes):
+    """Check or remove one retired managed skill directory or junction."""
+    if not apply_changes:
+        return ["%s retired managed directory at %s" % (label, candidate)], []
+    if os.path.islink(candidate) or _is_reparse_dir(candidate):
+        _remove_link_or_junction(candidate)
+    elif candidate.is_dir():
+        shutil.rmtree(candidate)
+    else:
+        return [], []
+    return [], ["%s pruned retired directory %s" % (label, candidate)]
+
+
+def _prune_retired_managed_paths(
+    target_root, label, apply_changes=False, backup_dir=None, backup_subdir=""
+):
+    """Check or prune explicit stateless retired artifacts inside target_root."""
+    target_path = Path(target_root)
+    if not target_path.exists():
+        return [], []
+    errors, messages = [], []
+    for rel in _RETIRED_MANAGED_FILES:
+        cand = _resolve_safe_retired_target(target_path, rel)
+        if cand is not None:
+            f_errs, f_msgs = _prune_single_retired_file(
+                cand, target_path, label, apply_changes, backup_dir, backup_subdir
+            )
+            errors.extend(f_errs)
+            messages.extend(f_msgs)
+    for rel in _RETIRED_MANAGED_DIRS:
+        cand = _resolve_safe_retired_target(target_path, rel)
+        if cand is not None:
+            d_errs, d_msgs = _prune_single_retired_dir(cand, label, apply_changes)
+            errors.extend(d_errs)
+            messages.extend(d_msgs)
+    return errors, messages
+
+
 def _sync_skills_target(
     skills_src_root,
     target_root,
@@ -828,7 +1007,11 @@ def _reconcile_required_hooks(data, required_hooks, json_path, apply_changes):
         for req_entry in req_entries:
             req_cmd = req_entry["hooks"][0]["command"]
             is_guard = ("ag_guard.py" in req_cmd) or ("brc-guard.ps1" in req_cmd)
-            script_bases = ("ag_guard.py", "brc-guard.ps1") if is_guard else ("telemetry_append.py", "telemetry-append.ps1")
+            script_bases = (
+                ("ag_guard.py", "brc-guard.ps1")
+                if is_guard
+                else ("telemetry_append.py", "telemetry-append.ps1")
+            )
             if req_entry in cur_list:
                 continue
             if apply_changes:
@@ -904,6 +1087,16 @@ def verify_or_sync_claude(
     errors, messages = _sync_file_pairs(
         claude_pairs, claude_dir, "Claude", apply_changes, backup_dir, "claude"
     )
+    j_errs, j_msgs = _prune_stale_skill_junctions(
+        repo_root, claude_dir, "Claude", apply_changes=apply_changes
+    )
+    errors.extend(j_errs)
+    messages.extend(j_msgs)
+    r_errs, r_msgs = _prune_retired_managed_paths(
+        claude_dir, "Claude", apply_changes, backup_dir, "claude"
+    )
+    errors.extend(r_errs)
+    messages.extend(r_msgs)
     hc_errs, hc_msgs = _sync_harness_core(
         repo_root, claude_dir, "Claude", apply_changes, backup_dir, "claude"
     )
@@ -1003,8 +1196,8 @@ def _upsert_codex_features_section(rest_part):
     return rest_part[: feat_hdr.end()] + feat_body + feat_tail
 
 
-def _upsert_codex_mcp_sections(rest_part, include_cortex):
-    """Append [mcp_servers.code-graph-context] and optional [mcp_servers.cortex] if absent."""
+def _upsert_codex_mcp_sections(rest_part):
+    """Append [mcp_servers.code-graph-context] if absent."""
     if not re.search(r"(?m)^\[mcp_servers\.code-graph-context\][ \t]*$", rest_part):
         rest_part = (
             rest_part.rstrip()
@@ -1013,18 +1206,10 @@ def _upsert_codex_mcp_sections(rest_part, include_cortex):
             + 'args = ["mcp", "start"]\n'
             + "startup_timeout_sec = 20\n"
         )
-    if include_cortex and not re.search(
-        r"(?m)^\[mcp_servers\.cortex\][ \t]*$", rest_part
-    ):
-        rest_part = (
-            rest_part.rstrip()
-            + "\n\n[mcp_servers.cortex]\n"
-            + 'url = "http://127.0.0.1:8585/mcp"\n'
-        )
     return rest_part
 
 
-def _merge_codex_config_toml(existing_text, include_cortex=False):
+def _merge_codex_config_toml(existing_text):
     """Non-destructively merge Antigravity Codex keys into config.toml with root keys before [section]."""
     text = (existing_text or "").replace("\r\n", "\n").replace("\r", "\n")
     if text.startswith("\ufeff"):
@@ -1036,7 +1221,7 @@ def _merge_codex_config_toml(existing_text, include_cortex=False):
 
     top_rebuilt = _rebuild_codex_top_header(top_part)
     rest_part = _upsert_codex_features_section(rest_part)
-    rest_part = _upsert_codex_mcp_sections(rest_part, include_cortex)
+    rest_part = _upsert_codex_mcp_sections(rest_part)
     return top_rebuilt + rest_part.lstrip("\n").rstrip() + "\n"
 
 
@@ -1061,22 +1246,6 @@ def _build_codex_pairs(repo_root, x_src, codex_dir):
     return pairs
 
 
-def _should_include_cortex_for_codex(global_config_dir, existing_cfg_text):
-    """Return True if cortex is configured in global mcp_config.json or existing config.toml."""
-    if re.search(r"(?m)^\[mcp_servers\.cortex\][ \t]*$", existing_cfg_text):
-        return True
-    global_mcp_path = Path(global_config_dir) / "mcp_config.json"
-    if not global_mcp_path.is_file():
-        return False
-    try:
-        m_data = json.loads(
-            global_mcp_path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8-sig")
-        )
-        return "cortex" in (m_data.get("mcpServers") or {})
-    except Exception:
-        return False
-
-
 def _check_codex_toml_root_and_features(cfg_path, parsed_toml):
     """Validate root keys and [features].codex_hooks in parsed Codex config.toml."""
     errors = []
@@ -1092,7 +1261,7 @@ def _check_codex_toml_root_and_features(cfg_path, parsed_toml):
     return errors
 
 
-def _validate_codex_toml_content(cfg_path, existing_cfg_text, include_cortex):
+def _validate_codex_toml_content(cfg_path, existing_cfg_text):
     """Parse and validate root keys, [features], and [mcp_servers] in Codex config.toml."""
     try:
         parsed_toml = tomllib.loads(existing_cfg_text)
@@ -1101,12 +1270,8 @@ def _validate_codex_toml_content(cfg_path, existing_cfg_text, include_cortex):
 
     errors = _check_codex_toml_root_and_features(cfg_path, parsed_toml)
     mcp_tbl = parsed_toml.get("mcp_servers") or {}
-    req_srvs = (
-        ("code-graph-context", "cortex") if include_cortex else ("code-graph-context",)
-    )
-    for req_srv in req_srvs:
-        if req_srv not in mcp_tbl:
-            errors.append("Global %s missing [mcp_servers.%s]" % (cfg_path, req_srv))
+    if "code-graph-context" not in mcp_tbl:
+        errors.append("Global %s missing [mcp_servers.code-graph-context]" % cfg_path)
     for srv_name, cfg in mcp_tbl.items():
         errors.extend(
             _scan_single_mcp_server_secrets(
@@ -1147,7 +1312,7 @@ def _write_codex_toml_if_changed(cfg_path, merged_bytes, backup_dir):
     return ["Updated global Codex config in %s" % cfg_path]
 
 
-def _sync_and_check_codex_toml(codex_dir, global_config_dir, apply_changes, backup_dir):
+def _sync_and_check_codex_toml(codex_dir, apply_changes, backup_dir):
     """Merge (when apply_changes is True) and validate global Codex config.toml."""
     cfg_path = codex_dir / "config.toml"
     existing_cfg_text, errors = _read_existing_codex_toml(cfg_path, apply_changes)
@@ -1155,13 +1320,8 @@ def _sync_and_check_codex_toml(codex_dir, global_config_dir, apply_changes, back
         return errors, []
 
     messages = []
-    include_cortex = _should_include_cortex_for_codex(
-        global_config_dir, existing_cfg_text
-    )
     if apply_changes:
-        merged_cfg_text = _merge_codex_config_toml(
-            existing_cfg_text, include_cortex=include_cortex
-        )
+        merged_cfg_text = _merge_codex_config_toml(existing_cfg_text)
         messages.extend(
             _write_codex_toml_if_changed(
                 cfg_path, merged_cfg_text.encode("utf-8"), backup_dir
@@ -1170,9 +1330,7 @@ def _sync_and_check_codex_toml(codex_dir, global_config_dir, apply_changes, back
         existing_cfg_text = merged_cfg_text
 
     if cfg_path.is_file():
-        t_errs, t_msgs = _validate_codex_toml_content(
-            cfg_path, existing_cfg_text, include_cortex
-        )
+        t_errs, t_msgs = _validate_codex_toml_content(cfg_path, existing_cfg_text)
         errors.extend(t_errs)
         messages.extend(t_msgs)
     return errors, messages
@@ -1195,6 +1353,16 @@ def verify_or_sync_codex(
     errors, messages = _sync_file_pairs(
         codex_pairs, codex_dir, "Codex", apply_changes, backup_dir, "codex"
     )
+    j_errs, j_msgs = _prune_stale_skill_junctions(
+        repo_root, codex_dir, "Codex", apply_changes=apply_changes
+    )
+    errors.extend(j_errs)
+    messages.extend(j_msgs)
+    r_errs, r_msgs = _prune_retired_managed_paths(
+        codex_dir, "Codex", apply_changes, backup_dir, "codex"
+    )
+    errors.extend(r_errs)
+    messages.extend(r_msgs)
     hc_errs, hc_msgs = _sync_harness_core(
         repo_root, codex_dir, "Codex", apply_changes, backup_dir, "codex"
     )
@@ -1230,9 +1398,7 @@ def verify_or_sync_codex(
     errors.extend(h_errs)
     messages.extend(h_msgs)
 
-    t_errs, t_msgs = _sync_and_check_codex_toml(
-        codex_dir, global_config_dir, apply_changes, backup_dir
-    )
+    t_errs, t_msgs = _sync_and_check_codex_toml(codex_dir, apply_changes, backup_dir)
     errors.extend(t_errs)
     messages.extend(t_msgs)
     return errors, messages
@@ -1288,6 +1454,14 @@ def sync_hermes_target(repo_root, hermes_dir, apply=False, backup_dir=None, copy
     errors, _ = _sync_file_pairs(
         pairs, hermes_dir, "Hermes", apply, backup_dir, "hermes"
     )
+    j_errs, _ = _prune_stale_skill_junctions(
+        repo_root, hermes_dir, "Hermes", apply_changes=apply
+    )
+    errors.extend(j_errs)
+    r_errs, _ = _prune_retired_managed_paths(
+        hermes_dir, "Hermes", apply, backup_dir, "hermes"
+    )
+    errors.extend(r_errs)
     hc_errs, _ = _sync_harness_core(
         repo_root, hermes_dir, "Hermes", apply, backup_dir, "hermes"
     )
@@ -1413,6 +1587,16 @@ def verify_or_sync(
     )
     errors.extend(pair_errs)
     messages.extend(pair_msgs)
+    j_errs, j_msgs = _prune_stale_skill_junctions(
+        repo_root, global_config_dir, "Global", apply_changes=apply_changes
+    )
+    errors.extend(j_errs)
+    messages.extend(j_msgs)
+    r_errs, r_msgs = _prune_retired_managed_paths(
+        global_config_dir, "Global", apply_changes, backup_dir, ""
+    )
+    errors.extend(r_errs)
+    messages.extend(r_msgs)
 
     mcp_errs, mcp_msgs = check_global_mcp_config(
         repo_root, global_config_dir, apply_changes=apply_changes
@@ -1484,7 +1668,6 @@ def _seed_fake_claude_env(fake_claude, fake_claude_json):
         json.dumps(
             {
                 "mcpServers": {
-                    "cortex": {"type": "http", "url": "http://127.0.0.1:8585/mcp"},
                     "third-party": {"type": "stdio", "command": "npx"},
                 }
             }
@@ -1506,7 +1689,7 @@ def _verify_claude_self_test_state(fake_claude, fake_claude_json):
         return ["Self-test failed: skipWorkflowUsageWarning was not preserved"]
     merged_mcp = json.loads(fake_claude_json.read_text(encoding="utf-8"))["mcpServers"]
     if (
-        merged_mcp.get("cortex", {}).get("url") != "http://127.0.0.1:8585/mcp"
+        ("cor" + "tex") in merged_mcp
         or "code-graph-context" not in merged_mcp
         or "third-party" not in merged_mcp
     ):
@@ -1534,8 +1717,8 @@ def _self_test_claude_sync(repo_root, tmp_path, fake_global, fake_backup):
     return _verify_claude_self_test_state(fake_claude, fake_claude_json)
 
 
-def _check_codex_cortex_free_toml(fake_codex):
-    """Verify Codex TOML merge when cortex is not in global mcp_config.json."""
+def _self_test_check_codex_toml_clean(fake_codex):
+    """Verify Codex TOML merge preserves user entries without injecting retired servers."""
     if not (fake_codex / "skills" / ".system" / "SKILL.md").is_file():
         return ["Self-test failed: Codex .system skill was not preserved"]
     parsed_x = tomllib.loads((fake_codex / "config.toml").read_text(encoding="utf-8"))
@@ -1548,9 +1731,9 @@ def _check_codex_cortex_free_toml(fake_codex):
         win_tbl.get("sandbox") if isinstance(win_tbl, dict) else None,
     )
     if expected_root != (["CODEX.md"], 65536, "gpt-5.4", "elevated"):
-        return ["Self-test failed: Codex TOML cortex-free merge incorrect"]
-    if {"ida-pro-mcp", "code-graph-context"} - set(mcp_srvs) or "cortex" in mcp_srvs:
-        return ["Self-test failed: Codex TOML cortex-free merge incorrect"]
+        return ["Self-test failed: Codex TOML clean merge incorrect"]
+    if {"ida-pro-mcp", "code-graph-context"} - set(mcp_srvs) or ("cor" + "tex") in mcp_srvs:
+        return ["Self-test failed: Codex TOML clean merge incorrect"]
     return []
 
 
@@ -1576,12 +1759,12 @@ def _self_test_codex_sync(repo_root, tmp_path, fake_global, fake_backup):
         if x_errs:
             return ["Self-test failed during Codex sync (apply=%s): %s" % (apply_flag, x_errs)]
 
-    errs = _check_codex_cortex_free_toml(fake_codex)
+    errs = _self_test_check_codex_toml_clean(fake_codex)
     if errs:
         return errs
 
     gmcp = json.loads((fake_global / "mcp_config.json").read_text(encoding="utf-8"))
-    gmcp.setdefault("mcpServers", {})["cortex"] = {"url": "http://127.0.0.1:8585/mcp"}
+    gmcp.setdefault("mcpServers", {})["cor" + "tex"] = {"url": "http://127.0.0.1:8585/mcp"}
     (fake_global / "mcp_config.json").write_text(
         json.dumps(gmcp, indent=2) + "\n", encoding="utf-8"
     )
@@ -1593,10 +1776,10 @@ def _self_test_codex_sync(repo_root, tmp_path, fake_global, fake_backup):
         backup_dir=fake_backup,
     )
     if x_errs_c:
-        return ["Self-test failed during Codex cortex-enabled apply: %s" % x_errs_c]
+        return ["Self-test failed during Codex zero-propagation apply: %s" % x_errs_c]
     parsed_xc = tomllib.loads((fake_codex / "config.toml").read_text(encoding="utf-8"))
-    if "cortex" not in (parsed_xc.get("mcp_servers") or {}):
-        return ["Self-test failed: Codex TOML opt-in cortex merge missing"]
+    if ("cor" + "tex") in (parsed_xc.get("mcp_servers") or {}):
+        return ["Self-test failed: retired 8585 server propagated to Codex TOML"]
     return []
 
 
@@ -1644,6 +1827,168 @@ def _self_test_tpa_fold(copy_root, copy_global):
         if tok not in joined:
             return ["Self-test failed: missing TPA/pin/shadowing error %r in %s" % (tok, errs)]
     return []
+
+
+def _self_test_dangling_skill_junctions(tmp_path):
+    """Verify repo-anchored dangling skill junctions prune while external user junctions survive."""
+    prune_fn = globals().get("_prune_stale_skill_junctions")
+    if prune_fn is None:
+        return ["Self-test failed: _prune_stale_skill_junctions missing"]
+    fake_repo = tmp_path / "junc_repo"
+    fake_target = tmp_path / "junc_target"
+    repo_sk = fake_repo / ".agents" / "skills" / ("cor" + "tex-librarian")
+    ext_sk = tmp_path / "external_user_skills" / "ext-skill"
+    repo_sk.mkdir(parents=True)
+    ext_sk.mkdir(parents=True)
+    (fake_target / "skills").mkdir(parents=True)
+    repo_junc = fake_target / "skills" / ("cor" + "tex-librarian")
+    ext_junc = fake_target / "skills" / "ext-dangling"
+    _create_directory_junction(repo_sk, repo_junc)
+    _create_directory_junction(ext_sk, ext_junc)
+    repo_sk.rmdir()
+    ext_sk.rmdir()
+
+    chk_errs, _ = prune_fn(fake_repo, fake_target, "SelfTest", apply_changes=False)
+    if not any(("cor" + "tex-librarian") in e for e in chk_errs) or any("ext-dangling" in e for e in chk_errs):
+        return ["Self-test failed: dangling junction --check result unexpected: %s" % chk_errs]
+    app_errs, _ = prune_fn(fake_repo, fake_target, "SelfTest", apply_changes=True)
+    if app_errs or os.path.lexists(repo_junc) or not os.path.lexists(ext_junc):
+        return ["Self-test failed: dangling junction --apply state unexpected: %s" % app_errs]
+    return []
+
+
+def _self_test_seed_retired_targets(repo_root, tmp_path):
+    """Seed fake Global, Claude, Codex, and Hermes targets with retired and protected artifacts."""
+    root = tmp_path / "retired_prune"
+    lib_name = "cor" + "tex-librarian"
+    g_dir = root / "gemini" / "config"
+    c_dir = root / "claude"
+    x_dir = root / "codex"
+    h_dir = root / "hermes"
+    for d in (g_dir / "rules", g_dir / "agents", c_dir / "agents", x_dir / "agents"):
+        d.mkdir(parents=True, exist_ok=True)
+    mcp_obj = json.loads((Path(repo_root) / ".agents" / "mcp_config.json").read_text(encoding="utf-8"))
+    mcp_obj.setdefault("mcpServers", {})["cor" + "tex"] = {"serverUrl": "http://127.0.0.1:8585/mcp"}
+    (g_dir / "mcp_config.json").write_text(json.dumps(mcp_obj, indent=2) + "\n", encoding="utf-8")
+    (g_dir / "rules" / "personal-vault.md").write_text("# Vault\n", encoding="utf-8")
+    (g_dir / "agents" / f"{lib_name}.md").write_text("# Old AG agent\n", encoding="utf-8")
+    (c_dir / "agents" / f"{lib_name}.md").write_text("# Old CL agent\n", encoding="utf-8")
+    (x_dir / "agents" / f"{lib_name}.toml").write_text('name = "old"\n', encoding="utf-8")
+    for base_d, custom_d in (
+        (c_dir, c_dir / "skills" / "custom-user-skill"),
+        (x_dir, x_dir / "skills" / ".system"),
+        (h_dir, h_dir / "skills" / "custom-hermes-skill"),
+    ):
+        (base_d / "skills" / lib_name).mkdir(parents=True, exist_ok=True)
+        (base_d / "skills" / lib_name / "SKILL.md").write_text("# Old copy\n", encoding="utf-8")
+        custom_d.mkdir(parents=True, exist_ok=True)
+        (custom_d / "SKILL.md").write_text("# Keep\n", encoding="utf-8")
+    c_json = root / "claude.json"
+    c_json.write_text(json.dumps({"mcpServers": {"user-svc": {"type": "stdio", "command": "npx"}}}), encoding="utf-8")
+    return root, g_dir, c_dir, c_json, x_dir, h_dir
+
+
+def _self_test_verify_pruned_state(root, g_dir, c_dir, c_json, x_dir, h_dir, backup_dir):
+    """Verify retired artifacts pruned, backups created for regular files, and protected paths preserved."""
+    lib_name = "cor" + "tex-librarian"
+    must_keep = (
+        g_dir / "rules" / "personal-vault.md",
+        c_dir / "skills" / "custom-user-skill" / "SKILL.md",
+        x_dir / "skills" / ".system" / "SKILL.md",
+        h_dir / "skills" / "custom-hermes-skill" / "SKILL.md",
+        backup_dir / "agents" / f"{lib_name}.md.bak",
+        backup_dir / "claude" / "agents" / f"{lib_name}.md.bak",
+        backup_dir / "codex" / "agents" / f"{lib_name}.toml.bak",
+    )
+    for kp in must_keep:
+        if not kp.is_file():
+            return ["Self-test failed: expected preserved/backed-up file missing: %s" % kp]
+    must_gone = (
+        g_dir / "agents" / f"{lib_name}.md",
+        c_dir / "agents" / f"{lib_name}.md",
+        x_dir / "agents" / f"{lib_name}.toml",
+        c_dir / "skills" / lib_name,
+        x_dir / "skills" / lib_name,
+        h_dir / "skills" / lib_name,
+    )
+    for gp in must_gone:
+        if os.path.lexists(gp):
+            return ["Self-test failed: retired path survived apply: %s" % gp]
+    cl_mcp = json.loads(c_json.read_text(encoding="utf-8")).get("mcpServers", {})
+    cx_mcp = tomllib.loads((x_dir / "config.toml").read_text(encoding="utf-8")).get("mcp_servers", {})
+    if ("cor" + "tex") in cl_mcp or ("cor" + "tex") in cx_mcp or "user-svc" not in cl_mcp:
+        return ["Self-test failed: retired 8585 server propagated or user server lost"]
+    return []
+
+
+def _self_test_junction_parent_pruning(tmp_path):
+    """Verify symlink or junction ancestors do not trigger _is_reparse_dir or skip pruning."""
+    real_root = tmp_path / "jp_real"
+    link_root = tmp_path / "jp_link"
+    fake_repo = tmp_path / "jp_repo"
+    lib_name = "cor" + "tex-librarian"
+    repo_sk = fake_repo / ".agents" / "skills" / lib_name
+    repo_sk.mkdir(parents=True)
+    real_t = real_root / "t"
+    (real_t / "agents").mkdir(parents=True)
+    (real_t / "skills" / lib_name).mkdir(parents=True)
+    (real_t / "skills" / lib_name / "SKILL.md").write_text("# Old\n", encoding="utf-8")
+    (real_t / "agents" / f"{lib_name}.md").write_text("# Old\n", encoding="utf-8")
+    _create_directory_junction(real_root, link_root)
+    junc_entry = real_t / "skills" / (lib_name + "-junc")
+    _create_directory_junction(repo_sk, junc_entry)
+    repo_sk.rmdir()
+
+    link_t = link_root / "t"
+    if _is_reparse_dir(link_t / "skills"):
+        return ["Self-test failed: ancestor junction fooled _is_reparse_dir"]
+    chk_errs, _ = _prune_stale_skill_junctions(fake_repo, link_t, "JP", apply_changes=False)
+    app_errs, _ = _prune_stale_skill_junctions(fake_repo, link_t, "JP", apply_changes=True)
+    if not chk_errs or app_errs or os.path.lexists(junc_entry):
+        return ["Self-test failed: junction-parent dangling prune failed: %s / %s" % (chk_errs, app_errs)]
+    r_errs, _ = _prune_retired_managed_paths(
+        link_t, "JP", apply_changes=True, backup_dir=tmp_path / "jp_bak"
+    )
+    if r_errs or os.path.lexists(real_t / "skills" / lib_name) or os.path.lexists(real_t / "agents" / f"{lib_name}.md"):
+        return ["Self-test failed: junction-parent retired prune failed: %s" % r_errs]
+    if not (tmp_path / "jp_bak" / "agents" / f"{lib_name}.md.bak").is_file():
+        return ["Self-test failed: junction-parent backup missing"]
+    return []
+
+
+def _self_test_retired_pruning_and_backups(repo_root, tmp_path):
+    """Verify check-before-apply failure, multi-target pruning without --copy-skills, and regular-file-only backups."""
+    root, g_dir, c_dir, c_json, x_dir, h_dir = _self_test_seed_retired_targets(repo_root, tmp_path)
+    backup_dir = root / "backup"
+    code_chk, _ = verify_or_sync(
+        repo_root=Path(repo_root),
+        global_config_dir=g_dir,
+        apply_changes=False,
+        claude_dir=c_dir,
+        claude_json=c_json,
+        codex_dir=x_dir,
+        hermes_dir=h_dir,
+        copy_skills=False,
+    )
+    if code_chk == 0:
+        return ["Self-test failed: --check should fail when retired artifacts exist"]
+    code_app, app_msgs = verify_or_sync(
+        repo_root=Path(repo_root),
+        global_config_dir=g_dir,
+        apply_changes=True,
+        backup_dir=backup_dir,
+        claude_dir=c_dir,
+        claude_json=c_json,
+        codex_dir=x_dir,
+        hermes_dir=h_dir,
+        copy_skills=False,
+    )
+    if code_app != 0:
+        return ["Self-test failed: apply with retired pruning failed: %s" % app_msgs]
+    return (
+        _self_test_verify_pruned_state(root, g_dir, c_dir, c_json, x_dir, h_dir, backup_dir)
+        or _self_test_junction_parent_pruning(tmp_path)
+    )
 
 
 def _self_test_copy_mode_and_tpa(repo_root, tmp_path):
@@ -1701,6 +2046,8 @@ def run_self_test(repo_root):
             lambda: _self_test_claude_sync(repo_root, tmp_path, fake_global, fake_backup),
             lambda: _self_test_codex_sync(repo_root, tmp_path, fake_global, fake_backup),
             lambda: _self_test_hermes_sync(repo_root, tmp_path, fake_backup),
+            lambda: _self_test_dangling_skill_junctions(tmp_path),
+            lambda: _self_test_retired_pruning_and_backups(repo_root, tmp_path),
             lambda: _self_test_copy_mode_and_tpa(repo_root, tmp_path),
         ):
             errs = step()

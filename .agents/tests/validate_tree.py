@@ -103,7 +103,6 @@ EXPECTED_AGENTS_SKILLS = (
     "harness-scaffold",
     "reverse-engineer-anything",
     "restart-phone-ui",
-    "cortex-librarian",
     "coherence-bake",
     "skill-creator",
     "plain-writing",
@@ -120,10 +119,8 @@ INTERNAL_COMMITTEE_SKILLS = (
     "markdown-style-expert",
     "security-auditor",
     "skill-evolve",
-    "cortex-librarian",
 )
 EXPECTED_AGENTS_CUSTOM_AGENTS = (
-    "cortex-librarian",
     "stage3-design-reviewer",
     "stage4-code-auditor",
 )

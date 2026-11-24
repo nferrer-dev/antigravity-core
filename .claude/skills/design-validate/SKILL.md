@@ -15,9 +15,9 @@ When the user finalizes a draft of an implementation plan, design document, or a
 - **Gate Semantics:** This gate is governed by the debate engine, not a multi-round committee loop: the Hostile Adjudicator's single terminal verdict decides it, so deadlocks are structurally impossible here. The `[VERDICT: ...]` grammar of `.claude/rules/consensus.md` still applies to every verdict emitted inside the debate.
 - **Target Artifacts:** The debate rigorously audits the proposed `implementation_plan.md` (or equivalent artifact).
 
-## 2. Adjudication & RAG Synthesis
+## 2. Adjudication & Scratchpad Synthesis
 
-- Once the map-reduce waves complete, execute Phase 4 (Vectorized RAG Memory): recall the surviving arguments via `mcp__cortex__recall` from the isolated session namespace. If the cortex MCP server is unavailable, degrade gracefully: synthesize from the consolidated survivors file at `<scratchpad>\debate\<session-id>\survivors.md`.
+- Once the map-reduce waves complete, execute Phase 4 (Ephemeral Scratchpad Synthesis): synthesize the surviving arguments directly from the consolidated survivors file at `<scratchpad>\debate\<session-id>\survivors.md`.
 - Spawn the Phase 5 Hostile Adjudicator to attack the surviving consensus and emit a `<RUBRIC_SCORE>` JSON block (`"stage"`, `"role"`, `"verdict"`, and `"criteria"` items with `"id"`, `"evidence"`, `"score"`) (`stage: 3`, `0..3` BARS with `"evidence"` before `"score"`, `min_score >= 2`, and `total_score >= threshold` on `APPROVE`, verified by `rubric_grade_gate.py` and `brc-guard.ps1`) plus the terminal line — exactly `[VERDICT: APPROVE]` or `[VERDICT: REJECT]` with its one-paragraph causal justification (plus a `<REJECTION_EVIDENCE>` block with `FILE_AND_LINE`, `REPRODUCIBLE_CHECK`, and `FALSIFIABLE_FIX` whenever the verdict is `REJECT`) — and the `PROCEED` or `REVISE` directive.
 - You MUST explicitly present the retrieved empirical causal chain and the final verdict to the user.
 - **Vote-Tally Blindness (`arXiv:2509.23055`):** During any `Full-Committee Resubmission` round on `REVISE`, pass ONLY the artifact diff and the specific falsifiable `<REJECTION_EVIDENCE>` items being addressed. NEVER include prior round vote tallies (e.g., `"3 of 4 approved"`) or peer reviewer identities, preventing conformity cascades and sycophantic convergence.

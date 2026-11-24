@@ -74,7 +74,6 @@ EXPECTED_CODEX_SKILLS = (
     "brainstorm-solutions",
     "coherence-bake",
     "comprehend-problem",
-    "cortex-librarian",
     "debate",
     "design-validate",
     "harness-scaffold",
@@ -94,7 +93,6 @@ EXPECTED_CODEX_SKILLS = (
     "technical-debate",
 )
 INTERNAL_COMMITTEE_SKILLS = (
-    "cortex-librarian",
     "markdown-style-expert",
     "security-auditor",
     "skill-evolve",
@@ -106,7 +104,6 @@ INTERNAL_COMMITTEE_SKILLS = (
     "style-rust",
 )
 EXPECTED_CODEX_AGENTS = (
-    "cortex-librarian",
     "stage3-design-reviewer",
     "stage4-code-auditor",
 )

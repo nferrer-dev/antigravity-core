@@ -668,23 +668,57 @@ def _audit_cross_tree_skill_parity(repo_root: Path) -> List[str]:
     return gaps
 
 
+def _entry_uses_ag_guard(entry: Any) -> bool:
+    """Return True if a hook entry contains a command invoking ag_guard.py."""
+    if not isinstance(entry, dict):
+        return False
+    hooks_list = entry.get("hooks")
+    if not isinstance(hooks_list, list):
+        return False
+    return any(isinstance(h, dict) and "ag_guard.py" in str(h.get("command", "")) for h in hooks_list)
+
+
+def _pretool_mcp_gaps(entries: Any, required_tokens: Sequence[str]) -> int:
+    """Return count of required_tokens missing across PreToolUse ag_guard matchers."""
+    if not isinstance(entries, list):
+        return len(required_tokens)
+    matchers = " ".join(str(e.get("matcher") or "") for e in entries if _entry_uses_ag_guard(e))
+    return _missing_token_count(matchers, required_tokens)
+
+
 def _check_agents_hook_surface(repo_root: Path) -> int:
-    """Check present Antigravity hooks.json for mandatory subagent, search, and Python guard matchers."""
+    """Check present Antigravity hooks.json for mandatory subagent, search, MCP, and guard matchers."""
     ag_hooks = repo_root / ("." + "agents") / "hooks.json"
     if not ag_hooks.is_file():
         return 0
     txt = ag_hooks.read_text(encoding="utf-8", errors="replace")
-    req = ("define_" + "subagent", "grep_" + "search", "manage_" + "task", "ag_guard.py")
-    return _missing_token_count(txt, req)
+    gaps = _missing_token_count(txt, ("define_" + "subagent", "grep_" + "search", "manage_" + "task", "ag_guard.py"))
+    try:
+        data = json.loads(txt)
+    except ValueError:
+        return gaps + 1
+    pre_entries: List[Any] = []
+    if isinstance(data, dict):
+        for grp in data.values():
+            if isinstance(grp, dict) and isinstance(grp.get("PreToolUse"), list):
+                pre_entries.extend(grp["PreToolUse"])
+    return gaps + _pretool_mcp_gaps(pre_entries, ("call_mcp_tool", "mcp_.*", "mcp__.*"))
 
 
 def _check_claude_hook_surface(repo_root: Path) -> int:
-    """Check present Claude settings.json for mandatory Grep, spawn_agent, and Python guard hooks."""
+    """Check present Claude settings.json for mandatory Grep, spawn_agent, MCP, and guard hooks."""
     cl_settings = repo_root / ("." + "claude") / "settings.json"
     if not cl_settings.is_file():
         return 0
     txt = cl_settings.read_text(encoding="utf-8", errors="replace")
-    return _missing_token_count(txt, ("Grep", "ag_guard.py", "spawn_agent"))
+    gaps = _missing_token_count(txt, ("Grep", "ag_guard.py", "spawn_agent"))
+    try:
+        data = json.loads(txt)
+    except ValueError:
+        return gaps + 1
+    hooks_obj = data.get("hooks") if isinstance(data, dict) else None
+    pre_entries = hooks_obj.get("PreToolUse") if isinstance(hooks_obj, dict) else []
+    return gaps + _pretool_mcp_gaps(pre_entries, ("mcp__.*",))
 
 
 def _missing_token_count(text: str, required_tokens: Sequence[str]) -> int:
@@ -719,6 +753,8 @@ def _check_single_tree_scripts(tree_root: Path, repo_root: Optional[Path] = None
                 "PROCEED_FIX",
                 "subagent-role-least-privilege",
                 "explorer|research",
+                "mcp-memory-poisoning-guard",
+                "untrusted-web-memory-taint",
             ),
         ),
         (
@@ -753,17 +789,20 @@ def _check_single_tree_scripts(tree_root: Path, repo_root: Optional[Path] = None
 
 
 def _check_inventory_and_ci_surface(repo_root: Path) -> int:
-    """Verify cross-tree cortex-librarian parity and CI self-test coverage when present."""
+    """Verify cross-tree custom agent parity and CI self-test coverage when present."""
     gaps = 0
-    ag_agents = repo_root / ("." + "agents") / "agents"
-    if ag_agents.is_dir() and not (ag_agents / "cortex-librarian.md").is_file():
-        gaps += 1
-    cl_skills = repo_root / ("." + "claude") / "skills"
-    if (
-        cl_skills.is_dir()
-        and not (cl_skills / "cortex-librarian" / "SKILL.md").is_file()
-    ):
-        gaps += 1
+    agent_specs = (
+        ("." + "agents", ".md"),
+        ("." + "claude", ".md"),
+        ("." + "codex", ".toml"),
+    )
+    for tree_name, ext in agent_specs:
+        ag_dir = repo_root / tree_name / "agents"
+        if not ag_dir.is_dir():
+            continue
+        for role in ("stage3-design-reviewer", "stage4-code-auditor"):
+            if not (ag_dir / f"{role}{ext}").is_file():
+                gaps += 1
     ci_yml = repo_root / ".github" / "workflows" / "ci.yml"
     has_harness_tree = (
         repo_root / ("." + "agents") / "tests" / "validate_tree.py"
@@ -776,7 +815,6 @@ def _check_inventory_and_ci_surface(repo_root: Path) -> int:
                 "coherence_bake_gate.py --audit-repo .",
                 "rubric_grade_gate.py --self-test",
                 "mcp_keyring_launcher.py --self-test",
-                "cortex_ingest.test.js",
             ),
         )
     return gaps

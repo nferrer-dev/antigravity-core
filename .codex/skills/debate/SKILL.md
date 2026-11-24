@@ -1,6 +1,6 @@
 ---
 name: debate
-description: The canonical Level 4 Map-Reduce orchestration engine for harness-nexus executing Concurrent Hierarchical Map-Reduce technical debates with Dynamic Ontology Discovery, Deterministic Empirical Survival, and Vectorized RAG Memory isolation. Use when delegated by technical-debate (Stage 2) or design-validate (Stage 3). Do not invoke for Stage 4 code diffs.
+description: The canonical Level 4 Map-Reduce orchestration engine for harness-nexus executing Concurrent Hierarchical Map-Reduce technical debates with Dynamic Ontology Discovery, Deterministic Empirical Survival, and Ephemeral Scratchpad Synthesis. Use when delegated by technical-debate (Stage 2) or design-validate (Stage 3). Do not invoke for Stage 4 code diffs.
 ---
 
 # Canonical Debate Engine (Flattened Map-Reduce Orchestration)
@@ -15,7 +15,7 @@ By explicit User directive, this skill overrides the unanimous consensus require
 
 ### Topology Constraint: The Parent Is the Only Orchestrator
 
-OpenAI Codex subagents spawned via `spawn_agent` do not nest Sub-Orchestrators in this engine. Every agent in every phase is spawned directly by the parent session via `spawn_agent` (`fork_context=false`), and the parent alone performs sharding, gating, memory ingestion, and cleanup. Passing `fork_context=false` isolates each subagent's context window (Zero Shared Context), so domain isolation is preserved without nesting.
+OpenAI Codex subagents spawned via `spawn_agent` do not nest Sub-Orchestrators in this engine. Every agent in every phase is spawned directly by the parent session via `spawn_agent` (`fork_context=false`), and the parent alone performs sharding, gating, scratchpad staging, and cleanup. Passing `fork_context=false` isolates each subagent's context window (Zero Shared Context), so domain isolation is preserved without nesting.
 
 ## Execution Topology
 
@@ -49,13 +49,12 @@ Subjective LLM scoring is strictly banned to prevent infinite hallucination loop
 3. **Fail-Closed Pruning:** A claim that fails its gate is deterministically rejected, regardless of how persuasive the prose was. A claim whose test cannot be run is demoted to analytic and flagged as unverified to the Adjudicator.
 4. **Teardown:** Remove the worktree (`git worktree remove --force`) once the gate completes or aborts.
 
-### Phase 4: Vectorized RAG Memory (State Isolation)
+### Phase 4: Ephemeral Scratchpad Synthesis (State Isolation)
 
-1. **Native Integration:** The parent commits each surviving argument and its PoC output to the `cortex` MCP server via `mcp__cortex__store_memory`.
-2. **Session-ID Namespace Bounding:** To prevent cross-talk between concurrent debates, every stored memory MUST be tagged with a unique session namespace (`debate-<artifact-slug>-<session-id>`), plus its shard name.
-3. **Synthesis via Retrieval:** The Hostile Adjudicator MUST NOT read a monolithic transcript. It queries `mcp__cortex__recall` scoped to the session namespace, shard by shard.
-4. **Graceful Degradation:** If the `cortex` MCP server is not configured, skip storage without failing the debate: write the survivors to `<scratchpad>\debate\<session-id>\survivors.md` (one section per shard) and hand the Adjudicator that path instead of the recall instruction.
-5. **Blind Argument Anonymization & Canonical Digest Ordering (`arXiv:2510.07517`, `arXiv:2505.19477`, `arXiv:2406.07791`):** Before ingesting shard arguments via `mcp__cortex__store_memory` or writing `survivors.md` for the Hostile Adjudicator, strip persona role labels (`Proponent`, `Critic`, `Radical Innovator`, `Enterprise Minimalist`, `Security Paranoiac`), sort surviving claims by the lexicographical SHA-256 digest of their normalized `{empirical_gate_command, exit_code, file_and_line_evidence}` payload (so `Proponent` is never deterministically placed in slot 1), and re-key each claim as neutral `Claim_A` / `Claim_B` (`Claim_1` / `Claim_2`) envelopes. When two claims have identical empirical exit codes, the Hostile Adjudicator MUST verify verdict consistency across both `(Claim_A, Claim_B)` and `(Claim_B, Claim_A)` orderings.
+1. **Ephemeral Scratchpad Staging:** The parent writes each surviving argument and its PoC output directly to `<scratchpad>\debate\<session-id>\survivors.md` (one scoped section per shard).
+2. **Session-ID Path Bounding:** To prevent cross-talk between concurrent debates, every survivors file MUST reside under its unique `<session-id>` scratch directory (`debate-<artifact-slug>-<session-id>`).
+3. **Synthesis via Scratchpad Retrieval:** The Hostile Adjudicator MUST NOT read a monolithic transcript. It reads only `<scratchpad>\debate\<session-id>\survivors.md` to inspect the anonymized shard arguments.
+4. **Blind Argument Anonymization & Canonical Digest Ordering (`arXiv:2510.07517`, `arXiv:2505.19477`, `arXiv:2406.07791`):** Before writing `survivors.md` for the Hostile Adjudicator, strip persona role labels (`Proponent`, `Critic`, `Radical Innovator`, `Enterprise Minimalist`, `Security Paranoiac`), sort surviving claims by the lexicographical SHA-256 digest of their normalized `{empirical_gate_command, exit_code, file_and_line_evidence}` payload (so `Proponent` is never deterministically placed in slot 1), and re-key each claim as neutral `Claim_A` / `Claim_B` (`Claim_1` / `Claim_2`) envelopes. When two claims have identical empirical exit codes, the Hostile Adjudicator MUST verify verdict consistency across both `(Claim_A, Claim_B)` and `(Claim_B, Claim_A)` orderings.
 
 ### Phase 5: Hostile Adjudicator (Terminal Verdict)
 
