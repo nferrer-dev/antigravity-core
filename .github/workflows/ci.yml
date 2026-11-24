@@ -89,7 +89,7 @@ jobs:
             TMP_DL=$(mktemp -d)
             gh release download --repo opengrep/opengrep --pattern "opengrep_linux_x86" --dir "$TMP_DL"
             install -m 755 "$TMP_DL/opengrep_linux_x86" "$BIN_DIR/opengrep"
-            gh release download --repo betterleaks/betterleaks --pattern "*linux_amd64.tar.gz" --dir "$TMP_DL"
+            gh release download --repo betterleaks/betterleaks --pattern "*linux_x64.tar.gz" --dir "$TMP_DL"
             tar -xzf "$TMP_DL"/*betterleaks*.tar.gz -C "$BIN_DIR" betterleaks
             gh release download --repo lycheeverse/lychee --pattern "*x86_64-unknown-linux-gnu.tar.gz" --dir "$TMP_DL"
             tar -xzf "$TMP_DL"/*lychee*.tar.gz -C "$BIN_DIR" lychee
@@ -121,8 +121,6 @@ jobs:
 
       - name: Run prek pre-commit hooks
         uses: j178/prek-action@0bb87d7f00b0c99306c8bcb8b8beba1eb581c037 # v1
-        env:
-          SKIP: antigravity-sync-global-config-check
         with:
           extra_args: --all-files
 

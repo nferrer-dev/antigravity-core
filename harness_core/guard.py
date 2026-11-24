@@ -51,6 +51,13 @@ _TAMPER_DIR_PAT = (
     r"(?:^|[\\/])\.(?:agents|claude|codex)[\\/](?:agents[\\/][^\\/]+\.(?:md|toml)|"
     r"skills[\\/][^\\/]+[\\/]scripts[\\/][^\\/]+\.py)$)"
 )
+_LINTER_TAMPER_PREFILTER_PAT = (
+    r"(?i)(?:^|[\\/])(?:"
+    r"\.(?:eslintrc|prettierrc|flake8|pylintrc|stylelintrc|editorconfig|ruff\.toml|mypy\.ini)(?:\.[^\\/]*)?|"
+    r"(?:eslint|prettier)\.config\.[^\\/]+|"
+    r"ruff\.toml|mypy\.ini|pyproject\.toml|setup\.cfg|tox\.ini"
+    r")$"
+)
 _GENERATED_OUT_PAT = r"(?i)[\\/](?:dist|build|\.next|out|target)[\\/]"
 _SCRATCH_PAT = r"(?i)(?:^|[\\/])scratch[\\/]"
 _IMPL_PLAN_PAT = r"(?i)(?:^|[\\/])implementation_plan\.md$"
@@ -85,9 +92,12 @@ _INLINE_SECRET_PAT = (
     r"\bGOCSPX-[A-Za-z0-9_-]{20,}|\bfc-[a-f0-9]{32}\b|\btvly-[A-Za-z0-9_-]{20,}|"
     r"\bxox[baprs]-[0-9A-Za-z-]{15,})"
 )
-_ENC_FLAG_PAT = (
-    r"(?i)(?:^|\s)-e(?:nc|nco|ncod|ncode|ncoded|ncodedc|ncodedco|ncodedcom|ncodedcomm|ncodedcomma|ncodedcomman|ncodedcommand)?\s+([A-Za-z0-9+/=]{12,})"
+_PS_REF_PAT = r"(?i)\b(?:powershell|pwsh)(?:\.exe)?\b"
+_ENC_LONG_FLAG_PAT = (
+    r"(?i)(?:^|\s)-enc(?:o|od|ode|oded|odedc|odedco|odedcom|odedcomm|odedcomma|odedcomman|odedcommand)?"
+    r"(?:\s+|=)([\"']?)([A-Za-z0-9+/=]{12,})\1"
 )
+_ENC_SHORT_FLAG_PAT = r"(?i)(?:^|\s)-en?(?:\s+|=)([\"']?)([A-Za-z0-9+/=]{12,})\1"
 _SHELL_TAMPER_OP_PAT = (
     r"(?i)(?:>>?|Out-File|Set-Content|Add-Content|Copy-Item|Move-Item|Remove-Item|"
     r"\b(?:cp|mv|rm|del|tee)\b|WriteAllText|WriteAllLines|AppendAllText|sed\s+-i)"
@@ -337,36 +347,23 @@ def _clear_taint_file(path_str: str) -> None:
         pass
 
 
-def _taint_other_conv(taint_cid: str, conv_id: str) -> bool:
-    return bool(taint_cid) and bool(conv_id) and taint_cid != conv_id
-
-
-def _can_expire_taint(expired: bool, taint_cid: str, conv_id: str) -> bool:
-    if not expired:
-        return False
-    if not taint_cid:
-        return True
-    return bool(conv_id) and taint_cid == conv_id
-
-
 def _eval_single_taint_file(path_str: str, conv_id: str) -> tuple[bool, bool, str]:
     """Evaluate one taint file returning (is_tainted, is_corrupt, reason)."""
     name = os.path.basename(path_str)
     data, load_err = _load_taint_json(path_str)
     if data is None:
         return True, True, load_err
-    taint_cid = _first_str(data, "conversationId", "session_id", "thread_id")
-    if _taint_other_conv(taint_cid, conv_id):
-        return False, False, ""
     if "timestamp" not in data:
         return True, False, f"active taint marker {name}"
     expired, corrupt, err = _parse_taint_expiry(data)
     if corrupt:
         return True, True, f"corrupt-web-taint-marker: {name} {err}"
-    if _can_expire_taint(expired, taint_cid, conv_id):
+    if not expired:
+        return True, False, f"active taint marker {name}"
+    taint_cid = _first_str(data, "conversationId", "session_id", "thread_id")
+    if not taint_cid or taint_cid == conv_id:
         _clear_taint_file(path_str)
-        return False, False, ""
-    return True, False, f"active taint marker {name}"
+    return False, False, ""
 
 
 def _inspect_taint_state(ctx: dict) -> tuple[bool, tuple[str, str, str] | None]:
@@ -428,7 +425,7 @@ def _check_self_tampering(ctx: dict) -> tuple[str, str, str] | None:
         norm = _norm_path(raw)
         if _rx_search(_TAMPER_FILE_PAT, norm) or _rx_search(_TAMPER_DIR_PAT, norm):
             return ("force_ask", "harness-config-self-tampering", f"Harness protection triggered on {raw}")
-        if re.search(r"(?i)(?:pyproject\.toml|setup\.cfg|tox\.ini|\.ruff\.toml|\.eslintrc|\.prettierrc|\.flake8|\.pylintrc|mypy\.ini)", raw):
+        if _rx_search(_LINTER_TAMPER_PREFILTER_PAT, norm):
             pis = _load_prompt_injection_scan()
             if pis is not None:
                 tamper = pis.check_config_tamper(raw, joined_text)
@@ -877,9 +874,26 @@ def _parse_int_ip(host: str):
         return _parse_ipv4_shorthand(clean)
 
 
+_BLOCKED_EXACT_HOSTS = frozenset({"100.100.100.200", "instance-data", "metadata"})
+_BLOCKED_HOST_DOMAINS = (
+    "localhost",
+    "nip.io",
+    "sslip.io",
+    "xip.io",
+    "traefik.me",
+    "localtest.me",
+    "lvh.me",
+    "vcap.me",
+    "metadata.goog",
+    "metadata.google.internal",
+)
+
+
 def _is_blocked_hostname(host: str) -> bool:
-    return host in ("localhost", "100.100.100.200", "instance-data", "metadata") or host.endswith(
-        (".localhost", ".local", ".internal")
+    return (
+        host in _BLOCKED_EXACT_HOSTS
+        or host.endswith((".local", ".internal"))
+        or any(host == d or host.endswith("." + d) for d in _BLOCKED_HOST_DOMAINS)
     )
 
 
@@ -889,18 +903,52 @@ def _is_disallowed_ip(ip_obj) -> bool:
     return any(getattr(check_ip, attr) for attr in attrs) or (not check_ip.is_global)
 
 
+def _dns_resolves_unsafe(host: str, port: int, sock_mod, thr_mod) -> bool:
+    """Resolve host in bounded 1.5s daemon thread; check returned IPs against SSRF blocklist."""
+    addrs: list[tuple] = []
+    errs: list[OSError] = []
+
+    def _lookup() -> None:
+        try:
+            addrs.extend(sock_mod.getaddrinfo(host, port, type=sock_mod.SOCK_STREAM))
+        except OSError as exc:
+            errs.append(exc)
+
+    worker = thr_mod.Thread(target=_lookup, daemon=True)
+    worker.start()
+    worker.join(1.5)
+    if worker.is_alive():
+        return True
+    if errs:
+        return os.environ.get("AG_GUARD_STRICT_DNS", "") == "1"
+    for entry in addrs:
+        raw_ip = str(entry[4][0]).split("%", 1)[0]
+        ip_obj = _parse_int_ip(raw_ip)
+        if ip_obj is None or _is_disallowed_ip(ip_obj):
+            return True
+    return False
+
+
 def _is_unsafe_url(raw_url: str) -> bool:
     """Return True if raw_url uses non-HTTP(S) scheme or targets loopback/private/IMDS."""
+    import socket
+    import threading
     from urllib.parse import urlsplit
 
     parsed = urlsplit(raw_url.strip())
     if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
         return True
+    try:
+        port = parsed.port
+    except ValueError:
+        return True
     host = parsed.hostname.lower().rstrip(".")
     if _is_blocked_hostname(host):
         return True
     ip_obj = _parse_int_ip(host)
-    return False if ip_obj is None else _is_disallowed_ip(ip_obj)
+    if ip_obj is not None:
+        return _is_disallowed_ip(ip_obj)
+    return _dns_resolves_unsafe(host, port or 80, socket, threading)
 
 
 def _check_url_fetch(ctx: dict) -> tuple[str, str, str] | None:
@@ -996,13 +1044,14 @@ def _decode_b64_commands(cmd: str) -> list[str]:
     import base64
 
     out: list[str] = []
-    for m in _rx(_ENC_FLAG_PAT).finditer(cmd):
-        blob = m.group(1)
-        pad = blob + "=" * (-len(blob) % 4)
-        try:
-            out.append(base64.b64decode(pad, validate=False).decode("utf-16-le", errors="ignore"))
-        except ValueError:
-            continue
+    for pat in (_ENC_LONG_FLAG_PAT, _ENC_SHORT_FLAG_PAT):
+        for m in _rx(pat).finditer(cmd):
+            blob = m.group(2)
+            pad = blob + "=" * (-len(blob) % 4)
+            try:
+                out.append(base64.b64decode(pad, validate=False).decode("utf-16-le", errors="ignore"))
+            except ValueError:
+                continue
     return out
 
 
@@ -1029,6 +1078,27 @@ _SHELL_RULE_HINTS = (
     "invoke-expression", "iex", "format-volume", "diskpart", "mkfs",
     "kill", "stop-process", "drop", "truncate", "terraform", "kubectl", "reg",
 )
+_SEARCH_ONLY_CMDS = frozenset({
+    "grep", "egrep", "fgrep", "rg", "findstr", "select-string",
+    "echo", "cat", "type", "get-content", "less", "head", "tail",
+})
+_PREFIX_KEYWORDS = frozenset({"(", "{", "!", "then", "do", "else", "elif"})
+_WRAPPER_CMDS = frozenset({"command", "exec", "nohup", "time", "env", "sudo", "nice", "timeout", "xargs"})
+_WRAPPER_FLAG_WITH_ARG: dict[str, frozenset[str]] = {
+    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "--argv0"}),
+    "sudo": frozenset({"-u", "--user", "-g", "--group", "-C", "-h", "-p", "-r", "-t"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
+    "xargs": frozenset({"-I", "-J", "-L", "-n", "-P", "-s", "-d", "-E", "-a"}),
+}
+_GIT_GLOBAL_VAL_FLAGS = frozenset({"--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"})
+_GIT_CONFIG_READONLY = frozenset({
+    "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l", "--show-origin",
+})
+_GIT_CONFIG_MUTATING = frozenset({
+    "--unset", "--unset-all", "--replace-all", "--add", "--remove-section", "--rename-section", "-e", "--edit",
+})
+_GIT_MSG_SUBCMDS = frozenset({"commit", "tag", "notes", "merge"})
 
 
 def _has_any(text: str, needles: tuple[str, ...]) -> bool:
@@ -1039,13 +1109,287 @@ def _has_any(text: str, needles: tuple[str, ...]) -> bool:
     return False
 
 
-def _deobfuscate_shell(cmd: str) -> tuple[str, bool, str]:
+def _cmd_basename(tok: str) -> str:
+    """Normalize POSIX/Windows command path and strip optional .exe suffix."""
+    base = tok.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+    return base[:-4] if base.endswith(".exe") else base
+
+
+def _next_quote(ch: str, quote: str | None) -> str | None:
+    if quote is None:
+        return ch if ch in ("'", '"') else None
+    return None if ch == quote else quote
+
+
+def _advance_quote_depth(ch: str, quote: str | None, depth: int) -> tuple[str | None, int]:
+    """Advance quote state and parenthesis nesting depth by one character."""
+    if quote is not None:
+        return (None if ch == quote else quote), depth
+    if ch in ("'", '"'):
+        return ch, depth
+    if ch == "(":
+        return None, depth + 1
+    if ch == ")" and depth > 0:
+        return None, depth - 1
+    return None, depth
+
+
+def _amp_sep_len(cmd: str, i: int, nxt: str) -> int:
+    if i > 0 and cmd[i - 1] in (">", "<"):
+        return 0
+    if nxt == ">":
+        return 0
+    return 2 if nxt == "&" else 1
+
+
+def _sep_len_at(cmd: str, i: int) -> int:
+    """Return shell command separator width (1 or 2) at cmd[i], or 0."""
+    ch = cmd[i]
+    nxt = cmd[i + 1] if i + 1 < len(cmd) else ""
+    if ch in ("\r", "\n"):
+        return 2 if ch == "\r" and nxt == "\n" else 1
+    if ch == ";":
+        return 1
+    if ch == "|":
+        return 2 if nxt in ("|", "&") else 1
+    return _amp_sep_len(cmd, i, nxt) if ch == "&" else 0
+
+
+def _is_bs_escape(cmd: str, i: int, quote: str | None, allow_bs: bool) -> bool:
+    return allow_bs and quote == '"' and cmd[i] == "\\" and i + 1 < len(cmd)
+
+
+def _split_pass(cmd: str, allow_bs: bool) -> tuple[list[str], bool]:
+    """Split cmd on top-level separators outside quotes/parens; return (segs, balanced)."""
+    segs: list[str] = []
+    start, i, n, quote, depth = 0, 0, len(cmd), None, 0
+    while i < n:
+        if _is_bs_escape(cmd, i, quote, allow_bs):
+            i += 2
+            continue
+        sep = _sep_len_at(cmd, i) if (quote is None and depth == 0) else 0
+        if sep:
+            segs.append(cmd[start:i])
+            i += sep
+            start = i
+            continue
+        quote, depth = _advance_quote_depth(cmd[i], quote, depth)
+        i += 1
+    segs.append(cmd[start:])
+    return segs, (quote is None and depth == 0)
+
+
+def _merge_unique_segs(primary: list[str], secondary: list[str]) -> list[str]:
+    merged = list(primary)
+    for seg in secondary:
+        if seg not in merged:
+            merged.append(seg)
+    return [s for s in merged if s.strip()]
+
+
+def _split_shell_segments(cmd: str) -> list[str]:
+    """Quote-aware shell segment splitter retaining literal-backslash splits against \\" desync."""
+    segs_no_bs, bal_no_bs = _split_pass(cmd, allow_bs=False)
+    if bal_no_bs:
+        return [s for s in segs_no_bs if s.strip()]
+    if '\\"' in cmd:
+        segs_bs, bal_bs = _split_pass(cmd, allow_bs=True)
+        if bal_bs:
+            return _merge_unique_segs(segs_bs, segs_no_bs)
+    return [s for s in re.split(r"(?:\r?\n|&&|\|\||[;|&])", cmd) if s.strip()]
+
+
+def _read_quoted_step(
+    seg: str, i: int, quote: str, buf: list[str], allow_bs: bool
+) -> tuple[str | None, int]:
+    """Consume one character inside a quoted token; return (updated_quote, next_idx)."""
+    if allow_bs and quote == '"' and seg[i] == "\\" and i + 1 < len(seg) and seg[i + 1] in ('"', "\\"):
+        buf.append(seg[i + 1])
+        return quote, i + 2
+    if seg[i] == quote:
+        return None, i + 1
+    buf.append(seg[i])
+    return quote, i + 1
+
+
+def _stops_unquoted_token(ch: str, keep_parens: bool) -> bool:
+    return ch.isspace() or (not keep_parens and ch in (")", "}"))
+
+
+def _read_one_token(seg: str, i: int, allow_bs: bool) -> tuple[tuple[str, str, bool], int]:
+    """Read one quote-aware token returning ((raw, unquoted, was_quoted), next_idx)."""
+    if seg[i] in ("(", ")", "{", "}"):
+        return (seg[i], seg[i], False), i + 1
+    start, n = i, len(seg)
+    keep_parens = seg[i : i + 2] in ("$(", "<(", ">(", "${")
+    buf: list[str] = []
+    quote: str | None = None
+    was_quoted = False
+    while i < n:
+        ch = seg[i]
+        if quote is not None:
+            quote, i = _read_quoted_step(seg, i, quote, buf, allow_bs)
+            continue
+        if _stops_unquoted_token(ch, keep_parens):
+            break
+        if ch in ("'", '"'):
+            quote, was_quoted = ch, True
+        else:
+            buf.append(ch)
+        i += 1
+    return (seg[start:i], "".join(buf), was_quoted), i
+
+
+def _quotes_balanced_no_bs(seg: str) -> bool:
+    quote: str | None = None
+    for ch in seg:
+        if ch in ("'", '"'):
+            quote = _next_quote(ch, quote)
+    return quote is None
+
+
+def _tokenize_segment(seg: str, allow_bs: bool | None = None) -> list[tuple[str, str, bool]]:
+    """Tokenize a shell segment into (raw_token, unquoted_text, was_quoted) tuples."""
+    use_bs = (not _quotes_balanced_no_bs(seg)) if allow_bs is None else allow_bs
+    tokens: list[tuple[str, str, bool]] = []
+    i, n = 0, len(seg)
+    while i < n:
+        while i < n and seg[i].isspace():
+            i += 1
+        if i < n:
+            tok, i = _read_one_token(seg, i, use_bs)
+            tokens.append(tok)
+    return tokens
+
+
+def _skip_one_wrapper_tok(
+    wrapper: str, arg_flags: frozenset[str], tokens: list[tuple[str, str, bool]], idx: int
+) -> int:
+    val = tokens[idx][1]
+    if val in arg_flags:
+        return idx + 2
+    if val.startswith("-"):
+        return idx + 1
+    if wrapper == "env" and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", val):
+        return idx + 1
+    if wrapper == "timeout" and re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", val):
+        return idx + 1
+    return -1
+
+
+def _skip_wrapper_args(wrapper: str, tokens: list[tuple[str, str, bool]], idx: int) -> int:
+    """Skip flags/options belonging to a prefix wrapper command like env, sudo, nice, timeout."""
+    arg_flags = _WRAPPER_FLAG_WITH_ARG.get(wrapper, frozenset())
+    while idx < len(tokens):
+        val = tokens[idx][1]
+        if val == "--":
+            return idx + 1
+        if wrapper == "command" and val in ("-v", "-V"):
+            return len(tokens)
+        nxt = _skip_one_wrapper_tok(wrapper, arg_flags, tokens, idx)
+        if nxt < 0:
+            break
+        idx = nxt
+    return idx
+
+
+def _skip_cmd_prefixes(tokens: list[tuple[str, str, bool]]) -> int:
+    """Advance past leading subshell parens, assignments, and wrapper commands."""
+    idx = 0
+    while idx < len(tokens):
+        _, val, quoted = tokens[idx]
+        if val in _PREFIX_KEYWORDS:
+            idx += 1
+        elif not quoted and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", val):
+            idx += 1
+        elif _cmd_basename(val) in _WRAPPER_CMDS:
+            idx = _skip_wrapper_args(_cmd_basename(val), tokens, idx + 1)
+        else:
+            break
+    return idx
+
+
+def _advance_git_global_flag(tokens: list[tuple[str, str, bool]], i: int) -> int:
+    """Advance past one git global flag (and its argument if space-separated)."""
+    val = tokens[i][1]
+    if val in _GIT_GLOBAL_VAL_FLAGS or val in ("-C", "-c"):
+        return i + 2
+    if val == "--exec-path":
+        nxt = tokens[i + 1][1].lower() if i + 1 < len(tokens) else ""
+        return i + 1 if nxt in ("reset", "push", "commit", "config", "grep") else i + 2
+    return i + 1
+
+
+def _parse_git_invocation(
+    tokens: list[tuple[str, str, bool]], git_idx: int
+) -> tuple[str, list[tuple[str, str, bool]]]:
+    """Skip git global flags and return (subcommand_lower, remaining_arg_tokens)."""
+    i = git_idx + 1
+    while i < len(tokens):
+        val = tokens[i][1]
+        if val == "--" or not val.startswith("-"):
+            break
+        i = _advance_git_global_flag(tokens, i)
+    if i < len(tokens) and tokens[i][1] == "--":
+        i += 1
+    if i >= len(tokens):
+        return "", []
+    return tokens[i][1].lower(), tokens[i + 1 :]
+
+
+def _is_search_only_tokens(tokens: list[tuple[str, str, bool]]) -> bool:
+    """Return True if segment command is a search/print utility or git grep."""
+    idx = _skip_cmd_prefixes(tokens)
+    if idx >= len(tokens):
+        return False
+    cmd_name = _cmd_basename(tokens[idx][1])
+    if cmd_name in _SEARCH_ONLY_CMDS:
+        return True
+    if cmd_name == "git":
+        subcmd, _ = _parse_git_invocation(tokens, idx)
+        return subcmd == "grep"
+    return False
+
+
+def _strip_carets_outside_quotes(text: str) -> str:
+    """Remove backticks and unquoted carets while preserving ^ inside quoted patterns."""
+    out: list[str] = []
+    quote: str | None = None
+    for ch in text:
+        if ch in ("'", '"'):
+            quote = _next_quote(ch, quote)
+        if ch != "`" and (ch != "^" or quote is not None):
+            out.append(ch)
+    return "".join(out)
+
+
+def _deobfuscate_shell(
+    cmd: str, tokens: list[tuple[str, str, bool]] | None = None
+) -> tuple[str, bool, str]:
     """Normalize backtick/caret/empty-quote/split-quote obfuscation and unwrap quoted verbs/flags."""
     if '"' not in cmd and "'" not in cmd and "`" not in cmd and "^" not in cmd:
         return cmd, False, cmd
-    deob = re.sub(r'""|\'\'', "", cmd).replace("`", "").replace("^", "")
+    toks = _tokenize_segment(cmd) if tokens is None else tokens
+    deob = re.sub(r'""|\'\'', "", cmd)
+    if _is_search_only_tokens(toks):
+        deob = _strip_carets_outside_quotes(deob)
+    else:
+        deob = deob.replace("`", "").replace("^", "")
     deob = _rx(_QUOTE_SPLIT_PAT).sub(lambda m: m.group(2) or m.group(4) or "", deob)
     return deob, (deob != cmd), _unwrap_standalone_qcmds(deob)
+
+
+def _find_git_cmd_index(tokens: list[tuple[str, str, bool]]) -> int | None:
+    """Locate command-position git/git.exe across wrappers, assignments, and subshells."""
+    idx = _skip_cmd_prefixes(tokens)
+    if idx >= len(tokens) or _is_search_only_tokens(tokens):
+        return None
+    if _cmd_basename(tokens[idx][1]) == "git":
+        return idx
+    for k in range(idx + 1, len(tokens)):
+        if _cmd_basename(tokens[k][1]) == "git":
+            return k
+    return None
 
 
 def _mask_git_msg_cb(match: re.Match[str]) -> str:
@@ -1055,8 +1399,16 @@ def _mask_git_msg_cb(match: re.Match[str]) -> str:
     return f'{match.group(1)} ""'
 
 
-def _mask_git_msg_literals(seg: str) -> str:
-    if "-" not in seg or "git" not in seg.lower() or not re.search(r"(?i)^\s*git(?:\.exe)?\b", seg):
+def _mask_git_msg_literals(seg: str, tokens: list[tuple[str, str, bool]] | None = None) -> str:
+    """Mask -m/--message string literals on command-position git commit/tag/notes/merge."""
+    if "-" not in seg or "git" not in seg.lower():
+        return seg
+    toks = _tokenize_segment(seg) if tokens is None else tokens
+    git_idx = _find_git_cmd_index(toks)
+    if git_idx is None:
+        return seg
+    subcmd, _ = _parse_git_invocation(toks, git_idx)
+    if subcmd not in _GIT_MSG_SUBCMDS:
         return seg
     pat = r'(?i)(?<![A-Za-z0-9_-])(-[a-z]*m|--message)(?:=|\s*)("[^"]*"|\'[^\']*\')'
     return re.sub(pat, _mask_git_msg_cb, seg)
@@ -1093,12 +1445,103 @@ def _check_secret_and_tamper_seg(seg: str) -> tuple[str, str, str] | None:
     return None
 
 
-def _check_shell_destructive_patterns(seg: str) -> tuple[str, str, str] | None:
+def _short_commit_flags_have_n(subcmd: str, chars: str) -> tuple[bool, bool]:
+    for idx, ch in enumerate(chars):
+        if ch in ("m", "F", "c", "C", "t"):
+            return False, (idx == len(chars) - 1)
+        if ch == "n" and subcmd == "commit":
+            return True, False
+    return False, False
+
+
+def _has_git_noverify_flag(subcmd: str, args: list[tuple[str, str, bool]]) -> bool:
+    """Return True if commit/push args contain --no-verify or commit -n outside -m literals."""
+    skip_next = False
+    for _, val, _ in args:
+        if skip_next:
+            skip_next = False
+            continue
+        if val in ("--message", "--file", "--template"):
+            skip_next = True
+            continue
+        if val == "--no-verify":
+            return True
+        if val.startswith("-") and not val.startswith("--"):
+            hit, skip_next = _short_commit_flags_have_n(subcmd, val[1:])
+            if hit:
+                return True
+    return False
+
+
+def _is_push_force_flag(low: str) -> bool:
+    return low == "--force" or (low.startswith("-") and not low.startswith("--") and "f" in low[1:])
+
+
+def _is_git_force_push(args: list[tuple[str, str, bool]]) -> bool:
+    has_force = False
+    has_target = False
+    for _, val, _ in args:
+        low = val.lower()
+        if _is_push_force_flag(low):
+            has_force = True
+        elif low in ("--all", "--mirror") or re.search(r"(?:^|[:/])(?:main|master)$", low):
+            has_target = True
+    return has_force and has_target
+
+
+def _is_git_config_mutation(args: list[tuple[str, str, bool]]) -> bool:
+    vals = {v.lower().split("=", 1)[0] for _, v, _ in args}
+    if vals & _GIT_CONFIG_MUTATING:
+        return True
+    return not bool(vals & _GIT_CONFIG_READONLY)
+
+
+def _has_hard_flag(args: list[tuple[str, str, bool]]) -> bool:
+    for _, v, _ in args:
+        if v.lower() == "--hard":
+            return True
+    return False
+
+
+def _check_git_push_commit(subcmd: str, args: list[tuple[str, str, bool]]) -> tuple[str, str, str] | None:
+    if subcmd == "push" and _is_git_force_push(args):
+        return ("deny", "git-push-force-protected-branch", "Blocked force push to main/master")
+    if subcmd in ("commit", "push") and _has_git_noverify_flag(subcmd, args):
+        return ("deny", "git-no-verify-bypass", "Blocked git hook bypass (--no-verify / -n)")
+    return None
+
+
+def _check_git_subcmd(subcmd: str, args: list[tuple[str, str, bool]]) -> tuple[str, str, str] | None:
+    """Validate parsed git subcommand and args against reset, push, commit, and config guards."""
+    if subcmd == "reset":
+        if _has_hard_flag(args):
+            return ("deny", "git-reset-hard-protected-branch", "Blocked unconditional git reset --hard")
+        return None
+    if subcmd == "config":
+        if _is_git_config_mutation(args):
+            return ("deny", "git-config-mutation-guard", "Blocked mutating git config command")
+        return None
+    return _check_git_push_commit(subcmd, args)
+
+
+def _check_git_tokens(tokens: list[tuple[str, str, bool]]) -> tuple[str, str, str] | None:
+    """Enforce git reset --hard, push --force, git config, and --no-verify rules."""
+    git_idx = _find_git_cmd_index(tokens)
+    if git_idx is None:
+        return None
+    subcmd, args = _parse_git_invocation(tokens, git_idx)
+    return _check_git_subcmd(subcmd, args)
+
+
+def _check_shell_destructive_patterns(
+    seg: str, tokens: list[tuple[str, str, bool]] | None = None
+) -> tuple[str, str, str] | None:
     """Check one shell segment for secrets, tampering, rm -rf, destructive rules, and git guards."""
     sec_hit = _check_secret_and_tamper_seg(seg)
     if sec_hit is not None:
         return sec_hit
-    check_seg = _mask_git_msg_literals(seg)
+    toks = _tokenize_segment(seg) if tokens is None else tokens
+    check_seg = _mask_git_msg_literals(seg, toks)
     rm_hit = _check_rm_force(check_seg)
     if rm_hit is not None:
         return rm_hit
@@ -1106,46 +1549,7 @@ def _check_shell_destructive_patterns(seg: str) -> tuple[str, str, str] | None:
         for decision, rule_id, pat, msg in _SHELL_RULES:
             if _rx_search(pat, check_seg):
                 return (decision, rule_id, msg)
-    return _check_git_shell_rules(check_seg)
-
-
-_SEARCH_ONLY_SEG_PAT = (
-    r"(?i)^\s*(?:grep|rg|git\s+grep|findstr|Select-String|echo|cat|type|Get-Content|less|head|tail)\b"
-)
-
-
-def _is_git_action_seg(seg: str) -> bool:
-    if not re.search(r"(?i)\bgit(?:\.exe)?\b", seg):
-        return False
-    if _rx_search(_SEARCH_ONLY_SEG_PAT, seg):
-        return bool(re.search(r"[$<]\(", seg))
-    return True
-
-
-def _is_git_rule_candidate(seg: str) -> bool:
-    seg_l = seg.lower()
-    return "git" in seg_l and _has_any(seg_l, ("reset", "push", "commit", "config")) and _is_git_action_seg(seg)
-
-
-def _check_git_shell_rules(seg: str) -> tuple[str, str, str] | None:
-    """Enforce unconditional git reset --hard, push --force, git config, and --no-verify rules."""
-    if not _is_git_rule_candidate(seg):
-        return None
-    if re.search(r"(?i)\bgit(?:\.exe)?\b[^\n;|&]*\breset\b[^\n;|&]*--hard\b", seg):
-        return ("deny", "git-reset-hard-protected-branch", "Blocked unconditional git reset --hard")
-    if re.search(
-        r"(?i)\bgit(?:\.exe)?\b[^\n;|&]*\bpush\b[^\n;|&]*(?:--force(?!-with-lease)|-f\b)[^\n;|&]*\b(?:main|master|--all|--mirror)\b", seg
-    ) or re.search(
-        r"(?i)\bgit(?:\.exe)?\b[^\n;|&]*\bpush\b[^\n;|&]*\b(?:main|master)\b[^\n;|&]*(?:--force(?!-with-lease)|-f\b)", seg
-    ):
-        return ("deny", "git-push-force-protected-branch", "Blocked force push to main/master")
-    if re.search(r"(?i)\bgit(?:\.exe)?\b[^\n;|&]*\b(?:commit|push)\b[^\n;|&]*(?:--no-verify|\s-[a-z]*n[a-z]*\b)", seg):
-        return ("deny", "git-no-verify-bypass", "Blocked git hook bypass (--no-verify / -n)")
-    if re.search(r"(?i)\bgit(?:\.exe)?\b[^\n;|&]*\bconfig\b", seg) and not re.search(
-        r"(?i)\bconfig\b[^\n;|&]*(?:--get|--get-all|--get-regexp|--list|-l\b|--show-origin)", seg
-    ):
-        return ("deny", "git-config-mutation-guard", "Blocked mutating git config command")
-    return None
+    return _check_git_tokens(toks)
 
 
 def _enc_command_deny(cmd: str) -> tuple[str, str, str]:
@@ -1154,40 +1558,284 @@ def _enc_command_deny(cmd: str) -> tuple[str, str, str]:
     return ("deny", "obfuscated-encoded-command", f"Blocked -EncodedCommand payload ({preview})")
 
 
-def _eval_deob_segments(eval_cmd: str, changed: bool, is_tainted: bool) -> tuple[str, str, str] | None:
-    """Evaluate split segments of canonicalized shell command against destructive & egress rules."""
-    for raw_seg in re.split(r"(?:\r?\n|&&|\|\||[;|&])", eval_cmd):
-        hit = _check_shell_destructive_patterns(raw_seg)
-        if hit is not None:
-            if changed:
-                return ("deny", "obfuscated-encoded-command", f"Obfuscated command blocked ({hit[1]}): {hit[2]}")
-            return hit
-        if is_tainted and _rx_search(_EGRESS_PAT, raw_seg):
-            return ("force_ask", "untrusted-web-egress-taint", "Network egress requires confirmation in tainted session")
-    return None
-
-
-def _check_encoded_flag(cmd: str, eval_cmd: str) -> tuple[str, str, str] | None:
-    if "-e" not in cmd.lower() and "-e" not in eval_cmd.lower():
+def _check_encoded_flag_seg(
+    raw_seg: str, eval_seg: str, tokens: list[tuple[str, str, bool]]
+) -> tuple[str, str, str] | None:
+    """Enforce -EncodedCommand/-enc/-e rules; scope short -e/-en to non-search PowerShell segments."""
+    if "-e" not in raw_seg.lower() and "-e" not in eval_seg.lower():
         return None
-    if _rx_search(_ENC_FLAG_PAT, eval_cmd):
-        return _enc_command_deny(eval_cmd)
-    if _rx_search(_ENC_FLAG_PAT, cmd):
-        return _enc_command_deny(cmd)
+    if _is_search_only_tokens(tokens):
+        return None
+    has_ps = bool(_rx_search(_PS_REF_PAT, eval_seg + " " + raw_seg))
+    for candidate in (eval_seg, raw_seg):
+        if _rx_search(_ENC_LONG_FLAG_PAT, candidate):
+            return _enc_command_deny(candidate)
+        if has_ps and _rx_search(_ENC_SHORT_FLAG_PAT, candidate):
+            return _enc_command_deny(candidate)
     return None
+
+
+def _is_subst_bs(seg: str, i: int, quote: str | None, allow_bs: bool) -> bool:
+    return allow_bs and quote != "'" and seg[i] == "\\" and i + 1 < len(seg)
+
+
+def _skip_hash_comment(seg: str, i: int, start: int) -> int:
+    if i > start and not seg[i - 1].isspace() and seg[i - 1] not in ";|&(":
+        return i
+    nl = seg.find("\n", i + 1)
+    return len(seg) if nl == -1 else nl + 1
+
+
+def _find_matching_paren(seg: str, start: int, allow_bs: bool = True) -> int:
+    """Return index of matching ')' for '(' opened just before start, or -1."""
+    depth, quote, i, n = 1, None, start, len(seg)
+    while i < n:
+        ch = seg[i]
+        if _is_subst_bs(seg, i, quote, allow_bs):
+            i += 2
+            continue
+        if quote is None and ch == "#":
+            nxt = _skip_hash_comment(seg, i, start)
+            if nxt > i:
+                i = nxt
+                continue
+        quote, depth = _advance_quote_depth(ch, quote, depth)
+        if depth == 0:
+            return i
+        i += 1
+    return -1
+
+
+def _extend_case_paren(seg: str, body_start: int, end: int) -> int:
+    """Extend $(...) past `esac` or outer `)` when POSIX `case` uses `)` pattern delimiters."""
+    if not re.search(r"(?i)\bcase\b", seg[body_start:end]):
+        return end
+    esac_m = re.search(r"(?i)\besac\b", seg[end:])
+    if esac_m is not None:
+        after_esac = seg.find(")", end + esac_m.end())
+        if after_esac != -1:
+            return after_esac
+    outer = seg.rfind(")")
+    return outer if outer > end else end
+
+
+def _extract_subst_at(seg: str, i: int, quote: str | None, out: list[str], allow_bs: bool) -> int:
+    """If an inner substitution/subshell/backtick opens at seg[i], append inner and return next idx."""
+    if seg[i : i + 2] in ("$(", "<(", ">("):
+        end = _find_matching_paren(seg, i + 2, allow_bs)
+        if end != -1:
+            end = _extend_case_paren(seg, i + 2, end)
+            out.append(seg[i + 2 : end])
+            return end + 1
+    if quote is None and seg[i] == "(":
+        end = _find_matching_paren(seg, i + 1, allow_bs)
+        if end != -1:
+            out.append(seg[i + 1 : end])
+            return end + 1
+    if seg[i] == "`":
+        end = seg.find("`", i + 1)
+        if end != -1:
+            out.append(seg[i + 1 : end])
+            return end + 1
+    return i
+
+
+def _scan_subst_pass(seg: str, allow_bs: bool) -> list[str]:
+    out: list[str] = []
+    quote: str | None = None
+    i, n = 0, len(seg)
+    while i < n:
+        ch = seg[i]
+        if _is_subst_bs(seg, i, quote, allow_bs):
+            i += 2
+            continue
+        if quote == "'" or ch in ("'", '"'):
+            quote = _next_quote(ch, quote)
+            i += 1
+            continue
+        end = _extract_subst_at(seg, i, quote, out, allow_bs)
+        i = end if end > i else i + 1
+    return out
+
+
+def _scan_subst_and_backticks(seg: str) -> list[str]:
+    """Extract $(...), <(...), >(...), subshell (...), and `...` payloads outside single quotes."""
+    out = _scan_subst_pass(seg, allow_bs=False)
+    if "\\" in seg:
+        out.extend(_scan_subst_pass(seg, allow_bs=True))
+    return out
+
+
+def _is_ps_cmd_flag(val: str) -> bool:
+    low = val.lower()
+    return len(low) >= 2 and "-command".startswith(low)
+
+
+def _is_posix_c_flag(val: str) -> bool:
+    return val.startswith("-") and not val.startswith("--") and "c" in val[1:]
+
+
+def _tail_cmd_str(tokens: list[tuple[str, str, bool]], arg_start: int) -> str:
+    """Reconstruct inner shell command string from single or multi-token tail args."""
+    if arg_start + 1 == len(tokens):
+        val = tokens[arg_start][1].strip()
+        if val.startswith("{") and val.endswith("}"):
+            return val[1:-1].strip()
+        return val
+    return " ".join(t[0] for t in tokens[arg_start:])
+
+
+def _match_shell_c_flag(cmd_name: str, val: str, tokens: list[tuple[str, str, bool]], next_idx: int) -> str | None:
+    if cmd_name in ("bash", "sh", "zsh") and _is_posix_c_flag(val):
+        return tokens[next_idx][1]
+    if cmd_name in ("powershell", "pwsh") and _is_ps_cmd_flag(val):
+        return _tail_cmd_str(tokens, next_idx)
+    if cmd_name == "cmd" and val.lower() in ("/c", "/k"):
+        return _tail_cmd_str(tokens, next_idx)
+    return None
+
+
+def _join_attached_tail(head: str, tokens: list[tuple[str, str, bool]], next_idx: int) -> str:
+    if next_idx < len(tokens):
+        return f"{head} {_tail_cmd_str(tokens, next_idx)}".strip()
+    return head
+
+
+def _match_attached_c_flag(
+    cmd_name: str, raw: str, val: str, tokens: list[tuple[str, str, bool]], next_idx: int
+) -> str | None:
+    """Match attached inner-command flags like sh -c'...', pwsh -c'...', cmd /c'...'."""
+    if cmd_name in ("bash", "sh", "zsh"):
+        if re.match(r"^-[A-Za-z]*c(?=[\"']).+$", raw):
+            return _join_attached_tail(val[raw.index("c") + 1 :], tokens, next_idx)
+        m = re.match(r"^-c(.+)$", val)
+        return _join_attached_tail(m.group(1), tokens, next_idx) if m else None
+    if cmd_name in ("powershell", "pwsh"):
+        m = re.match(r"(?i)^(-c(?:o|om|omm|omma|omman|ommand)?)(?=[\"']).+$", raw)
+        return _join_attached_tail(val[len(m.group(1)) :], tokens, next_idx) if m else None
+    if cmd_name == "cmd":
+        m = re.match(r"(?i)^/(?:c|k)(.+)$", val)
+        return _join_attached_tail(m.group(1), tokens, next_idx) if m else None
+    return None
+
+
+def _env_split_arg_at(tokens: list[tuple[str, str, bool]], i: int) -> tuple[str, int] | None:
+    val = tokens[i][1]
+    if val in ("-S", "--split-string") and i + 1 < len(tokens):
+        return tokens[i + 1][1], i + 2
+    if val.startswith("--split-string="):
+        return val.split("=", 1)[1], i + 1
+    if val.startswith("-S") and len(val) > 2:
+        return val[2:], i + 1
+    return None
+
+
+def _extract_env_split_cmds(tokens: list[tuple[str, str, bool]], limit: int) -> list[str]:
+    if not any(_cmd_basename(t[1]) == "env" for t in tokens[:limit]):
+        return []
+    out: list[str] = []
+    for i in range(limit):
+        parsed = _env_split_arg_at(tokens, i)
+        if parsed is not None:
+            arg, tail_start = parsed
+            out.append(_join_attached_tail(arg, tokens, tail_start))
+    return out
+
+
+def _extract_cmd_slash_token(tokens: list[tuple[str, str, bool]], idx: int) -> str | None:
+    """Extract inner command from cmd/c or cmd.exe/k fused command tokens."""
+    m = re.match(r"(?i)^(?:.*[/\\])?cmd(?:\.exe)?/(?:c|k)(.*)$", tokens[idx][1])
+    if m is None:
+        return None
+    return _join_attached_tail(m.group(1), tokens, idx + 1)
+
+
+def _extract_wrapper_shell_cmd(tokens: list[tuple[str, str, bool]]) -> list[str]:
+    """Extract inner commands from bash/sh/zsh -c, pwsh/powershell -c/-Command, cmd /c, env -S."""
+    idx = _skip_cmd_prefixes(tokens)
+    out = _extract_env_split_cmds(tokens, idx)
+    if idx >= len(tokens):
+        return out
+    fused = _extract_cmd_slash_token(tokens, idx)
+    if fused:
+        out.append(fused)
+        return out
+    cmd_name = _cmd_basename(tokens[idx][1])
+    for j in range(idx + 1, len(tokens)):
+        raw, val, _ = tokens[j]
+        inner = _match_shell_c_flag(cmd_name, val, tokens, j + 1) if j + 1 < len(tokens) else None
+        if inner is None:
+            inner = _match_attached_c_flag(cmd_name, raw, val, tokens, j + 1)
+        if inner is not None:
+            out.append(inner)
+            break
+    return out
+
+
+def _check_seg_taint_or_obf(eval_seg: str, changed: bool, is_tainted: bool) -> tuple[str, str, str] | None:
+    if is_tainted and _rx_search(_EGRESS_PAT, eval_seg):
+        return ("force_ask", "untrusted-web-egress-taint", "Network egress requires confirmation in tainted session")
+    if changed and re.search(r"(?i)\b(?:rm|git|del|Remove-Item|curl|wget|powershell|pwsh)\b", eval_seg):
+        return ("deny", "obfuscated-encoded-command", "Blocked shell quote/backtick obfuscation")
+    return None
+
+
+def _collect_seg_inners(
+    raw_seg: str, eval_seg: str, raw_tokens: list[tuple[str, str, bool]], eval_tokens: list[tuple[str, str, bool]]
+) -> list[str]:
+    inners = _scan_subst_and_backticks(raw_seg) + _extract_wrapper_shell_cmd(raw_tokens)
+    if '\\"' in raw_seg:
+        inners.extend(_extract_wrapper_shell_cmd(_tokenize_segment(raw_seg, allow_bs=True)))
+    if eval_seg != raw_seg:
+        inners.extend(_extract_wrapper_shell_cmd(eval_tokens))
+    return inners
+
+
+def _eval_one_segment(raw_seg: str, is_tainted: bool) -> tuple[tuple[str, str, str] | None, list[str]]:
+    """Evaluate one shell segment; return (hit_or_None, extracted_inner_commands)."""
+    raw_tokens = _tokenize_segment(raw_seg)
+    _, changed, eval_seg = _deobfuscate_shell(raw_seg, raw_tokens)
+    eval_tokens = raw_tokens if eval_seg == raw_seg else _tokenize_segment(eval_seg)
+    hit = _check_encoded_flag_seg(raw_seg, eval_seg, eval_tokens)
+    if hit is not None:
+        return hit, []
+    hit = _check_shell_destructive_patterns(eval_seg, eval_tokens)
+    if hit is not None:
+        if changed:
+            reason = f"Obfuscated command blocked ({hit[1]}): {hit[2]}"
+            return ("deny", "obfuscated-encoded-command", reason), []
+        return hit, []
+    hit = _check_seg_taint_or_obf(eval_seg, changed, is_tainted)
+    if hit is not None:
+        return hit, []
+    return None, _collect_seg_inners(raw_seg, eval_seg, raw_tokens, eval_tokens)
+
+
+def _enqueue_inners(inners: list[str], queue: list[str], seen: set[str]) -> bool:
+    """Queue unseen inner commands; return False (fail-closed) when nesting cap >= 64 is exceeded."""
+    for item in inners:
+        stripped = item.strip()
+        if not stripped or stripped in seen:
+            continue
+        if len(seen) >= 64:
+            return False
+        seen.add(stripped)
+        queue.append(stripped)
+    return True
 
 
 def _check_python_shell_rules(cmd: str, is_tainted: bool) -> tuple[str, str, str] | None:
-    """Run pure-stdlib canonical de-obfuscation and deterministic shell rule checks."""
-    _, changed, eval_cmd = _deobfuscate_shell(cmd)
-    enc_hit = _check_encoded_flag(cmd, eval_cmd)
-    if enc_hit is not None:
-        return enc_hit
-    seg_hit = _eval_deob_segments(eval_cmd, changed, is_tainted)
-    if seg_hit is not None:
-        return seg_hit
-    if changed and re.search(r"(?i)\b(?:rm|git|del|Remove-Item|curl|wget|powershell|pwsh)\b", eval_cmd):
-        return ("deny", "obfuscated-encoded-command", "Blocked shell quote/backtick obfuscation")
+    """Run quote-aware shell segmentation, recursive inner extraction, de-obfuscation, and rule checks."""
+    queue: list[str] = [cmd]
+    seen: set[str] = {cmd}
+    while queue:
+        cur_cmd = queue.pop(0)
+        for raw_seg in _split_shell_segments(cur_cmd):
+            hit, inners = _eval_one_segment(raw_seg, is_tainted)
+            if hit is not None:
+                return hit
+            if not _enqueue_inners(inners, queue, seen):
+                return ("deny", "shell-nesting-limit-exceeded", "Blocked shell command exceeding inner-command cap")
     return None
 
 

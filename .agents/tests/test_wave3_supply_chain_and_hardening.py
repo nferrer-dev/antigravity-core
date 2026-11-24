@@ -3,7 +3,6 @@
 import ast
 import importlib.util
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -103,6 +102,9 @@ class TestWave3SupplyChainAndHardening(unittest.TestCase):
         )
         self.assertIn("opengrep_windows_x86.zip", ci_txt)
         self.assertIn('--repo betterleaks/betterleaks --pattern "*windows_x64.zip"', ci_txt)
+        self.assertIn('--repo betterleaks/betterleaks --pattern "*linux_x64.tar.gz"', ci_txt)
+        self.assertNotIn('--repo betterleaks/betterleaks --pattern "*linux_amd64.tar.gz"', ci_txt)
+        self.assertNotIn("SKIP: antigravity-sync-global-config-check", ci_txt)
         self.assertIn("agentskills validate", ci_txt)
         self.assertNotIn("opengrep_windows_x86.exe", ci_txt)
 
@@ -221,12 +223,19 @@ class TestWave3SupplyChainAndHardening(unittest.TestCase):
         ):
             self.assertIn(req_hook, pre_txt)
 
+        sync_block = re.search(
+            r"- id:\s*antigravity-sync-global-config-check[\s\S]*?(?=\n\s*- id:|\Z)",
+            pre_txt,
+        )
+        self.assertIsNotNone(sync_block)
+        sync_txt = sync_block.group(0) if sync_block else ""
+        self.assertIn("stages: [manual]", sync_txt)
+        self.assertNotIn("stages: [pre-commit]", sync_txt)
+
         if shutil.which("prek"):
-            env = {**os.environ, "SKIP": "antigravity-sync-global-config-check"}
             pk_res = subprocess.run(
                 ["prek", "validate-config", str(pre_path)],
                 cwd=str(REPO_ROOT),
-                env=env,
                 capture_output=True,
                 text=True,
                 timeout=30,
