@@ -418,21 +418,32 @@ def run_self_test() -> int:
     return 0
 
 
+def _resolve_skill_binary(tool_name: str) -> tuple[str | None, str]:
+    """Resolve executable path and engine label for skill validator CLIs."""
+    import shutil
+
+    candidates = ("skills-ref", "agentskills") if tool_name == "skills-ref" else (tool_name,)
+    for cand in candidates:
+        binary = shutil.which(cand)
+        if binary:
+            return binary, cand
+    return None, "unavailable"
+
+
 def _probe_skill_tool(tool_name: str, args: list[str]) -> dict[str, str]:
     """Run one external skill validator CLI and emit PASS | FAIL | TOOL_UNAVAILABLE receipt."""
-    import shutil
     import subprocess
 
-    binary = shutil.which(tool_name)
+    binary, engine = _resolve_skill_binary(tool_name)
     if not binary:
         return {"tool": tool_name, "status": "TOOL_UNAVAILABLE", "engine": "unavailable"}
     try:
         proc = subprocess.run([binary, *args], capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.SubprocessError) as exc:
-        return {"tool": tool_name, "status": "FAIL", "engine": tool_name, "detail": str(exc)[:180]}
+        return {"tool": tool_name, "status": "FAIL", "engine": engine, "detail": str(exc)[:180]}
     status = "PASS" if proc.returncode == 0 else "FAIL"
     detail = ((proc.stdout or "") + (proc.stderr or "")).strip()[:180]
-    return {"tool": tool_name, "status": status, "engine": tool_name, "detail": detail}
+    return {"tool": tool_name, "status": status, "engine": engine, "detail": detail}
 
 
 def run_skill_oss_adapters(skill_dir: Path) -> dict[str, object]:

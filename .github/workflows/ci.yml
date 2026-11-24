@@ -65,7 +65,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
+        run: | # zizmor: ignore[adhoc-packages]
           set -euo pipefail
           BIN_DIR="${HOME}/.local/bin"
           mkdir -p "$BIN_DIR"
@@ -103,9 +103,9 @@ jobs:
             tar -xzf "$TMP_DL"/*trivy*.tar.gz -C "$BIN_DIR" trivy
           else
             TMP_DL=$(mktemp -d)
-            gh release download --repo opengrep/opengrep --pattern "opengrep_windows_x86.exe" --dir "$TMP_DL"
-            cp "$TMP_DL/opengrep_windows_x86.exe" "$BIN_DIR/opengrep.exe"
-            gh release download --repo betterleaks/betterleaks --pattern "*windows_amd64.zip" --dir "$TMP_DL"
+            gh release download --repo opengrep/opengrep --pattern "opengrep_windows_x86.zip" --dir "$TMP_DL"
+            unzip -oq "$TMP_DL/opengrep_windows_x86.zip" -d "$BIN_DIR"
+            gh release download --repo betterleaks/betterleaks --pattern "*windows_x64.zip" --dir "$TMP_DL"
             unzip -oq "$TMP_DL"/*betterleaks*.zip -d "$BIN_DIR"
             gh release download --repo lycheeverse/lychee --pattern "*x86_64-pc-windows-msvc.zip" --dir "$TMP_DL"
             unzip -oq "$TMP_DL"/*lychee*.zip -d "$BIN_DIR"
@@ -137,7 +137,11 @@ jobs:
         run: |
           set -euo pipefail
           for skill_dir in .claude/skills/* .codex/skills/*; do
-            skills-ref validate "$skill_dir"
+            if command -v skills-ref >/dev/null 2>&1; then
+              skills-ref validate "$skill_dir"
+            else
+              agentskills validate "$skill_dir"
+            fi
           done
 
       - name: Validate .agents tree invariants

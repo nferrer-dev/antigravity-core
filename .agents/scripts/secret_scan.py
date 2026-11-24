@@ -178,6 +178,33 @@ def _find_external_scanner():
     return None, None
 
 
+def _find_git_root(start_dir):
+    """Return nearest ancestor directory containing .git, or None."""
+    for cand in (start_dir, *start_dir.parents):
+        if (cand / ".git").exists():
+            return cand
+    return None
+
+
+def _resolve_gitleaks_config(target_path=None):
+    """Locate canonical .gitleaks.toml at repo root first, or bounded by .git root."""
+    repo_cfg = Path(__file__).resolve().parents[2] / ".gitleaks.toml"
+    if repo_cfg.is_file():
+        return repo_cfg
+    if target_path is None:
+        return None
+    start = Path(target_path).resolve()
+    cur = start if start.is_dir() else start.parent
+    limit = _find_git_root(cur) or cur
+    for cand in (cur, *cur.parents):
+        cfg = cand / ".gitleaks.toml"
+        if cfg.is_file():
+            return cfg
+        if cand == limit:
+            break
+    return None
+
+
 def _run_external_dir_scan(paths):
     """Run betterleaks dir or gitleaks dir on target paths when installed on PATH."""
     engine, binary = _find_external_scanner()
@@ -185,11 +212,11 @@ def _run_external_dir_scan(paths):
         return [], "tool_unavailable", "stdlib-only"
     findings = []
     for raw_p in paths:
-        res = subprocess.run(
-            [binary, "dir", str(raw_p), "--redact", "--no-banner"],
-            capture_output=True,
-            text=True,
-        )
+        cmd = [binary, "dir", str(raw_p), "--redact", "--no-banner"]
+        cfg = _resolve_gitleaks_config(raw_p)
+        if cfg is not None:
+            cmd.extend(["--config", str(cfg)])
+        res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0:
             findings.append(
                 {
@@ -266,8 +293,12 @@ def _run_external_staged_scan(repo_root):
     engine, binary = _find_external_scanner()
     if not binary:
         return [], "tool_unavailable", "stdlib-only"
+    cmd = [binary, "git", "--staged", "--redact", "--no-banner"]
+    cfg = _resolve_gitleaks_config(repo_root)
+    if cfg is not None:
+        cmd.extend(["--config", str(cfg)])
     res = subprocess.run(
-        [binary, "git", "--staged", "--redact", "--no-banner"],
+        cmd,
         cwd=str(repo_root),
         capture_output=True,
         text=True,

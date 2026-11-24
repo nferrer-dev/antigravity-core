@@ -1,7 +1,6 @@
 """Thin Antigravity hook entrypoint delegating to harness_core.guard."""
-import json
+import os
 import sys
-from pathlib import Path
 
 _DEFAULT_HARNESS = "antigravity"
 
@@ -16,6 +15,8 @@ def _cli_opt(flag: str, fallback: str) -> str:
 
 
 def _fail_closed_import(exc: BaseException) -> int:
+    import json
+
     harness = _cli_opt("--harness", _DEFAULT_HARNESS)
     event = _cli_opt("--event", "PreToolUse")
     msg = f"Fail-closed: harness_core unavailable ({exc})"
@@ -44,11 +45,13 @@ def _fail_closed_import(exc: BaseException) -> int:
 
 
 def main() -> int:
-    for parent in Path(__file__).resolve().parents[1:3]:
-        if (parent / "harness_core").is_dir():
-            p_str = str(parent)
-            if p_str not in sys.path:
-                sys.path.insert(0, p_str)
+    p0 = os.path.dirname(os.path.realpath(__file__))
+    p1 = os.path.dirname(p0)
+    parents = (p0, p1, os.path.dirname(p1))
+    for parent in parents[1:3]:
+        if os.path.isdir(os.path.join(parent, "harness_core")):
+            if parent not in sys.path:
+                sys.path.insert(0, parent)
             break
     try:
         from harness_core import guard

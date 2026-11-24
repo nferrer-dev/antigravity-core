@@ -101,6 +101,10 @@ class TestWave3SupplyChainAndHardening(unittest.TestCase):
             ci_txt,
             "ci.yml must switch from --allow-degraded to --strict-tools",
         )
+        self.assertIn("opengrep_windows_x86.zip", ci_txt)
+        self.assertIn('--repo betterleaks/betterleaks --pattern "*windows_x64.zip"', ci_txt)
+        self.assertIn("agentskills validate", ci_txt)
+        self.assertNotIn("opengrep_windows_x86.exe", ci_txt)
 
         pr_txt = pr_path.read_text(encoding="utf-8")
         self.assertIn("qodo-ai/pr-agent@", pr_txt)
@@ -111,13 +115,74 @@ class TestWave3SupplyChainAndHardening(unittest.TestCase):
 
         if shutil.which("zizmor"):
             z_res = subprocess.run(
-                ["zizmor", str(ci_path), str(pr_path)],
+                ["zizmor", ".github/workflows/"],
                 cwd=str(REPO_ROOT),
                 capture_output=True,
                 text=True,
                 timeout=30,
             )
             self.assertEqual(z_res.returncode, 0, z_res.stdout + z_res.stderr)
+
+    def test_deptry_and_live_coherence_bake_strict_tools(self):
+        if shutil.which("deptry"):
+            dep_res = subprocess.run(
+                ["deptry", "."],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(dep_res.returncode, 0, dep_res.stdout + dep_res.stderr)
+
+        required_oss = ("ruff", "opengrep", "deptry", "knip", "vulture", "lychee", "conftest")
+        if all(shutil.which(t) for t in required_oss):
+            cbg_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / ".agents" / "skills" / "coherence-bake" / "scripts" / "coherence_bake_gate.py"),
+                    "--audit-repo",
+                    ".",
+                    "--strict-tools",
+                    "--json",
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(cbg_res.returncode, 0, cbg_res.stdout + cbg_res.stderr)
+            cbg_json = json.loads(cbg_res.stdout)
+            self.assertEqual(cbg_json["status"], "PASS", cbg_json)
+
+    def test_skill_creator_gate_agentskills_fallback_and_live(self):
+        scg = _load_mod("w3_scg", REPO_ROOT / "harness_core" / "skill_creator_gate.py")
+        skill_dir = REPO_ROOT / ".claude" / "skills" / "plain-writing"
+        with mock.patch(
+            "shutil.which",
+            side_effect=lambda name: f"C:/bin/{name}.exe" if name in ("agentskills", "skill-scanner") else None,
+        ), mock.patch(
+            "subprocess.run",
+            return_value=subprocess.CompletedProcess(["ok"], 0, "ok", ""),
+        ):
+            mocked = scg.run_skill_oss_adapters(skill_dir)
+        self.assertEqual(mocked["adapter_status"], "PASS", mocked)
+        by_tool = {a["tool"]: a for a in mocked["adapters"]}
+        self.assertEqual(by_tool["skills-ref"]["status"], "PASS")
+        self.assertEqual(by_tool["skills-ref"]["engine"], "agentskills")
+
+        if shutil.which("agentskills"):
+            ag_res = subprocess.run(
+                ["agentskills", "validate", str(skill_dir)],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(ag_res.returncode, 0, ag_res.stdout + ag_res.stderr)
+
+        if (shutil.which("skills-ref") or shutil.which("agentskills")) and shutil.which("skill-scanner"):
+            live = scg.run_skill_oss_adapters(skill_dir)
+            self.assertEqual(live["adapter_status"], "PASS", live)
 
     def test_gitleaks_opengrep_and_prek_cross_os_configs(self):
         gl_path = REPO_ROOT / ".gitleaks.toml"

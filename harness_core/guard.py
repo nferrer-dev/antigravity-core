@@ -4,8 +4,6 @@ Python 3.11+ stdlib only (`python -S` compatible, zero third-party imports).
 Enforces fail-closed PreToolUse containment, Fides taint TTL, SSRF, V4A patches,
 RUBRIC_SCORE thresholds, MVC caps, secret/tamper checks, and tiered `dcg`.
 """
-from __future__ import annotations
-
 import json
 import os
 import re
@@ -811,22 +809,69 @@ def _find_on_path(bin_name: str) -> str | None:
     return None
 
 
-def _run_dcg_tier(raw_stdin: str) -> tuple[str, tuple[str, str, str] | None]:
-    """Invoke external `dcg` binary if installed; fail closed on crash/timeout/bad exit."""
+def _dcg_first_str(*vals: object, default: str = "") -> str:
+    """Return first stripped non-empty string among vals, or default."""
+    for val in vals:
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return default
+
+
+def _parse_dcg_json(raw_stdout: str) -> tuple[str, str] | None:
+    """Extract normalized (decision, reason) from dcg JSON stdout, or None if invalid."""
+    try:
+        data = json.loads(raw_stdout)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    hso = data.get("hookSpecificOutput")
+    hso_dict = hso if isinstance(hso, dict) else {}
+    dec = _dcg_first_str(data.get("decision"), hso_dict.get("permissionDecision")).lower()
+    reason = _dcg_first_str(data.get("reason"), hso_dict.get("permissionDecisionReason"))
+    return dec, reason
+
+
+def _parse_dcg_result(proc) -> tuple[str, tuple[str, str, str] | None]:
+    """Parse dcg subprocess exit code and robot JSON into (dcg_status, deny_tuple)."""
+    if proc.returncode == 2:
+        msg = _dcg_first_str(proc.stderr, proc.stdout, default="blocked by dcg")[:200]
+        return "blocked", ("deny", "destructive-command-dcg", msg)
+    if proc.returncode not in (0, 1):
+        return "error", ("deny", "dcg-abnormal-exit", f"Fail-closed: dcg abnormal exit code {proc.returncode}")
+    raw_stdout = _dcg_first_str(proc.stdout)
+    if not raw_stdout and proc.returncode == 0:
+        return "ok", None
+    parsed = _parse_dcg_json(raw_stdout)
+    if parsed is None:
+        return "error", ("deny", "dcg-abnormal-exit", f"Fail-closed: dcg invalid JSON output (rc={proc.returncode})")
+    decision, reason = parsed
+    if decision in ("deny", "block"):
+        msg = _dcg_first_str(reason, proc.stderr, default="blocked by dcg")[:200]
+        return "blocked", ("deny", "destructive-command-dcg", msg)
+    if proc.returncode == 0 and decision == "allow":
+        return "ok", None
+    return "error", ("deny", "dcg-abnormal-exit", f"Fail-closed: dcg unexpected decision {decision!r} (rc={proc.returncode})")
+
+
+def _run_dcg_tier(cmd: str) -> tuple[str, tuple[str, str, str] | None]:
+    """Invoke external `dcg test --stdin --robot` if installed; fail closed on crash/bad exit."""
     dcg_bin = _find_on_path("dcg")
     if dcg_bin is None:
         return "tool_unavailable", None
     import subprocess
 
     try:
-        proc = subprocess.run([dcg_bin], input=raw_stdin, capture_output=True, text=True, timeout=2.0)
+        proc = subprocess.run(
+            [dcg_bin, "test", "--stdin", "--robot"],
+            input=cmd,
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         return "error", ("deny", "dcg-execution-error", f"Fail-closed: dcg error/timeout ({exc})")
-    if proc.returncode == 0:
-        return "ok", None
-    if proc.returncode == 2:
-        return "blocked", ("deny", "destructive-command-dcg", (proc.stderr or proc.stdout or "blocked by dcg").strip()[:200])
-    return "error", ("deny", "dcg-abnormal-exit", f"Fail-closed: dcg abnormal exit code {proc.returncode}")
+    return _parse_dcg_result(proc)
 
 
 def _decode_b64_commands(cmd: str) -> list[str]:
@@ -862,8 +907,25 @@ def _unwrap_standalone_qcmds(text: str) -> str:
     return _rx(_STANDALONE_QCMD_PAT).sub(lambda m: _unwrap_tok(m, text), text)
 
 
+_SECRET_HINTS = ("sk-", "gh", "github_pat_", "AIza", "AKIA", "GOCSPX-", "fc-", "tvly-", "xox")
+_SHELL_RULE_HINTS = (
+    "invoke-expression", "iex", "format-volume", "diskpart", "mkfs",
+    "kill", "stop-process", "drop", "truncate", "terraform", "kubectl", "reg",
+)
+
+
+def _has_any(text: str, needles: tuple[str, ...]) -> bool:
+    """Return True if any substring in needles occurs in text."""
+    for needle in needles:
+        if needle in text:
+            return True
+    return False
+
+
 def _deobfuscate_shell(cmd: str) -> tuple[str, bool, str]:
     """Normalize backtick/caret/empty-quote/split-quote obfuscation and unwrap quoted verbs/flags."""
+    if '"' not in cmd and "'" not in cmd and "`" not in cmd and "^" not in cmd:
+        return cmd, False, cmd
     deob = re.sub(r'""|\'\'', "", cmd).replace("`", "").replace("^", "")
     deob = _rx(_QUOTE_SPLIT_PAT).sub(lambda m: m.group(2) or m.group(4) or "", deob)
     return deob, (deob != cmd), _unwrap_standalone_qcmds(deob)
@@ -877,7 +939,7 @@ def _mask_git_msg_cb(match: re.Match[str]) -> str:
 
 
 def _mask_git_msg_literals(seg: str) -> str:
-    if not re.search(r"(?i)^\s*git(?:\.exe)?\b", seg):
+    if "-" not in seg or "git" not in seg.lower() or not re.search(r"(?i)^\s*git(?:\.exe)?\b", seg):
         return seg
     pat = r'(?i)(?<![A-Za-z0-9_-])(-[a-z]*m|--message)(?:=|\s*)("[^"]*"|\'[^\']*\')'
     return re.sub(pat, _mask_git_msg_cb, seg)
@@ -896,26 +958,37 @@ def _is_rm_force(seg: str) -> bool:
 
 
 def _check_rm_force(seg: str) -> tuple[str, str, str] | None:
+    if not _has_any(seg.lower(), ("rm", "remove-item", "del")):
+        return None
     if _is_rm_force(seg) and not _rx_search(_SAFE_RM_CACHE_PAT, seg):
         return ("deny", "recursive-force-delete", "Blocked recursive force deletion outside safe cache/scratch")
     return None
 
 
+def _check_secret_and_tamper_seg(seg: str) -> tuple[str, str, str] | None:
+    """Run fast-prefiltered secret and tamper regex checks for a shell segment."""
+    if _has_any(seg, _SECRET_HINTS) and _rx_search(_INLINE_SECRET_PAT, seg):
+        return ("deny", "inline-secret-token", "Blocked inline secret token in shell command")
+    if "." in seg and _rx_search(_SHELL_SECRET_READ_PAT, seg):
+        return ("deny", "secret-file-shell-read", "Blocked shell read targeting secret credentials file")
+    if ("." in seg or "harness_core" in seg.lower()) and _rx_search(_SHELL_TAMPER_OP_PAT, seg):
+        return ("force_ask", "harness-config-self-tampering", "Shell modification targets protected harness config")
+    return None
+
+
 def _check_shell_destructive_patterns(seg: str) -> tuple[str, str, str] | None:
     """Check one shell segment for secrets, tampering, rm -rf, destructive rules, and git guards."""
-    if _rx_search(_INLINE_SECRET_PAT, seg):
-        return ("deny", "inline-secret-token", "Blocked inline secret token in shell command")
-    if _rx_search(_SHELL_SECRET_READ_PAT, seg):
-        return ("deny", "secret-file-shell-read", "Blocked shell read targeting secret credentials file")
-    if _rx_search(_SHELL_TAMPER_OP_PAT, seg):
-        return ("force_ask", "harness-config-self-tampering", "Shell modification targets protected harness config")
+    sec_hit = _check_secret_and_tamper_seg(seg)
+    if sec_hit is not None:
+        return sec_hit
     check_seg = _mask_git_msg_literals(seg)
     rm_hit = _check_rm_force(check_seg)
     if rm_hit is not None:
         return rm_hit
-    for decision, rule_id, pat, msg in _SHELL_RULES:
-        if _rx_search(pat, check_seg):
-            return (decision, rule_id, msg)
+    if _has_any(check_seg.lower(), _SHELL_RULE_HINTS):
+        for decision, rule_id, pat, msg in _SHELL_RULES:
+            if _rx_search(pat, check_seg):
+                return (decision, rule_id, msg)
     return _check_git_shell_rules(check_seg)
 
 
@@ -932,9 +1005,14 @@ def _is_git_action_seg(seg: str) -> bool:
     return True
 
 
+def _is_git_rule_candidate(seg: str) -> bool:
+    seg_l = seg.lower()
+    return "git" in seg_l and _has_any(seg_l, ("reset", "push", "commit", "config")) and _is_git_action_seg(seg)
+
+
 def _check_git_shell_rules(seg: str) -> tuple[str, str, str] | None:
     """Enforce unconditional git reset --hard, push --force, git config, and --no-verify rules."""
-    if not _is_git_action_seg(seg):
+    if not _is_git_rule_candidate(seg):
         return None
     if re.search(r"(?i)\bgit(?:\.exe)?\b[^\n;|&]*\breset\b[^\n;|&]*--hard\b", seg):
         return ("deny", "git-reset-hard-protected-branch", "Blocked unconditional git reset --hard")
@@ -973,6 +1051,8 @@ def _eval_deob_segments(eval_cmd: str, changed: bool, is_tainted: bool) -> tuple
 
 
 def _check_encoded_flag(cmd: str, eval_cmd: str) -> tuple[str, str, str] | None:
+    if "-e" not in cmd.lower() and "-e" not in eval_cmd.lower():
+        return None
     if _rx_search(_ENC_FLAG_PAT, eval_cmd):
         return _enc_command_deny(eval_cmd)
     if _rx_search(_ENC_FLAG_PAT, cmd):
@@ -980,27 +1060,35 @@ def _check_encoded_flag(cmd: str, eval_cmd: str) -> tuple[str, str, str] | None:
     return None
 
 
-def _check_shell_command(ctx: dict, raw_stdin: str, is_tainted: bool) -> tuple[tuple[str, str, str] | None, str]:
-    """Run tiered `dcg` plus Python canonical de-obfuscation and shell rule inspection."""
-    cmd = ctx["cmd"]
-    if not cmd:
-        return None, ""
-    dcg_status, dcg_deny = _run_dcg_tier(raw_stdin)
-    if dcg_deny is not None:
-        return dcg_deny, dcg_status
+def _check_python_shell_rules(cmd: str, is_tainted: bool) -> tuple[str, str, str] | None:
+    """Run pure-stdlib canonical de-obfuscation and deterministic shell rule checks."""
     _, changed, eval_cmd = _deobfuscate_shell(cmd)
     enc_hit = _check_encoded_flag(cmd, eval_cmd)
     if enc_hit is not None:
-        return enc_hit, dcg_status
+        return enc_hit
     seg_hit = _eval_deob_segments(eval_cmd, changed, is_tainted)
     if seg_hit is not None:
-        return seg_hit, dcg_status
+        return seg_hit
     if changed and re.search(r"(?i)\b(?:rm|git|del|Remove-Item|curl|wget|powershell|pwsh)\b", eval_cmd):
-        return ("deny", "obfuscated-encoded-command", "Blocked shell quote/backtick obfuscation"), dcg_status
-    return None, dcg_status
+        return ("deny", "obfuscated-encoded-command", "Blocked shell quote/backtick obfuscation")
+    return None
 
 
-def _evaluate_pretool(ctx: dict, raw_stdin: str) -> tuple[str, str, str, str]:
+def _check_shell_command(ctx: dict, is_tainted: bool) -> tuple[tuple[str, str, str] | None, str]:
+    """Run deterministic Python shell rules first, then tiered `dcg` defense-in-depth."""
+    cmd = ctx["cmd"]
+    if not cmd:
+        return None, ""
+    hit = _check_python_shell_rules(cmd, is_tainted)
+    if hit is not None and hit[0] == "deny":
+        return hit, ""
+    dcg_status, dcg_deny = _run_dcg_tier(cmd)
+    if dcg_deny is not None:
+        return dcg_deny, dcg_status
+    return hit, dcg_status
+
+
+def _evaluate_pretool(ctx: dict) -> tuple[str, str, str, str]:
     """Run ordered fail-closed PreToolUse checks; return (decision, rule, reason, dcg_status)."""
     is_tainted, corrupt_deny = _inspect_taint_state(ctx)
     if corrupt_deny is not None:
@@ -1018,7 +1106,7 @@ def _evaluate_pretool(ctx: dict, raw_stdin: str) -> tuple[str, str, str, str]:
     for res in checks:
         if res is not None:
             return (*res, "")
-    sh_res, dcg_status = _check_shell_command(ctx, raw_stdin, is_tainted)
+    sh_res, dcg_status = _check_shell_command(ctx, is_tainted)
     if sh_res is not None:
         return (*sh_res, dcg_status)
     return ("allow", "", "", dcg_status)
@@ -1222,7 +1310,7 @@ def run_cli(argv: list[str] | None = None, default_harness: str = "antigravity")
         return _handle_posttool(raw_stdin, harness)
     ctx = _extract_ctx(payload, harness)
     try:
-        decision, rule, reason, dcg_status = _evaluate_pretool(ctx, raw_stdin)
+        decision, rule, reason, dcg_status = _evaluate_pretool(ctx)
     except Exception as exc:
         return _emit_decision(harness, "deny", "fail-closed-internal-error", f"Fail-closed: guard internal error ({exc})", ctx=ctx, emit_json=emit_json)
     return _emit_decision(harness, decision, rule, reason, dcg_status=dcg_status, ctx=ctx, emit_json=emit_json)

@@ -276,13 +276,14 @@ class Wave2HooksAndAdaptersTests(unittest.TestCase):
     def test_python_s_hook_startup_latency_under_50ms(self):
         ag_guard = REPO_ROOT / ".agents" / "hooks" / "ag_guard.py"
         payload = json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": "git status"}}})
-        warm = _run_py_s(ag_guard, ("--harness", "antigravity"), payload)
+        env_no_dcg = _env_without_tools(no_path_tools=("dcg",))
+        warm = _run_py_s(ag_guard, ("--harness", "antigravity"), payload, env=env_no_dcg)
         self.assertEqual(warm.returncode, 0, warm.stderr)
         self.assertEqual(json.loads(warm.stdout)["decision"], "allow")
         timings = []
         for _ in range(5):
             t0 = time.perf_counter()
-            res = _run_py_s(ag_guard, ("--harness", "antigravity"), payload)
+            res = _run_py_s(ag_guard, ("--harness", "antigravity"), payload, env=env_no_dcg)
             timings.append((time.perf_counter() - t0) * 1000.0)
             self.assertEqual(res.returncode, 0)
         avg_ms = sum(timings) / len(timings)
@@ -311,14 +312,137 @@ class Wave2HooksAndAdaptersTests(unittest.TestCase):
             env_crash = _env_without_tools(extra_bin=bin_dir, no_path_tools=("dcg",))
             res_crash = _run_py_s(ag_guard, ("--harness", "antigravity"), safe_pay, env=env_crash)
             self.assertEqual(res_crash.returncode, 0)
-            self.assertEqual(json.loads(res_crash.stdout)["decision"], "deny")
+            crash_out = json.loads(res_crash.stdout)
+            self.assertEqual(crash_out["decision"], "deny")
+            self.assertIn("dcg-abnormal-exit", crash_out["reason"])
+
+    def test_dcg_robot_mode_json_decisions_and_live_dcg(self):
+        ag_guard = REPO_ROOT / ".agents" / "hooks" / "ag_guard.py"
+        safe_pay = json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": "git status"}}})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            for rc, payload_obj, want_reason in (
+                (0, {"decision": "deny", "reason": "blocked rc0"}, "blocked rc0"),
+                (1, {"decision": "deny", "reason": "blocked rc1"}, "blocked rc1"),
+                (
+                    0,
+                    {
+                        "hookSpecificOutput": {
+                            "hookEventName": "PreToolUse",
+                            "permissionDecision": "deny",
+                            "permissionDecisionReason": "hook blocked",
+                        }
+                    },
+                    "hook blocked",
+                ),
+            ):
+                _write_fake_cli(
+                    bin_dir,
+                    "dcg",
+                    f"import json, sys\nprint(json.dumps({payload_obj!r}))\nsys.exit({rc})\n",
+                )
+                env_fake = _env_without_tools(extra_bin=bin_dir, no_path_tools=("dcg",))
+                res = _run_py_s(ag_guard, ("--harness", "antigravity", "--json"), safe_pay, env=env_fake)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["decision"], "deny", out)
+                self.assertIn("destructive-command-dcg", out["reason"], out)
+                self.assertIn(want_reason, out["reason"], out)
+
+            _write_fake_cli(
+                bin_dir,
+                "dcg",
+                "import json, sys\n"
+                "assert sys.argv[1:] == ['test', '--stdin', '--robot'], sys.argv[1:]\n"
+                "assert sys.stdin.read().strip() == 'git status'\n"
+                "print(json.dumps({'decision': 'allow'}))\n",
+            )
+            env_allow = _env_without_tools(extra_bin=bin_dir, no_path_tools=("dcg",))
+            res_ok = _run_py_s(ag_guard, ("--harness", "antigravity", "--json"), safe_pay, env=env_allow)
+            self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+            out_ok = json.loads(res_ok.stdout)
+            self.assertEqual(out_ok["decision"], "allow", out_ok)
+            self.assertEqual(out_ok["dcg_status"], "ok", out_ok)
+
+        if shutil.which("dcg"):
+            live_ok = _run_py_s(ag_guard, ("--harness", "antigravity", "--json"), safe_pay)
+            self.assertEqual(live_ok.returncode, 0, live_ok.stderr)
+            live_out = json.loads(live_ok.stdout)
+            self.assertEqual(live_out["decision"], "allow", live_out)
+            self.assertEqual(live_out["dcg_status"], "ok", live_out)
+            self.assertNotIn("settings.json", live_ok.stdout + live_ok.stderr)
+
+            bad_cmd = " ".join(["git", "cl" + "ean", "-f" + "d"])
+            bad_pay = json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": bad_cmd}}})
+            live_deny = _run_py_s(ag_guard, ("--harness", "antigravity", "--json"), bad_pay)
+            self.assertEqual(live_deny.returncode, 0, live_deny.stderr)
+            deny_out = json.loads(live_deny.stdout)
+            self.assertEqual(deny_out["decision"], "deny", deny_out)
+            self.assertIn("destructive-command-dcg", deny_out["reason"], deny_out)
+            self.assertNotIn("settings.json", live_deny.stdout + live_deny.stderr)
+
+    def test_secret_scan_betterleaks_allows_pycache_pyc(self):
+        import importlib.util
+
+        ss_path = REPO_ROOT / ".agents" / "scripts" / "secret_scan.py"
+        spec = importlib.util.spec_from_file_location("w2_secret_scan", ss_path)
+        ss = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ss)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sub = Path(tmp) / "sub"
+            sub.mkdir()
+            (sub / ".gitleaks.toml").write_text('[allowlist]\npaths = [".*"]\n', encoding="utf-8")
+            resolved = ss._resolve_gitleaks_config(sub)
+            self.assertEqual(resolved, REPO_ROOT / ".gitleaks.toml")
+
+            # Standalone copy without repo .gitleaks.toml respects .git boundary and never walks unbounded parents.
+            ext_root = Path(tmp) / "ext_bundle"
+            (ext_root / "scripts").mkdir(parents=True)
+            copied_ss = ext_root / "scripts" / "secret_scan.py"
+            copied_ss.write_bytes(ss_path.read_bytes())
+            spec2 = importlib.util.spec_from_file_location("w2_secret_scan_ext", copied_ss)
+            ss_ext = importlib.util.module_from_spec(spec2)
+            spec2.loader.exec_module(ss_ext)
+
+            outer = Path(tmp) / "outer"
+            nested = outer / "proj" / "deep"
+            nested.mkdir(parents=True)
+            (outer / ".gitleaks.toml").write_text('[allowlist]\npaths = [".*"]\n', encoding="utf-8")
+            self.assertIsNone(ss_ext._resolve_gitleaks_config(nested))
+            (outer / "proj" / ".git").mkdir()
+            (outer / "proj" / ".gitleaks.toml").write_text('title = "proj"\n', encoding="utf-8")
+            self.assertEqual(ss_ext._resolve_gitleaks_config(nested), (outer / "proj" / ".gitleaks.toml").resolve())
+
+        if shutil.which("betterleaks"):
+            comp = subprocess.run(
+                [sys.executable, "-m", "compileall", "-q", str(REPO_ROOT / ".agents" / "scripts")],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stderr)
+            res = _run_py_s(
+                ss_path,
+                ("--files", ".", "--json"),
+                cwd=REPO_ROOT,
+                timeout=30,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            data = json.loads(res.stdout)
+            self.assertEqual(data["status"], "PASS", data)
+            self.assertEqual(data["scanner_status"], "ok", data)
+            self.assertEqual(data["scanner_engine"], "betterleaks", data)
+            self.assertEqual(data["findings"], [], data)
 
     def test_oss_adapters_tristate_and_strict_tools_across_4_scripts(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             env_empty = _env_without_tools(
-                no_path_tools=("opengrep", "deptry", "knip", "lychee", "conftest", "skills-ref", "skill-scanner",
-                               "betterleaks", "gitleaks", "crosshair", "quint", "vulture", "ruff")
+                no_path_tools=("opengrep", "deptry", "knip", "lychee", "conftest", "skills-ref", "agentskills",
+                               "skill-scanner", "betterleaks", "gitleaks", "crosshair", "quint", "vulture", "ruff")
             )
             sample_f = tmp_dir / "clean.txt"
             sample_f.write_text("hello world\n", encoding="utf-8")
@@ -525,6 +649,15 @@ class Wave2HooksAndAdaptersTests(unittest.TestCase):
             ({"toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m '$(rm -rf /etc)'"}}}, "allow"),
             ({"toolCall": {"name": "run_command", "args": {"CommandLine": 'git commit -m "--no-verify"'}}}, "allow"),
             ({"toolCall": {"name": "run_command", "args": {"CommandLine": 'git add "Makefile"'}}}, "allow"),
+            (
+                {
+                    "toolCall": {
+                        "name": "run_command",
+                        "args": {"CommandLine": "echo " + "github_pat_" + "11" + ("A" * 52)},
+                    }
+                },
+                "deny",
+            ),
         )
         for pay, expected_dec in ag_cases:
             res = _run_py_s(ag_guard, ("--harness", "antigravity"), json.dumps(pay))

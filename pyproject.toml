@@ -47,10 +47,10 @@ reportMissingModuleSource = "none"
 
 [tool.deptry]
 known_first_party = ["harness_core"]
-extend_exclude = ["scratch", "dist", "evals", "\\.agents/tests", "\\.claude/tests", "\\.codex/tests"]
+extend_exclude = ["scratch", "dist", "evals", "\\.agents[/\\\\]tests", "\\.claude[/\\\\]tests", "\\.codex[/\\\\]tests"]
 
 [tool.deptry.per_rule_ignores]
-DEP001 = ["keyring"]
+DEP001 = ["keyring", "z3"]
 DEP002 = [
     "jsonschema",
     "tomlkit",

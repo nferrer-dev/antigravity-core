@@ -8,6 +8,8 @@ description = "Allow safe documentation placeholders and example templates"
 paths = [
     '''\.env\.(?:example|sample|template|dist|schema)$''',
     '''(?:^|/)evals/promptfooconfig\.yaml$''',
+    '''(?:^|[/\\])__pycache__(?:[/\\]|$)''',
+    '''\.pyc$''',
 ]
 stopwords = [
     "__REDACTED_IN_WINVAULT__",
