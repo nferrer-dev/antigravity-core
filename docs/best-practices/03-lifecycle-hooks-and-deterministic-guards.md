@@ -2,22 +2,28 @@
 
 > **Customization Surface**: [`harness_core/guard.py`](../../harness_core/guard.py),
 > [`harness_core/telemetry.py`](../../harness_core/telemetry.py),
+> [`harness_core/turn_style.py`](../../harness_core/turn_style.py),
 > [`.agents/hooks.json`](../../.agents/hooks.json),
 > [`.agents/hooks/ag_guard.py`](../../.agents/hooks/ag_guard.py),
-> [`.agents/hooks/telemetry_append.py`](../../.agents/hooks/telemetry_append.py)
+> [`.agents/hooks/telemetry_append.py`](../../.agents/hooks/telemetry_append.py),
+> [`.agents/hooks/turn_style_hook.py`](../../.agents/hooks/turn_style_hook.py)
 > (with 8-line compatibility trampolines [`.agents/hooks/brc-guard.ps1`](../../.agents/hooks/brc-guard.ps1) and
 > [`.agents/hooks/telemetry-append.ps1`](../../.agents/hooks/telemetry-append.ps1) for cached IDE sessions),
 > [`.claude/settings.json`](../../.claude/settings.json),
 > [`.claude/hooks/ag_guard.py`](../../.claude/hooks/ag_guard.py),
 > [`.claude/hooks/telemetry_append.py`](../../.claude/hooks/telemetry_append.py),
+> [`.claude/hooks/turn_style_hook.py`](../../.claude/hooks/turn_style_hook.py),
+> [`.claude/output-styles/plain-direct.md`](../../.claude/output-styles/plain-direct.md),
 > [`.codex/hooks.json`](../../.codex/hooks.json),
-> [`.codex/hooks/ag_guard.py`](../../.codex/hooks/ag_guard.py), and
-> [`.codex/hooks/telemetry_append.py`](../../.codex/hooks/telemetry_append.py)
+> [`.codex/hooks/ag_guard.py`](../../.codex/hooks/ag_guard.py),
+> [`.codex/hooks/telemetry_append.py`](../../.codex/hooks/telemetry_append.py), and
+> [`.codex/config.toml`](../../.codex/config.toml)
 
 Prompt instructions alone cannot guarantee security or lifecycle compliance under
 indirect prompt injection or high context load. Lifecycle hooks interpose a
-deterministic, non-bypassable policy enforcement point (`PreToolUse`, `PostToolUse`, `Stop`,
-`SubagentStop`) between the model's tool-call intent and host OS execution.
+deterministic, non-bypassable policy enforcement point (`PreInvocation`, `UserPromptSubmit`,
+`PreToolUse`, `PostToolUse`, `Stop`, `SubagentStop`) between user turns, model
+invocations, and host OS tool execution.
 
 ---
 
@@ -168,7 +174,44 @@ Grounded in Wang et al. ([`arXiv:2606.04990`](https://arxiv.org/abs/2606.04990),
 
 ---
 
-## 5. Verified Citations
+## 5. Per-Turn Plain-Direct Clarity Layer (`PreInvocation` & `UserPromptSubmit`)
+
+Long sessions dilute rule compliance in user-facing prose even when static
+instructions require plain language. [`harness_core/turn_style.py`](../../harness_core/turn_style.py)
+and its thin `parents[1:3]` shims ([`.agents/hooks/turn_style_hook.py`](../../.agents/hooks/turn_style_hook.py),
+[`.claude/hooks/turn_style_hook.py`](../../.claude/hooks/turn_style_hook.py))
+reinforce a 5-line plain-direct contract once per user turn without altering
+files, code output, or subagent machine tags:
+
+1. **Google Antigravity (`PreInvocation`)**: [`.agents/hooks.json`](../../.agents/hooks.json)
+   registers the `"plain-direct-turn-style"` group (`"enabled": true`,
+   `"timeout": 2`, lowering `PostToolUse` `"timeout"` to `3` so total hook
+   budget remains `5 + 3 + 5 + 2 = 15 s`). Using `initialNumSteps`,
+   `invocationNum`, and a 16-hex SHA-256 `input_hash` of `lastUserInput`, it
+   emits `injectSteps` once per user prompt (including repeated prompts like
+   `"yes"` when `initialNumSteps` advances) while returning `{}` on mid-turn
+   tool loops. State (~80 bytes via atomic temp-file + `os.replace`) lives under
+   `<artifactDirectoryPath>/scratch/.turn_style_state_<conv_hash>.json` or OS
+   tempdir — never under `<cwd>/scratch/`.
+2. **Claude Code (`UserPromptSubmit` & Output Style)**: [`.claude/settings.json`](../../.claude/settings.json)
+   runs `python -S "$CLAUDE_PROJECT_DIR/.claude/hooks/turn_style_hook.py" --harness claude`
+   (`"timeout": 2`, total `22 s <= 30 s`) to inject
+   `hookSpecificOutput.additionalContext`, paired with
+   [`.claude/output-styles/plain-direct.md`](../../.claude/output-styles/plain-direct.md)
+   (`name: Plain Direct`, `keep-coding-instructions: true`).
+3. **Subagent & Opt-Out Guards**: Returns `{}` immediately when
+   `AG_PLAIN_TURN_STYLE=0`, `[NO_PLAIN_TURN_STYLE]`, empty input, or
+   structural subagent dispatch markers match (while still injecting on human
+   questions mentioning repo files such as `rubric_grade_gate` or `Stage 3`),
+   and fails open with `{}` on malformed stdin or I/O errors.
+4. **OpenAI Codex (`personality` & `model_verbosity`)**: [`.codex/config.toml`](../../.codex/config.toml)
+   sets root-level `personality = "pragmatic"` and `model_verbosity = "low"`
+   before `[features]`, preserved non-destructively via insert-if-absent during
+   [`sync_global_config.py`](../../.agents/scripts/sync_global_config.py) runs.
+
+---
+
+## 6. Verified Citations
 
 1. **Debenedetti, E., Shumailov, I., Fan, T., Soares, J., & Tramèr, F. (Mar 2025).**
    *"Defending LLM Agents Against Prompt Injection with CaMeL."*

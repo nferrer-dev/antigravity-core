@@ -995,6 +995,15 @@ def _load_hooks_container_json(json_path, apply_changes):
     return data if isinstance(data, dict) else None, errors
 
 
+def _hook_script_bases(req_cmd):
+    """Return alias tuple of hook script basenames matching req_cmd."""
+    if ("ag_guard.py" in req_cmd) or ("brc-guard.ps1" in req_cmd):
+        return ("ag_guard.py", "brc-guard.ps1")
+    if "turn_style_hook.py" in req_cmd:
+        return ("turn_style_hook.py",)
+    return ("telemetry_append.py", "telemetry-append.ps1")
+
+
 def _reconcile_required_hooks(data, required_hooks, json_path, apply_changes):
     """Reconcile required_hooks into data['hooks']; return (modified, errors)."""
     hooks_map = data.get("hooks")
@@ -1005,13 +1014,7 @@ def _reconcile_required_hooks(data, required_hooks, json_path, apply_changes):
     for event_name, req_entries in required_hooks.items():
         cur_list = list(hooks_map.get(event_name) or [])
         for req_entry in req_entries:
-            req_cmd = req_entry["hooks"][0]["command"]
-            is_guard = ("ag_guard.py" in req_cmd) or ("brc-guard.ps1" in req_cmd)
-            script_bases = (
-                ("ag_guard.py", "brc-guard.ps1")
-                if is_guard
-                else ("telemetry_append.py", "telemetry-append.ps1")
-            )
+            script_bases = _hook_script_bases(req_entry["hooks"][0]["command"])
             if req_entry in cur_list:
                 continue
             if apply_changes:
@@ -1061,7 +1064,13 @@ def _build_claude_pairs(repo_root, c_src, claude_dir):
             claude_dir / "scripts" / "prompt_injection_scan.py",
         ),
     ]
-    for sub, pat in (("rules", "*.md"), ("hooks", "*.py"), ("hooks", "*.ps1"), ("agents", "*.md")):
+    for sub, pat in (
+        ("rules", "*.md"),
+        ("output-styles", "*.md"),
+        ("hooks", "*.py"),
+        ("hooks", "*.ps1"),
+        ("agents", "*.md"),
+    ):
         sub_dir = c_src / sub
         if sub_dir.is_dir():
             for src_f in sorted(sub_dir.glob(pat)):
@@ -1146,27 +1155,39 @@ def verify_or_sync_claude(
     return errors, messages
 
 
+_CODEX_FORCED_ROOT_KEYS = (
+    ("project_doc_fallback_filenames", 'project_doc_fallback_filenames = ["CODEX.md"]'),
+    ("project_doc_max_bytes", "project_doc_max_bytes = 65536"),
+)
+_CODEX_DEFAULT_ROOT_KEYS = (
+    ("personality", 'personality = "pragmatic"'),
+    ("model_verbosity", 'model_verbosity = "low"'),
+)
+
+
+def _rewrite_codex_top_line(line, seen):
+    """Rewrite canonical root keys while preserving user personality/verbosity choices."""
+    stripped = line.strip()
+    for key, canonical in _CODEX_FORCED_ROOT_KEYS:
+        if re.match(r"^%s\s*=" % key, stripped):
+            seen.add(key)
+            return canonical
+    for key, _ in _CODEX_DEFAULT_ROOT_KEYS:
+        if re.match(r"^%s\s*=" % key, stripped):
+            seen.add(key)
+            return line
+    return line
+
+
 def _rebuild_codex_top_header(top_part):
     """Rebuild the root-level TOML key block before the first [section] header."""
-    new_top_lines = []
-    found_fallback = False
-    found_max_bytes = False
-    for line in top_part.splitlines():
-        stripped = line.strip()
-        if re.match(r"^project_doc_fallback_filenames\s*=", stripped):
-            new_top_lines.append('project_doc_fallback_filenames = ["CODEX.md"]')
-            found_fallback = True
-        elif re.match(r"^project_doc_max_bytes\s*=", stripped):
-            new_top_lines.append("project_doc_max_bytes = 65536")
-            found_max_bytes = True
-        else:
-            new_top_lines.append(line)
-
-    insert_header = []
-    if not found_fallback:
-        insert_header.append('project_doc_fallback_filenames = ["CODEX.md"]')
-    if not found_max_bytes:
-        insert_header.append("project_doc_max_bytes = 65536")
+    seen = set()
+    new_top_lines = [_rewrite_codex_top_line(line, seen) for line in top_part.splitlines()]
+    insert_header = [
+        line_val
+        for key, line_val in (_CODEX_FORCED_ROOT_KEYS + _CODEX_DEFAULT_ROOT_KEYS)
+        if key not in seen
+    ]
     if insert_header:
         while new_top_lines and new_top_lines[-1].strip() == "":
             new_top_lines.pop()
@@ -1255,6 +1276,10 @@ def _check_codex_toml_root_and_features(cfg_path, parsed_toml):
         )
     if parsed_toml.get("project_doc_max_bytes") != 65536:
         errors.append("Global %s root project_doc_max_bytes must be 65536" % cfg_path)
+    for key in ("personality", "model_verbosity"):
+        val = parsed_toml.get(key)
+        if not isinstance(val, str) or not val.strip():
+            errors.append("Global %s root %s must be a non-empty string" % (cfg_path, key))
     features = parsed_toml.get("features")
     if not isinstance(features, dict) or features.get("codex_hooks") is not True:
         errors.append("Global %s [features].codex_hooks must be true" % cfg_path)
@@ -1416,6 +1441,10 @@ def _build_agents_sync_pairs(repo_root, global_config_dir):
         (
             repo_root / ".agents" / "hooks" / "telemetry_append.py",
             global_config_dir / "hooks" / "telemetry_append.py",
+        ),
+        (
+            repo_root / ".agents" / "hooks" / "turn_style_hook.py",
+            global_config_dir / "hooks" / "turn_style_hook.py",
         ),
         (
             repo_root / ".agents" / "scripts" / "prompt_injection_scan.py",
@@ -1676,6 +1705,18 @@ def _seed_fake_claude_env(fake_claude, fake_claude_json):
     )
 
 
+def _verify_claude_hooks_and_styles(fake_claude, merged_settings):
+    """Verify plain-direct output style, turn_style_hook, and UserPromptSubmit hook."""
+    if not (fake_claude / "output-styles" / "plain-direct.md").is_file():
+        return ["Self-test failed: plain-direct output style was not synced"]
+    if not (fake_claude / "hooks" / "turn_style_hook.py").is_file():
+        return ["Self-test failed: Claude turn_style_hook.py was not synced"]
+    ups_entries = merged_settings.get("hooks", {}).get("UserPromptSubmit", [])
+    if not any("turn_style_hook.py" in _item_commands_string(e) for e in ups_entries):
+        return ["Self-test failed: UserPromptSubmit hook was not synced"]
+    return []
+
+
 def _verify_claude_self_test_state(fake_claude, fake_claude_json):
     """Verify preserved user skills, agents, settings, and merged MCP servers after Claude sync."""
     if not (fake_claude / "skills" / "custom-user-skill" / "SKILL.md").is_file():
@@ -1687,6 +1728,9 @@ def _verify_claude_self_test_state(fake_claude, fake_claude_json):
     )
     if merged_settings.get("skipWorkflowUsageWarning") is not True:
         return ["Self-test failed: skipWorkflowUsageWarning was not preserved"]
+    hook_style_errs = _verify_claude_hooks_and_styles(fake_claude, merged_settings)
+    if hook_style_errs:
+        return hook_style_errs
     merged_mcp = json.loads(fake_claude_json.read_text(encoding="utf-8"))["mcpServers"]
     if (
         ("cor" + "tex") in merged_mcp
@@ -1728,9 +1772,11 @@ def _self_test_check_codex_toml_clean(fake_codex):
         parsed_x.get("project_doc_fallback_filenames"),
         parsed_x.get("project_doc_max_bytes"),
         parsed_x.get("model"),
+        parsed_x.get("personality"),
+        parsed_x.get("model_verbosity"),
         win_tbl.get("sandbox") if isinstance(win_tbl, dict) else None,
     )
-    if expected_root != (["CODEX.md"], 65536, "gpt-5.4", "elevated"):
+    if expected_root != (["CODEX.md"], 65536, "gpt-5.4", "pragmatic", "low", "elevated"):
         return ["Self-test failed: Codex TOML clean merge incorrect"]
     if {"ida-pro-mcp", "code-graph-context"} - set(mcp_srvs) or ("cor" + "tex") in mcp_srvs:
         return ["Self-test failed: Codex TOML clean merge incorrect"]

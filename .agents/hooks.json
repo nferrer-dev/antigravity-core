@@ -20,9 +20,19 @@
           {
             "type": "command",
             "command": "python -S ./hooks/ag_guard.py --harness antigravity --event PostToolUse",
-            "timeout": 5
+            "timeout": 3
           }
         ]
+      }
+    ]
+  },
+  "plain-direct-turn-style": {
+    "enabled": true,
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python -S ./hooks/turn_style_hook.py --harness antigravity",
+        "timeout": 2
       }
     ]
   },

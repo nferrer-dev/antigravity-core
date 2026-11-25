@@ -447,15 +447,20 @@ def _check_bundled_agents_and_scripts(repo_root, target):
     agent_errs = _check_bundled_custom_agents(repo_root, target)
     if agent_errs:
         return agent_errs
-    if not (target / "hooks" / "ag_guard.py").is_file():
-        return ["Self-test failed: missing hooks/ag_guard.py"]
-    if not (target / "hooks" / "telemetry_append.py").is_file():
-        return ["Self-test failed: missing hooks/telemetry_append.py"]
+    req_paths = [
+        "hooks/ag_guard.py",
+        "hooks/telemetry_append.py",
+        "hooks/turn_style_hook.py",
+        "skills/harness-scaffold/scripts/secret_scan.py",
+    ]
+    if (Path(repo_root) / "harness_core").is_dir():
+        req_paths.append("harness_core/turn_style.py")
+    for rel_p in req_paths:
+        if not (target / rel_p).is_file():
+            return ["Self-test failed: missing %s" % rel_p]
     for script_name in BUNDLED_RUNTIME_SCRIPTS:
         if not (target / "scripts" / script_name).is_file():
             return ["Self-test failed: missing scripts/%s" % script_name]
-    if not (target / "skills" / "harness-scaffold" / "scripts" / "secret_scan.py").is_file():
-        return ["Self-test failed: missing skills/harness-scaffold/scripts/secret_scan.py"]
     if (target / "scripts" / "package_plugin.py").exists():
         return ["Self-test failed: repo-only package_plugin.py must not be bundled"]
     return []
