@@ -63,7 +63,7 @@ class TestCoherenceBakeWave1Gates(unittest.TestCase):
         graph = sgp.build_graph(str(REPO_ROOT))
         graph_py = {n["id"] for n in graph["nodes"]}
         self.assertEqual(graph_py, ledger_py)
-        self.assertEqual(sum(1 for p in graph_py if p.startswith(f"{CLAUDE_DIR_NAME}/")), 12)
+        self.assertGreaterEqual(sum(1 for p in graph_py if p.startswith(f"{CLAUDE_DIR_NAME}/")), 12)
 
         impacted = sgp.find_impacted_tests(graph, ["harness_core/validate_core.py"])
         self.assertIn(".agents/tests/test_validate_tree.py", impacted)

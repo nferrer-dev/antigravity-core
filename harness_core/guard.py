@@ -559,17 +559,80 @@ def _validate_rubric_str(text: str) -> str | None:
     return None
 
 
-def _check_rubric_and_exfil(ctx: dict, is_tainted: bool) -> tuple[str, str, str] | None:
-    """Enforce rubric-score-threshold-gate and untrusted-web-markdown-image-exfil."""
-    if not (_is_mutating_file_tool(ctx) or ctx["tool"] in _MSG_TOOLS or ctx["tool"] in _SUBAGENT_TOOLS):
-        return None
-    for txt in ctx["texts"]:
+_RUBRIC_ARTIFACT_PAT = (
+    r"(?i)(?:(?:^|[\\/])scratch[\\/]|"
+    r"(?:^|[\\/])brain[\\/][^\\/]+[\\/]stage[0-5]|"
+    r"(?:^|[\\/])(?:implementation_plan|candidate_solutions)\.md$)"
+)
+_SUBAGENT_PROMPT_KEYS = ("Prompt", "prompt", "brief", "Script", "Message", "message", "SystemPrompt")
+
+
+def _targets_rubric_artifact(paths: list[str]) -> bool:
+    """Return True if any path is missing, unresolvable, or targets stage/scratch artifacts."""
+    import posixpath
+
+    if not paths:
+        return True
+    for raw in paths:
+        collapsed = posixpath.normpath(_norm_path(raw).replace("\\", "/"))
+        if collapsed in ("", ".", "..") or _rx_search(_RUBRIC_ARTIFACT_PAT, collapsed):
+            return True
+    return False
+
+
+def _needs_rubric_check(ctx: dict) -> bool:
+    """Return True if tool call must pass rubric-score-threshold-gate."""
+    if ctx["tool"] in _MSG_TOOLS or ctx["tool"] in _SUBAGENT_TOOLS:
+        return True
+    if not _is_mutating_file_tool(ctx):
+        return False
+    return _targets_rubric_artifact(ctx["paths"])
+
+
+def _rubric_texts(ctx: dict) -> list[str]:
+    """Collect unique text payloads requiring rubric-score-threshold-gate checks."""
+    texts = list(ctx["texts"])
+    if ctx["tool"] in _SUBAGENT_TOOLS:
+        for entry in _iter_subagent_entries(ctx["args"]):
+            texts.extend(_collect_str_args(entry, _SUBAGENT_PROMPT_KEYS, strip_vals=False))
+    if ctx["tool"] == "send_input":
+        texts.extend(_collect_str_args(ctx["args"], ("Input", "input"), strip_vals=False))
+    return list(dict.fromkeys(texts))
+
+
+def _check_rubric_texts(texts: list[str]) -> tuple[str, str, str] | None:
+    """Validate rubric blocks across texts and return deny tuple on first failure."""
+    for txt in texts:
         err = _validate_rubric_str(txt)
         if err:
             return ("deny", "rubric-score-threshold-gate", err)
-        if is_tainted and _rx_search(_MD_EXT_IMG_PAT, txt):
-            return ("force_ask", "untrusted-web-markdown-image-exfil", "Blocked external Markdown image write in web-tainted session")
     return None
+
+
+def _check_ext_md_exfil(texts: list[str], is_tainted: bool) -> tuple[str, str, str] | None:
+    """Require confirmation for external Markdown images written during web-tainted sessions."""
+    if not is_tainted:
+        return None
+    for txt in texts:
+        if _rx_search(_MD_EXT_IMG_PAT, txt):
+            return (
+                "force_ask",
+                "untrusted-web-markdown-image-exfil",
+                "Blocked external Markdown image write in web-tainted session",
+            )
+    return None
+
+
+def _check_rubric_and_exfil(ctx: dict, is_tainted: bool) -> tuple[str, str, str] | None:
+    """Enforce rubric-score-threshold-gate and untrusted-web-markdown-image-exfil."""
+    check_rubric = _needs_rubric_check(ctx)
+    if not (check_rubric or _is_mutating_file_tool(ctx)):
+        return None
+    if check_rubric:
+        rubric_hit = _check_rubric_texts(_rubric_texts(ctx))
+        if rubric_hit is not None:
+            return rubric_hit
+    return _check_ext_md_exfil(ctx["texts"], is_tainted)
 
 
 def _has_prompt_injection(text: str) -> bool:
@@ -731,7 +794,7 @@ def _check_schedule_rule(ctx: dict) -> tuple[str, str, str] | None:
 
 def _extract_subagent_fields(args: dict) -> tuple[str, str, str]:
     """Extract (prompt, role, agent_type) across Antigravity, Claude, and Codex subagent calls."""
-    prompt = _first_exact_str(args, "Prompt", "prompt", "brief", "Script", "Message", "message", "SystemPrompt")
+    prompt = _first_exact_str(args, *_SUBAGENT_PROMPT_KEYS)
     role = _first_str(args, "Role", "role", "description", "Name", "name", "agent_type")
     st_type = _first_str(args, "TypeName", "subagent_type", "agent_type")
     return prompt, role, st_type
