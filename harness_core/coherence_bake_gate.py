@@ -87,6 +87,7 @@ BINARY_EXTENSIONS: Set[str] = {
 }
 
 _FILE_LINE_RE = re.compile(r"^(?P<path>.+?):(?P<start>\d+)(?:-(?P<end>\d+))?$")
+_RUFF_LINE_RE = re.compile(r"^(?P<path>.+?):\d+(?::\d+)?:\s")
 _MD_IMAGE_EXFIL_RE = re.compile(r"!\[[^\]]*\]\(\s*https?://", re.IGNORECASE)
 _INVISIBLE_CHAR_RE = re.compile(
     r"[\u200b-\u200d\u202a-\u202e\u2060-\u2064\ufeff\U000e0000-\U000e007f]"
@@ -124,19 +125,20 @@ def _inspect_strings_recursive(value: Any) -> bool:
 
 
 def _load_file_lines(
-    resolved_target: Path,
+    target_path: Path,
     line_cache: Optional[Dict[Path, List[str]]] = None,
 ) -> Optional[List[str]]:
-    """Load and cache UTF-8 lines for resolved_target, or None on OSError."""
-    if line_cache is not None and resolved_target in line_cache:
-        return line_cache[resolved_target]
+    """Read UTF-8 file lines with optional caching."""
+    if line_cache is not None and target_path in line_cache:
+        return line_cache[target_path]
     try:
-        content = resolved_target.read_text(encoding="utf-8", errors="replace")
+        lines = target_path.read_text(
+            encoding="utf-8", errors="replace"
+        ).splitlines()
     except OSError:
         return None
-    lines = content.splitlines()
     if line_cache is not None:
-        line_cache[resolved_target] = lines
+        line_cache[target_path] = lines
     return lines
 
 
@@ -868,6 +870,7 @@ def _run_repo_ruff_check(repo_root: Path, pyproj_text: str) -> List[str]:
         "ruff",
         "check",
         "--quiet",
+        "--output-format=concise",
         "--extend-exclude",
         "scratch",
         ".",
@@ -1394,20 +1397,69 @@ def _partition_findings(
     return verified, rejected, by_category
 
 
+def _normalize_rel_candidate(
+    raw_path: str,
+    repo_root: Optional[Path],
+) -> Optional[str]:
+    """Normalize a repo path to forward-slash repo-relative form."""
+    cleaned = raw_path.strip()
+    if not cleaned:
+        return None
+    if repo_root is None:
+        return cleaned.replace("\\", "/")
+    resolved_target, _ = _resolve_repo_file(cleaned, repo_root)
+    if resolved_target is None:
+        return None
+    return str(resolved_target.relative_to(repo_root.resolve())).replace("\\", "/")
+
+
+def _extract_verified_rel_paths(
+    verified: Sequence[Mapping[str, Any]],
+    repo_root: Optional[Path],
+) -> Set[str]:
+    """Extract normalized repo-relative paths from verified findings."""
+    covered: Set[str] = set()
+    for item in verified:
+        parsed, _ = _parse_line_spec(item.get("file_and_line"))
+        if parsed is None:
+            continue
+        rel = _normalize_rel_candidate(parsed[0], repo_root)
+        if rel is not None:
+            covered.add(rel)
+    return covered
+
+
+def _extract_gap_rel_path(
+    gap: str,
+    repo_root: Optional[Path],
+) -> Optional[str]:
+    """Extract normalized file path from a surface gap string, or None if non-file."""
+    text = gap.strip()
+    if text.startswith("ruff: "):
+        body = text[len("ruff: ") :].strip()
+        match = _RUFF_LINE_RE.match(body)
+        raw_path = match.group("path") if match else (body.split(": ", 1)[0] if ": " in body else "")
+    elif ": " in text:
+        raw_path = text.split(": ", 1)[0]
+    else:
+        return None
+    if not raw_path:
+        return None
+    norm = _normalize_rel_candidate(raw_path, repo_root)
+    return norm if norm is not None else raw_path.replace("\\", "/")
+
+
 def _has_unreported_surface_gaps(
     surface_gaps: Sequence[str],
     verified: Sequence[Mapping[str, Any]],
+    repo_root: Optional[Path] = None,
 ) -> bool:
     """Return True if any file-scoped surface gap is not covered by verified findings."""
-    covered_files = {
-        str(f.get("file_and_line", "")).split(":", 1)[0].replace("\\", "/")
-        for f in verified
-    }
+    covered_files = _extract_verified_rel_paths(verified, repo_root)
     for gap in surface_gaps:
-        if ": " in gap:
-            gap_file = gap.split(": ", 1)[0].replace("\\", "/")
-            if gap_file not in covered_files:
-                return True
+        gap_file = _extract_gap_rel_path(gap, repo_root)
+        if gap_file is not None and gap_file not in covered_files:
+            return True
     return False
 
 
@@ -1416,11 +1468,12 @@ def _finalize_exhaustiveness_status(
     require_manifest: bool,
     verified: Sequence[Mapping[str, Any]],
     surface_gaps: Sequence[str],
+    repo_root: Optional[Path] = None,
 ) -> str:
     """Check whether file-scoped surface gaps were left unreported in findings."""
-    if not require_manifest or base_status != "ok" or not verified:
+    if not require_manifest or base_status != "ok":
         return base_status
-    if _has_unreported_surface_gaps(surface_gaps, verified):
+    if _has_unreported_surface_gaps(surface_gaps, verified, repo_root=repo_root):
         return "unreported_surface_gaps"
     return base_status
 
@@ -1483,7 +1536,7 @@ def evaluate_bake_inputs(
         verified_ids=verified_ids,
     )
     exhaustiveness_status = _finalize_exhaustiveness_status(
-        base_exh, req_manifest, verified, surface_gap_details
+        base_exh, req_manifest, verified, surface_gap_details, repo_root=repo_root
     )
     is_airtight = _is_airtight_state(
         len(verified),
@@ -1780,7 +1833,7 @@ def run_self_test() -> Tuple[int, List[str]]:
 
 
 _OSS_ADAPTER_SPECS: Tuple[Tuple[str, Tuple[str, ...], str], ...] = (
-    ("opengrep", ("scan", "--quiet", "--json", "."), ""),
+    ("opengrep", ("scan", "--quiet", "--json", "--error", "."), ""),
     ("deptry", (".",), "pyproject.toml"),
     ("knip", ("--no-progress",), "package.json"),
     ("vulture", ("--min-confidence", "80", "--exclude", "*tests*,*node_modules*,*.git*,*__pycache__*,*scratch*,*.venv*,*dist*", "."), ""),
@@ -1802,13 +1855,27 @@ def _resolve_oss_cmd(tool: str, cmd_args: Tuple[str, ...]) -> Optional[List[str]
     return None
 
 
+def _opengrep_has_findings(stdout: str) -> bool:
+    """Return True if opengrep JSON stdout reports one or more findings."""
+    raw = stdout.strip()
+    if not raw:
+        return False
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return False
+    results = parsed.get("results") if isinstance(parsed, Mapping) else None
+    return isinstance(results, list) and len(results) > 0
+
+
 def _run_oss_subprocess(cmd: List[str], repo_root: Path, tool: str) -> Dict[str, Any]:
     """Execute resolved OSS adapter subprocess and normalize PASS/FAIL receipt."""
     try:
         proc = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as exc:
         return {"tool": tool, "status": "FAIL", "engine": tool, "detail": str(exc)[:180]}
-    status = "PASS" if proc.returncode == 0 else "FAIL"
+    failed = proc.returncode != 0 or (tool == "opengrep" and _opengrep_has_findings(proc.stdout or ""))
+    status = "FAIL" if failed else "PASS"
     detail = (proc.stdout + proc.stderr).strip()[:200]
     return {"tool": tool, "status": status, "engine": tool, "detail": detail}
 
@@ -1831,16 +1898,15 @@ def _probe_single_oss_tool(
 def _resolve_oss_adapter_args(resolved: Path, tool: str, cmd_args: Tuple[str, ...]) -> Tuple[str, ...]:
     """Pin local .opengrep rules when present so CI scans stay deterministic and offline."""
     if tool == "opengrep" and (resolved / ".opengrep").is_dir():
-        return ("scan", "--config", ".opengrep", "--quiet", "--json", ".")
+        return ("scan", "--config", ".opengrep", "--quiet", "--json", "--error", ".")
     return cmd_args
 
 
 def run_oss_adapters(repo_root: Path) -> Dict[str, Any]:
     """Run optional OSS static adapters emitting structured PASS | FAIL | TOOL_UNAVAILABLE receipts."""
     resolved = repo_root.resolve()
-    adapters = [
-        _probe_single_oss_tool(resolved, "ruff", ("check", "--quiet", "--extend-exclude", "scratch", "."), "")
-    ]
+    ruff_args = ("check", "--quiet", "--output-format=concise", "--extend-exclude", "scratch", ".")
+    adapters = [_probe_single_oss_tool(resolved, "ruff", ruff_args, "")]
     for tool, cmd_args, req_rel in _OSS_ADAPTER_SPECS:
         effective_args = _resolve_oss_adapter_args(resolved, tool, cmd_args)
         adapters.append(_probe_single_oss_tool(resolved, tool, effective_args, req_rel))

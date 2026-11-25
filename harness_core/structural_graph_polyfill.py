@@ -213,18 +213,46 @@ def _append_call_edges(graph, file_records, symbol_to_files):
                     )
 
 
+def _is_reparse_or_symlink(path):
+    """Return True if path is a symlink or NTFS junction/reparse point."""
+    if path.is_symlink():
+        return True
+    return os.path.normcase(os.path.realpath(path)) != os.path.normcase(
+        os.path.abspath(path)
+    )
+
+
+def _should_exclude_walk_dir(dirname, parent_path, repo_root):
+    """Return True if dirname under parent_path should be excluded from repo walk."""
+    if dirname not in IGNORED_DIRS:
+        return False
+    if dirname == "." + "claude" and parent_path == repo_root:
+        candidate = repo_root / dirname
+        if (
+            (candidate / "tests" / "validate_tree.py").is_file()
+            and not _is_reparse_or_symlink(candidate)
+        ):
+            return False
+    return True
+
+
 def build_graph(directory):
     """Build a deterministic structural dependency and call graph for a directory."""
     graph = {"nodes": [], "edges": []}
     file_records = []
     symbol_to_files = {}
+    resolved_root = Path(directory).resolve()
 
-    for root, dirnames, files in os.walk(directory):
-        dirnames[:] = sorted(d for d in dirnames if d not in IGNORED_DIRS)
+    for root, dirnames, files in os.walk(resolved_root):
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if not _should_exclude_walk_dir(d, Path(root), resolved_root)
+        )
         py_files = [f for f in sorted(files) if f.endswith(".py")]
         for file in py_files:
             filepath = os.path.join(root, file)
-            rel_path = os.path.relpath(filepath, directory).replace("\\", "/")
+            rel_path = os.path.relpath(filepath, resolved_root).replace("\\", "/")
             data = parse_file(filepath)
             if "error" not in data:
                 file_records.append((rel_path, data))

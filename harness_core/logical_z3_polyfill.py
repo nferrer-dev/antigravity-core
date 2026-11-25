@@ -1732,7 +1732,7 @@ def run_self_test():
     return 0
 
 
-def _run_cli_self_test():
+def _run_cli_self_test(require_z3=False):
     """Execute run_self_test plus a temporary directory --out CLI verification."""
     import tempfile
 
@@ -1747,7 +1747,10 @@ def _run_cli_self_test():
             json.dumps({"variables": {"x": [1, 2]}, "constraints": ["x == 2"]}),
             encoding="utf-8",
         )
-        if main([str(spec_p), "--out", str(out_p)]) != 0 or not out_p.is_file():
+        cli_args = [str(spec_p), "--out", str(out_p)]
+        if require_z3:
+            cli_args.append("--require-z3")
+        if main(cli_args) != 0 or not out_p.is_file():
             print("Self-test --out flag failed", file=sys.stderr)
             return 1
     return 0
@@ -1798,7 +1801,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     if args.self_test:
-        return _run_cli_self_test()
+        return _run_cli_self_test(require_z3=bool(args.require_z3 or args.strict_tools))
 
     dest_str = args.out_flag or args.output_json_path
     if not args.spec_json_path or not dest_str:

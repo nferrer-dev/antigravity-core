@@ -40,7 +40,7 @@ _RUBRIC_TAG_RE = re.compile(
     re.IGNORECASE,
 )
 _FILE_SPAN_RE = re.compile(
-    r"^(?P<path>[^:#\s]+)(?::|#L)(?P<start>\d+)(?:-(?:L)?(?P<end>\d+))?$"
+    r"^(?P<path>(?:[A-Za-z]:)?[^:#\s]+)(?::|#L)(?P<start>\d+)(?:-(?:L)?(?P<end>\d+))?$"
 )
 _PROSE_VERDICT_RE = re.compile(
     r"\[(?:GLOBAL\s+)?VERDICT:\s*([A-Za-z0-9_]+)\]",
@@ -144,8 +144,10 @@ def _extract_file_span_slice(
 ) -> Tuple[Optional[Tuple[Path, List[str], int, int]], str]:
     """Extract (target, slice_lines, start_line, end_line) when evidence is a file span."""
     cleaned = evidence_str.strip()
+    if cleaned.lower().startswith(("https://", "http://")):
+        return None, "ok"
     match = _FILE_SPAN_RE.match(cleaned)
-    if cleaned.startswith(("https://", "http://")) or not match:
+    if not match:
         return None, "ok"
     start_line = int(match.group("start"))
     end_grp = match.group("end")
@@ -527,6 +529,7 @@ def _check_verdict_consistency(
         if (
             metrics["min_score"] >= 2
             and metrics["total_score"] >= effective_threshold
+            and metrics["cobb_douglas"] >= 0.75
         ):
             return "contradictory_reject_on_passing_rubric"
     return None
@@ -578,7 +581,8 @@ def evaluate_rubric_payload(
     if arith_err is not None:
         return {"status": "INVALID", "reason": arith_err, **metrics}
 
-    eff_thr = int(payload.get("threshold", metrics["threshold"]))
+    raw_thr = payload.get("threshold")
+    eff_thr = int(metrics["threshold"] if raw_thr is None else raw_thr)
     verdict_err = _check_verdict_consistency(verdict, metrics, eff_thr)
     if verdict_err is not None:
         return {"status": "INVALID", "reason": verdict_err, **metrics}
@@ -901,19 +905,24 @@ def _run_negative_self_tests(repo_root: Path) -> Optional[str]:
     if res_veto.get("reason") != "min_score_veto":
         return f"Expected min_score_veto, got {res_veto}"
 
-    bad_path = {
-        "stage": 4,
-        "role": "Auditor",
-        "verdict": "APPROVE",
-        "criteria": [
-            {"id": "c1", "evidence": "src/missing.py:1-2", "score": 3},
-            {"id": "c2", "evidence": "src/engine.py:1-2", "score": 3},
-            {"id": "c3", "evidence": "src/engine.py:1-2", "score": 3},
-        ],
-    }
-    res_path = evaluate_rubric_payload(bad_path, repo_root=repo_root)
-    if res_path.get("reason") != "evidence_path_outside_repo_or_missing":
-        return f"Expected missing path error, got {res_path}"
+    for span_ev, exp_reason in (
+        ("src/missing.py:1-2", "evidence_path_outside_repo_or_missing"),
+        ("src/missing.py#L1-L5", "evidence_path_outside_repo_or_missing"),
+        ("src/engine.py#L1-L999", "evidence_line_range_out_of_bounds"),
+    ):
+        bad_path = {
+            "stage": 4,
+            "role": "Auditor",
+            "verdict": "APPROVE",
+            "criteria": [
+                {"id": "c1", "evidence": span_ev, "score": 3},
+                {"id": "c2", "evidence": "src/engine.py:1-2", "score": 3},
+                {"id": "c3", "evidence": "src/engine.py:1-2", "score": 3},
+            ],
+        }
+        res_path = evaluate_rubric_payload(bad_path, repo_root=repo_root)
+        if res_path.get("reason") != exp_reason:
+            return f"Expected {exp_reason} for {span_ev}, got {res_path}"
     wit_err = _run_witness_self_tests(repo_root)
     if wit_err is not None:
         return wit_err

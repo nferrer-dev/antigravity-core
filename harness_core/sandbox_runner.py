@@ -100,9 +100,9 @@ def _assemble_backend_argv(
 ) -> list[str]:
     """Assemble argv list for sbx, docker-sandbox, or srt without shell interpolation."""
     if backend == "sbx":
-        return ["sbx", "run", "--rm", "--", *command]
+        return ["sbx", "run", "--rm", "shell", str(ws), "--", *command]
     if backend == "docker-sandbox":
-        return ["docker", "sandbox", "run", str(ws), "--", *command]
+        return ["docker", "sandbox", "run", "shell", str(ws), "--", *command]
     srt_flags = ["--settings", settings_resolved] if settings_resolved else []
     return ["srt", *srt_flags, "--", *command]
 
@@ -174,10 +174,21 @@ def run_sandbox_command(
 
 
 def _check_win_dry_run_self_test(ws: Path) -> str | None:
-    """Verify Windows sbx and missing-tool dry-run branches without mocking."""
+    """Verify Windows sbx/docker-sandbox argv prefixes and missing-tool dry-run branch."""
+    ws_str = str(ws.resolve())
+    expected_prefixes = {
+        "sbx": ["sbx", "run", "--rm", "shell", ws_str, "--"],
+        "docker-sandbox": ["docker", "sandbox", "run", "shell", ws_str, "--"],
+    }
     plan = build_sandbox_command(["python", "--version"], ws, platform_override="windows", dry_run=True)
-    if plan["backend"] not in {"sbx", "docker-sandbox"} or not plan["dry_run"]:
+    backend = str(plan["backend"])
+    if backend not in expected_prefixes or not plan["dry_run"]:
         return f"Unexpected Windows sandbox plan: {plan}"
+    if plan["cmd"][:6] != expected_prefixes[backend]:
+        return f"Unexpected {backend} argv prefix: {plan['cmd'][:6]}"
+    for b_name, prefix in expected_prefixes.items():
+        if _assemble_backend_argv(b_name, ws.resolve(), ["python", "--version"], None)[:6] != prefix:
+            return f"Unexpected assembled prefix for {b_name}"
     return None
 
 

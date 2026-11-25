@@ -6,6 +6,7 @@ verification), and Meta (self-audit, coverage, split-literal invariant,
 fail-closed injection).
 """
 import base64
+import importlib.util
 import json
 import subprocess
 import sys
@@ -15,11 +16,19 @@ from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parents[1]
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
 
-import validate_tree as vt  # noqa: E402
-import validator_test_shared as vts  # noqa: E402
+
+def _load_sibling(mod_name, path):
+    spec = importlib.util.spec_from_file_location(mod_name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError("Unable to load %s from %s" % (mod_name, path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+vt = _load_sibling("agents_validate_tree", TESTS_DIR / "validate_tree.py")
+vts = _load_sibling("validator_test_shared", TESTS_DIR / "validator_test_shared.py")
 
 # Forbidden tokens assembled from fragments at runtime so this file's bytes
 # never contain the contraband forms (split-literal invariant).

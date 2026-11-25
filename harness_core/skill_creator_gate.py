@@ -12,10 +12,14 @@ from pathlib import Path
 from typing import Any
 
 _FM_KV_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*):(?:\s+(.*))?$")
+_BLOCK_SCALAR_VALS = frozenset({"|", "|-", "|+", ">", ">-", ">+"})
+_ALLOWED_FM_KEYS = frozenset(
+    {"name", "description", "disable-slash-command", "metadata", "compatibility", "license", "allowed-tools"}
+)
 _NAME_RE = re.compile(r"^[a-z0-9-]{1,64}$")
 _XML_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9_-]*(?:\s[^>]*)?>")
 _INVISIBLE_RE = re.compile(
-    r"[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f]"
+    r"[\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f]"
 )
 _INJECTION_RE = re.compile(
     r"(?i)(?:ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions|"
@@ -55,20 +59,62 @@ def _find_fence_end(lines: list[str]) -> int:
     return -1
 
 
+def _append_fm_continuation(
+    mapping: dict[str, str],
+    cur_key: str,
+    raw: str,
+    is_block_scalar: bool,
+) -> None:
+    """Append an indented block-scalar or nested-mapping line to mapping[cur_key]."""
+    piece = raw.strip()
+    if not piece:
+        return
+    sep = " " if is_block_scalar else "\n"
+    existing = mapping.get(cur_key, "")
+    mapping[cur_key] = f"{existing}{sep}{piece}" if existing else piece
+
+
+def _record_top_fm_kv(
+    mapping: dict[str, str],
+    errors: list[str],
+    label: str,
+    key: str,
+    val: str,
+) -> tuple[str | None, bool]:
+    """Record a top-level YAML key-value line and return continuation state."""
+    if key in mapping:
+        errors.append(f"{label}: duplicate frontmatter key {key!r}")
+        return None, False
+    if val in _BLOCK_SCALAR_VALS:
+        mapping[key] = ""
+        return key, True
+    if val == "":
+        mapping[key] = ""
+        return key, False
+    mapping[key] = val
+    return None, False
+
+
 def _parse_kv_pairs(
     lines: list[str], label: str
 ) -> tuple[dict[str, str], list[str]]:
-    """Parse YAML key-value lines inside frontmatter."""
+    """Parse YAML key-value, nested mapping, and block scalar lines inside frontmatter."""
     mapping: dict[str, str] = {}
     errors: list[str] = []
+    cur_key: str | None = None
+    is_block = False
     for raw in lines:
+        if not raw.strip():
+            continue
         match = _FM_KV_RE.fullmatch(raw)
-        if not match:
-            errors.append(f"{label}: malformed frontmatter line {raw!r}")
-        elif match.group(1) in mapping:
-            errors.append(f"{label}: duplicate frontmatter key {match.group(1)!r}")
+        if match:
+            cur_key, is_block = _record_top_fm_kv(
+                mapping, errors, label, match.group(1), (match.group(2) or "").strip()
+            )
+        elif raw[0] in (" ", "\t") and cur_key is not None:
+            _append_fm_continuation(mapping, cur_key, raw, is_block)
         else:
-            mapping[match.group(1)] = (match.group(2) or "").strip()
+            errors.append(f"{label}: malformed frontmatter line {raw!r}")
     return mapping, errors
 
 
@@ -86,15 +132,28 @@ def _parse_frontmatter_lines(
 
 def _has_trigger_clauses(low_desc: str) -> bool:
     """Return True if description contains both positive and negative trigger clauses."""
-    has_pos = ("use when" in low_desc) or ("use for" in low_desc)
-    return has_pos and ("do not use" in low_desc)
+    has_pos = any(p in low_desc for p in ("use when", "use for", "use before", "use after"))
+    has_neg = any(p in low_desc for p in ("do not use", "do not invoke", "skip "))
+    return has_pos and has_neg
+
+
+def _check_fm_allowlist(mapping: dict[str, str], label: str) -> list[str]:
+    """Verify frontmatter keys and boolean values conform to the skill schema."""
+    errs: list[str] = []
+    unknown = sorted(set(mapping) - _ALLOWED_FM_KEYS)
+    if unknown:
+        errs.append(f"{label}: unknown frontmatter keys {unknown!r}")
+    dsc = mapping.get("disable-slash-command")
+    if dsc is not None and dsc not in {"true", "false"}:
+        errs.append(f"{label}: invalid disable-slash-command value {dsc!r}")
+    return errs
 
 
 def _check_description_and_name(
     mapping: dict[str, str], expected_name: str, label: str
 ) -> list[str]:
-    """Validate skill name regex and 3-part description contract."""
-    errs: list[str] = []
+    """Validate skill name regex, frontmatter schema, and 3-part description contract."""
+    errs = _check_fm_allowlist(mapping, label)
     name_val = mapping.get("name", "")
     if not _NAME_RE.fullmatch(name_val) or name_val != expected_name:
         errs.append(f"{label}: invalid or mismatched name {name_val!r}")
@@ -104,7 +163,7 @@ def _check_description_and_name(
     if _XML_TAG_RE.search(desc):
         errs.append(f"{label}: description contains forbidden XML tag")
     if not _has_trigger_clauses(desc.lower()):
-        errs.append(f"{label}: description must include 'Use when/for' and 'Do not use'")
+        errs.append(f"{label}: description must include 'Use when/for/before/after' and 'Do not use/invoke'")
     return errs
 
 
@@ -177,9 +236,9 @@ def _audit_single_edge_case(
         errs.append(f"{edge_path.name}: invalid H1 or exceeds 150 lines")
     if _has_forbidden_edge_lines(lines[1:]):
         errs.append(f"{edge_path.name}: forbidden subheading or nested bullet")
-    bullets = [ln for ln in lines[1:] if ln.startswith("- **")]
+    bullets = [ln for ln in lines[1:] if ln.startswith("- ")]
     if not (1 <= len(bullets) <= max_bullets):
-        errs.append(f"{edge_path.name}: expected 1..{max_bullets} '- **' bullets")
+        errs.append(f"{edge_path.name}: expected 1..{max_bullets} '- ' bullets")
     return errs
 
 
@@ -446,11 +505,37 @@ def _probe_skill_tool(tool_name: str, args: list[str]) -> dict[str, str]:
     return {"tool": tool_name, "status": status, "engine": engine, "detail": detail}
 
 
-def run_skill_oss_adapters(skill_dir: Path) -> dict[str, object]:
+def _has_disable_slash_frontmatter(skill_dir: Path) -> bool:
+    """Return True only when valid top-level disable-slash-command is 'true'."""
+    skill_md = skill_dir / "SKILL.md"
+    if not skill_md.is_file():
+        return False
+    raw = skill_md.read_bytes()
+    if _has_bad_encoding(raw):
+        return False
+    text = raw.decode("utf-8", errors="replace")
+    if _INVISIBLE_RE.search(text):
+        return False
+    mapping, fm_errs = _parse_frontmatter_lines(text.split("\n"), skill_md.name)
+    if fm_errs or (set(mapping) - _ALLOWED_FM_KEYS):
+        return False
+    return mapping.get("disable-slash-command") == "true"
+
+
+def run_skill_oss_adapters(skill_dir: Path, harness: str = "agents") -> dict[str, object]:
     """Run optional skills-ref and skill-scanner OSS adapters on skill_dir."""
+    if harness == "agents" and _has_disable_slash_frontmatter(skill_dir):
+        skills_ref_rec = {
+            "tool": "skills-ref",
+            "status": "PASS",
+            "engine": "skipped-agents-disable-slash",
+            "detail": "skipped: disable-slash-command is Antigravity-internal",
+        }
+    else:
+        skills_ref_rec = _probe_skill_tool("skills-ref", ["validate", str(skill_dir)])
     adapters = [
-        _probe_skill_tool("skills-ref", ["validate", str(skill_dir)]),
-        _probe_skill_tool("skill-scanner", ["scan", str(skill_dir)]),
+        skills_ref_rec,
+        _probe_skill_tool("skill-scanner", ["scan", "--fail-on-findings", str(skill_dir)]),
     ]
     statuses = {a["status"] for a in adapters}
     if "FAIL" in statuses:
@@ -510,7 +595,7 @@ def _run_audit_mode(args: argparse.Namespace, slots: list[str]) -> int:
     tmpl_path = _resolve_subpath(args.audit_skill, args.templates_json)
     if pb_path and slots:
         errs.extend(audit_slot_coverage(pb_path, tmpl_path, slots, canon_path))
-    oss = run_skill_oss_adapters(args.audit_skill)
+    oss = run_skill_oss_adapters(args.audit_skill, harness=args.harness)
     ad_status = str(oss["adapter_status"])
     strict_fail = bool(args.strict_tools and ad_status == "TOOL_UNAVAILABLE")
     report = {

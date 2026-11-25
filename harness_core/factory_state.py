@@ -459,8 +459,8 @@ def _check_evidence_order(raw_json: str) -> None:
 def _assert_rubric_header(obj: dict[str, Any], require_stage: int | None) -> list[Any]:
     if require_stage is not None and obj.get("stage") != require_stage:
         raise ValueError("rubric stage mismatch")
-    if str(obj.get("verdict", "")).upper() != "APPROVE":
-        raise ValueError("rubric verdict must be APPROVE")
+    if str(obj.get("verdict", "")).upper() not in ("APPROVE", "PROCEED"):
+        raise ValueError("rubric verdict must be APPROVE or PROCEED")
     criteria = obj.get("criteria") or []
     if not isinstance(criteria, list) or len(criteria) < 3:
         raise ValueError("rubric requires at least 3 criteria")
@@ -1016,8 +1016,50 @@ def validate_dag(db_path: str, run_id: str) -> dict[str, Any]:
     return {"valid": not errors, "errors": errors, "task_count": len(rows)}
 
 
+def _is_taint_ttl_valid(ttl: Any) -> bool:
+    if isinstance(ttl, bool) or not isinstance(ttl, (int, float)):
+        return False
+    return not (math.isnan(ttl) or math.isinf(ttl) or ttl <= 0)
+
+
+def _is_taint_marker_expired(data: dict[str, Any]) -> bool:
+    if "timestamp" not in data:
+        return False
+    ts_raw = data.get("timestamp")
+    ttl = data.get("ttlSeconds", 3600)
+    if not isinstance(ts_raw, str) or not _is_taint_ttl_valid(ttl):
+        return False
+    try:
+        dt = datetime.datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    age = (datetime.datetime.now(datetime.timezone.utc) - dt).total_seconds()
+    return age > float(ttl)
+
+
+def _read_taint_json(marker: Path) -> dict[str, Any] | None:
+    if marker.is_symlink() or not marker.is_file():
+        return None
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _is_single_taint_active(marker: Path) -> bool:
+    if not marker.exists() and not marker.is_symlink():
+        return False
+    data = _read_taint_json(marker)
+    if data is None:
+        return True
+    return not _is_taint_marker_expired(data)
+
+
 def _has_taint_marker(dirs: list[Path | None]) -> bool:
-    return any(d is not None and (d / ".untrusted_web_taint.json").exists() for d in dirs)
+    return any(d is not None and _is_single_taint_active(d / ".untrusted_web_taint.json") for d in dirs)
 
 
 def _raise_committed_halt(
@@ -2231,6 +2273,14 @@ def record_decision(
     return _run_tx(db_path, _op)
 
 
+def _cli_record_decision(a: argparse.Namespace) -> dict[str, Any]:
+    _check_evidence_order(a.rubric_json)
+    obj = json.loads(a.rubric_json)
+    if not isinstance(obj, dict):
+        raise ValueError("rubric json must be an object")
+    return record_decision(a.db, a.run_id, a.task_id, a.category, a.summary, obj)
+
+
 def render_workflow(
     db_path: str, run_id: str, template_path: str, out_path: str
 ) -> dict[str, Any]:
@@ -2364,6 +2414,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_exec_subparsers(sub)
     _add_baseline_subparsers(sub)
     _add_wave_subparsers(sub)
+    _add_decision_subparsers(sub)
     return p
 
 
@@ -2532,6 +2583,20 @@ def _add_wave_subparsers(sub: Any) -> None:
     p_mc.add_argument("--record-l7", action="store_true")
 
 
+def _add_decision_subparsers(sub: Any) -> None:
+    p_vc = sub.add_parser("verify-event-chain")
+    p_vc.add_argument("--db", required=True)
+    p_vc.add_argument("--run-id", required=True)
+
+    p_rd = sub.add_parser("record-decision")
+    p_rd.add_argument("--db", required=True)
+    p_rd.add_argument("--run-id", required=True)
+    p_rd.add_argument("--task-id", required=True)
+    p_rd.add_argument("--category", required=True)
+    p_rd.add_argument("--summary", required=True)
+    p_rd.add_argument("--rubric-json", required=True)
+
+
 _CLI_HANDLERS = {
     "init": lambda a: init_run(a.db, a.run_id, a.repo_root, a.max_waves, a.max_total_invocations),
     "register-contract": lambda a: register_contract(
@@ -2581,6 +2646,8 @@ _CLI_HANDLERS = {
     "status": lambda a: get_status(a.db, a.run_id),
     "wakeup-report": lambda a: {"report": wakeup_report(a.db, a.run_id)},
     "normalize-policy": lambda a: _cli_normalize_policy(a.policy),
+    "verify-event-chain": lambda a: verify_event_chain(a.db, a.run_id),
+    "record-decision": _cli_record_decision,
     "mutation-check": lambda a: run_diff_mutation_check(
         a.repo_root,
         json.loads(a.files),

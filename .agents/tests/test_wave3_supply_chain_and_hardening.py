@@ -356,8 +356,21 @@ class TestWave3SupplyChainAndHardening(unittest.TestCase):
                     dry_run=True,
                 )
             self.assertEqual(win_plan["backend"], "sbx")
-            self.assertEqual(win_plan["cmd"][:3], ["sbx", "run", "--rm"])
+            self.assertEqual(win_plan["cmd"][:6], ["sbx", "run", "--rm", "shell", str(ws.resolve()), "--"])
             self.assertTrue(win_plan["dry_run"])
+
+            with mock.patch(
+                "shutil.which",
+                side_effect=lambda name: "C:\\bin\\docker.exe" if name == "docker" else None,
+            ):
+                doc_plan = sr.build_sandbox_command(
+                    ["python", "-m", "unittest"],
+                    ws,
+                    platform_override="windows",
+                    dry_run=True,
+                )
+            self.assertEqual(doc_plan["backend"], "docker-sandbox")
+            self.assertEqual(doc_plan["cmd"][:6], ["docker", "sandbox", "run", "shell", str(ws.resolve()), "--"])
 
             with mock.patch("shutil.which", return_value=None):
                 win_unavail = sr.build_sandbox_command(
