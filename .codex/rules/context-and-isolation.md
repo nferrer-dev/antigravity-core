@@ -6,7 +6,7 @@ Rules governing what context moves between agents, where risky work executes, an
 
 To prevent token bloat, API latency, and "Lost in the Middle" hallucination syndrome, strictly curate the context passed to subagents.
 
-1. **The "Pull" Model Mandate**: When invoking a subagent via the Task tool, you are strictly forbidden from dumping raw file contents, sprawling error logs, or entire conversation transcripts into the prompt. Parallel Task calls are natively context-isolated (Zero Shared Context) — rely on that, not shared history.
+1. **The "Pull" Model Mandate**: When invoking a subagent via `spawn_agent`, you are strictly forbidden from dumping raw file contents, sprawling error logs, or entire conversation transcripts into the prompt. Parallel `spawn_agent` invocations (`fork_context=false`) are natively context-isolated (Zero Shared Context) — rely on that, not shared history.
 2. **Distilled Objectives**: Provide only a highly distilled summary of the objective and the **absolute file paths** of the relevant resources.
 3. **Ephemeral Stream Logging**: If test/linter execution produces an ephemeral runtime stream or error log exceeding the Micro-Context Exemption threshold, pipe it to a temporary text file in the session scratchpad directory, then pass that file's absolute path so subagents can "pull" the error context on demand.
 4. **On-Demand Investigation (Search-First)**: A subagent acts as an autonomous microservice: never blindly paginate through massive files. First use Grep to pinpoint exact target line numbers, then use Read to pull only the precise block needed. If the necessary context cannot be located within 3 Read attempts, halt and escalate to the parent.

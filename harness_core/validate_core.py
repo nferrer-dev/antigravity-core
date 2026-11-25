@@ -61,7 +61,7 @@ BACKTICK_RE = re.compile(r"`([^`]+)`")
 DELIMITER_CELL_RE = re.compile(r":?-{3,}:?")
 TELEMETRY_CHAIN_RE = re.compile(r"^(.*)\s\[chain:([0-9a-fA-F]{8})\]$")
 RULES_BULLET_RE = re.compile(r"^- \*\*([a-z-]+)\*\* \u2014 ", re.MULTILINE)
-PIPELINE_HEADING = "## Stage 0-4 Pipeline"
+PIPELINE_HEADING = "## Stage 0-5 Pipeline"
 
 INVISIBLE_UNICODE_RANGES = (
     (0x200B, 0x200D),
@@ -584,7 +584,7 @@ def extract_relative_md_links(text, link_re):
 
 
 def extract_pipeline_skills(text, heading=PIPELINE_HEADING):
-    """Extract skill names from the Stage 0-4 pipeline Markdown table."""
+    """Extract skill names from the Stage 0-5 pipeline Markdown table."""
     lines = text.split("\n")
     start = next((i for i, ln in enumerate(lines) if ln.strip() == heading), None)
     if start is None:

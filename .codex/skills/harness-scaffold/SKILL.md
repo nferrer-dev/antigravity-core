@@ -10,9 +10,9 @@ When the user triggers this skill, autonomously bootstrap the current repository
 ## 1. Local Sandboxing (Workspace Isolation Protocol)
 
 - **Constraint Check:** Before running `git init`, you MUST output a visible message to the user asking for explicit confirmation, clearly presenting the absolute path of the directory that will be initialized. Wait for the user's explicit approval.
-- **Initialization:** Once approved, check if a `.git` folder exists. If not, run `git init` via Bash.
-- **Ignore File:** Check if a `.gitignore` exists. If not, create a basic one (e.g., ignoring `node_modules`, `__pycache__`, `.env`) with the Write tool.
-- **Pre-Commit Secret Gate:** Configure `.pre-commit-config.yaml` and `.git/hooks/pre-commit` to run staged secret scanning (`python scripts/secret_scan.py --staged` or `betterleaks git --staged`) before every commit.
+- **Initialization:** Once approved, check if a `.git` folder exists. If not, run `git init` in the shell.
+- **Ignore File:** Check if a `.gitignore` exists. If not, create a basic one (e.g., ignoring `node_modules`, `__pycache__`, `.env`) directly on disk (UTF-8, no BOM).
+- **Pre-Commit Secret Gate:** Copy this skill's bundled [`secret_scan.py`](scripts/secret_scan.py) into the target workspace's `scripts/secret_scan.py` (or `.codex/scripts/secret_scan.py`, UTF-8 no BOM), then configure `.pre-commit-config.yaml` and `.git/hooks/pre-commit` to run staged secret scanning (`python scripts/secret_scan.py --staged` or `betterleaks git --staged`) before every commit.
 - **Initial Commit:** Execute an initial commit with the message `"Initial agentic scaffold commit"` so that git worktree isolation (which requires an existing HEAD to branch from) can function without deadlocking.
 
 ## 2. Testing Infrastructure (Agentic TDD Protocol)
@@ -24,12 +24,12 @@ When the user triggers this skill, autonomously bootstrap the current repository
 
 - Generate a static, placeholder test script in the root directory named `run_tests.sh` (and `run_tests.bat` on Windows).
 - Each script should contain a standard placeholder command (e.g., `echo "Replace with your test command (e.g., npm test or go test ./...)"`).
-- Create the scripts with the Write tool — NEVER via PowerShell text redirection, which corrupts scripts with a UTF-8 BOM. Make `run_tests.sh` executable if the platform supports it.
+- Write the scripts directly (UTF-8, no BOM) — NEVER via PowerShell text redirection, which corrupts scripts with a UTF-8 BOM. Make `run_tests.sh` executable if the platform supports it.
 - These scripts act as the deterministic Bounded Pre-Flight Gate for future `iterative-implement` reviewers.
 
 ## 4. Telemetry Scaffolding (Causal Telemetry Protocol)
 
-- Create `.codex/telemetry/agentic_telemetry.md` in the repository (UTF-8, no BOM) with the Write tool, creating the `.codex/telemetry/` directory if it does not exist.
+- Create `.codex/telemetry/agentic_telemetry.md` in the repository (UTF-8, no BOM) using `apply_patch` or direct file writes, creating the `.codex/telemetry/` directory if it does not exist.
 - Format it exactly as `.codex/rules/telemetry.md` prescribes: a one-line HTML comment header documenting the single-line trace format, with each subsequent trace appended as one markdown list line — `- [<ISO-8601 UTC>] | <Agent Role> | <3-5-word decision> | <1-2-sentence causal justification>`. Never use a markdown table.
 
 Upon completion, output a summary to the user indicating that the repository is now fully "Agent-Ready".

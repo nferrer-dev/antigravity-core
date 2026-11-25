@@ -6,7 +6,7 @@ Deterministic verification funnel and bounded escalation ladder protecting unatt
 
 | Layer | Recorded Key | Enforcement Timing | Pass / Fail Gate |
 | --- | --- | --- | --- |
-| L1 | `L1_brc_taint` *(mandatory)* | Pre-dispatch & pre-merge | Zero `.untrusted_web_taint.json` markers in parent or worker scratch; zero `brc-guard.ps1` violations |
+| L1 | `L1_brc_taint` *(mandatory)* | Pre-dispatch & pre-merge | Zero `.untrusted_web_taint.json` markers in parent or worker scratch; zero `ag_guard.py` violations |
 | L2 | `L2_patch_firewall` *(mandatory)* | Pre-merge (`verify-patch`) | Canonicalized relpaths (`//`, invisible Unicode & `..` blocked), scoped prefix-lattice allowing app `src/hooks/`, `scripts/`, `src/build/`, & `app/settings.json` while blocking harness roots & top-level `dist/`/`build/`, dual-path `pa`/`pb` rename checks, zero secrets (with URL userinfo, JWT, Bearer, `hex>=24` assignment gating), strict `write_globs` containment |
 | L3 | `L3_static_lint` *(mandatory)* | Worker sandbox & pre-merge | Syntax/compile checks, McCabe complexity `<= 7` (`<= 9` repo validators), unused-constant & LF UTF-8 checks |
 | L4 | `L4_tdd_integrity` *(mandatory)* | Worker sandbox & `verify-patch` | Polyglot assertion-deletion, skip-annotation, & test-to-non-test rename guards (Python, JS/TS, Go, Rust, Java/Kotlin, Dart) when `allow_test_refactor = 0`; requires Red-then-Green tests |

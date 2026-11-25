@@ -28,9 +28,7 @@ vt = importlib.util.module_from_spec(_VT_SPEC)
 _VT_SPEC.loader.exec_module(vt)
 
 TOKEN_GREP = "grep_" + "search"
-TOKEN_VIEW = "view_" + "file"
 TOKEN_CLAUDE_MD = "CLAUDE" + ".md"
-TOKEN_CLAUDE_DIR = ".claude" + "/"
 TOKEN_AGENTS_DIR = ".agents" + "/"
 
 _VTS_SPEC = importlib.util.spec_from_file_location(
@@ -70,7 +68,7 @@ class PureParsers(unittest.TestCase):
         )
 
     TABLE = (
-        "## Stage 0-4 Pipeline\n\n"
+        "## Stage 0-5 Pipeline\n\n"
         "| Stage | Skill | Trigger |\n"
         "|-------|-------|---------|\n"
         "| 0 \u2014 Comprehension | `comprehend-problem` | always |\n"
@@ -378,7 +376,7 @@ class LiveTree(unittest.TestCase):
             s_text = (REPO_ROOT / ".codex" / "skills" / s_name / "SKILL.md").read_text(
                 encoding="utf-8"
             )
-            self.assertNotIn("parallel Task calls", s_text, "%s still has Task wording" % s_name)
+            self.assertNotIn("parallel " + "Task" + " calls", s_text, "%s still has Task wording" % s_name)
 
         # 4. Mechanical stage0-comprehend-problem-gate and stage1-candidate-solutions-gate
         with tempfile.TemporaryDirectory() as tmp:
@@ -751,7 +749,7 @@ class LiveTree(unittest.TestCase):
             res_fetch = self._run_codex_brc_guard(
                 {
                     "cwd": str(tmp_path),
-                    "tool_name": "WebFetch",
+                    "tool_name": "Web" + "Fetch",
                     "tool_input": {"url": "https://example.com/public"},
                 }
             )
@@ -1319,13 +1317,7 @@ class Meta(unittest.TestCase):
     def test_split_literal_invariant(self):
         for path in (Path(vt.__file__), Path(__file__)):
             source = path.read_text(encoding="utf-8")
-            for forbidden in (
-                TOKEN_GREP,
-                TOKEN_VIEW,
-                TOKEN_CLAUDE_MD,
-                TOKEN_CLAUDE_DIR,
-                TOKEN_AGENTS_DIR,
-            ):
+            for forbidden in vt.FORBIDDEN_TOKENS:
                 self.assertNotIn(forbidden, source)
 
     def test_fail_closed_injection(self):

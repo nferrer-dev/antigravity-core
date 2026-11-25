@@ -45,7 +45,7 @@ enforce the exact **8-key `ALLOWED_PLUGIN_FIELDS` whitelist**:
   "name": "antigravity-core",
   "displayName": "Antigravity Core Harness-Nexus",
   "version": "1.0.0",
-  "description": "Distributable 2026 Agentic Harness plugin bundling rules, 20 skills, hooks, and MCP configurations.",
+  "description": "Distributable 2026 Agentic Harness plugin bundling rules, 23 skills, hooks, and MCP configurations.",
   "disabled": true,
   "suggestedPrompts": [
     "Run Stage 0 comprehension on this repository",
@@ -98,13 +98,13 @@ partial file corruption.
 
 ---
 
-## 3. Non-Destructive Dual-Harness Global Machine Sync (`Addendum 8`)
+## 3. Non-Destructive Tri-Harness Global Machine Sync (`Addendum 8`)
 
 To make the repository's rules, skills, subagents, hooks, and MCP catalogs work
 autonomously out of the box in **every new session across any directory on the
 workstation**, [`sync_global_config.py`](../../.agents/scripts/sync_global_config.py)
-synchronizes both **Google Antigravity (`~/.gemini`)** and **Claude Code
-(`~/.claude` & `~/.claude.json`)**:
+synchronizes **Google Antigravity (`~/.gemini/config`)**, **Claude Code
+(`~/.claude` & `~/.claude.json`)**, and **OpenAI Codex (`~/.codex`)**:
 
 | Target Surface | Sync Mechanism in `sync_global_config.py` | Safety & Idempotency Guarantee |
 | :--- | :--- | :--- |

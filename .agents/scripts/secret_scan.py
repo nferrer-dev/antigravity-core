@@ -9,9 +9,9 @@ Transcript safety: NEVER prints raw matched secret values; outputs only
 `file:line`, rule ID, and an 8-character SHA-256 fingerprint (`sha256:xxxxxxxx`).
 
 Usage:
-    python .agents/scripts/secret_scan.py --staged
-    python .agents/scripts/secret_scan.py --files <path1> [<path2> ...]
-    python .agents/scripts/secret_scan.py --self-test
+    python secret_scan.py --staged
+    python secret_scan.py --files <path1> [<path2> ...]
+    python secret_scan.py --self-test
 """
 import argparse
 import hashlib
@@ -186,14 +186,9 @@ def _find_git_root(start_dir):
     return None
 
 
-def _resolve_gitleaks_config(target_path=None):
-    """Locate canonical .gitleaks.toml at repo root first, or bounded by .git root."""
-    repo_cfg = Path(__file__).resolve().parents[2] / ".gitleaks.toml"
-    if repo_cfg.is_file():
-        return repo_cfg
-    if target_path is None:
-        return None
-    start = Path(target_path).resolve()
+def _find_cfg_upward(start_path):
+    """Search upward from start_path for .gitleaks.toml bounded by its .git root."""
+    start = Path(start_path).resolve()
     cur = start if start.is_dir() else start.parent
     limit = _find_git_root(cur) or cur
     for cand in (cur, *cur.parents):
@@ -203,6 +198,18 @@ def _resolve_gitleaks_config(target_path=None):
         if cand == limit:
             break
     return None
+
+
+def _resolve_gitleaks_config(target_path=None):
+    """Locate canonical .gitleaks.toml at the script's .git root first, or bounded by target's .git root."""
+    script_root = _find_git_root(Path(__file__).resolve().parent)
+    if script_root is not None:
+        repo_cfg = script_root / ".gitleaks.toml"
+        if repo_cfg.is_file():
+            return repo_cfg
+    if target_path is None:
+        return None
+    return _find_cfg_upward(target_path)
 
 
 def _run_external_dir_scan(paths):
@@ -331,19 +338,42 @@ def _parse_staged_diff_lines(diff_stdout):
     return findings
 
 
+def _run_staged_git_diff(repo_root):
+    """Run git diff --cached and fail closed when git invocation fails."""
+    try:
+        diff_res = subprocess.run(
+            ["git", "diff", "--cached", "--unified=0", "--no-color"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [
+            {
+                "location": "git:staged",
+                "rule": "git-diff-failed",
+                "fingerprint": fingerprint(str(exc)),
+            }
+        ]
+    if diff_res.returncode != 0:
+        detail = (diff_res.stderr or f"exit {diff_res.returncode}").strip()
+        return [
+            {
+                "location": "git:staged",
+                "rule": "git-diff-failed",
+                "fingerprint": fingerprint(detail),
+            }
+        ]
+    return _parse_staged_diff_lines(diff_res.stdout)
+
+
 def scan_staged_with_status(repo_root):
     """Scan added lines in `git diff --cached` + external scanner with status receipt."""
     ext_findings, status, engine = _run_external_staged_scan(repo_root)
     findings = list(ext_findings)
-    diff_res = subprocess.run(
-        ["git", "diff", "--cached", "--unified=0", "--no-color"],
-        cwd=str(repo_root),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    findings.extend(_parse_staged_diff_lines(diff_res.stdout))
+    findings.extend(_run_staged_git_diff(repo_root))
     return {"findings": findings, "scanner_status": status, "scanner_engine": engine}
 
 
@@ -432,7 +462,11 @@ def main():
     if args.self_test:
         return run_self_test()
 
-    repo_root = Path(__file__).resolve().parents[2]
+    repo_root = (
+        _find_git_root(Path.cwd())
+        or _find_git_root(Path(__file__).resolve().parent)
+        or Path.cwd()
+    )
     res = scan_staged_with_status(repo_root) if args.staged else scan_files_with_status(args.files)
     return _emit_scan_report(res, args.json, args.strict_tools)
 

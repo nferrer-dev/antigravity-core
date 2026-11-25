@@ -88,12 +88,12 @@ MCP attack vectors:
    `npx`, `uvx`, `pipx`, and `bunx` server entry in `.agents/mcp_config.json`
    and `.mcp.json` and rejects any package specifier that lacks an explicit
    version pin (e.g., requiring `some-mcp-server@1.2.3`).
-2. **Cross-Harness Catalog Parity (`.agents/mcp_config.json`, `.mcp.json`, `~/.claude.json`)**:
+2. **Cross-Harness Catalog Parity (`.agents/mcp_config.json`, `.mcp.json`, `~/.claude.json`, `~/.codex/config.toml`)**:
    `INV-2` and [`sync_global_config.py`](../../.agents/scripts/sync_global_config.py)
-   (`check_or_sync_claude_mcp`, `Addendum 8`) verify that the core servers
-   (`code-graph-context`, `rea`) remain synchronized across both
-   Antigravity and Claude Code without clobbering user-specific third-party
-   servers in `~/.claude.json`.
+   (`check_or_sync_claude_mcp` and `verify_or_sync_codex`, `Addendum 8`) verify that the core servers
+   (`code-graph-context`, `rea`) remain synchronized across Google
+   Antigravity, Claude Code, and OpenAI Codex without clobbering user-specific
+   third-party servers in `~/.claude.json` or `~/.codex/config.toml`.
 
 ---
 

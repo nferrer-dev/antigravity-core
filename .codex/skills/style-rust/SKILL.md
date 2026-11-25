@@ -13,7 +13,7 @@ All Rust code must adhere to the Rust API Guidelines and standard formatting.
 
 ## 2. The Mechanical Enforcer (Linter)
 Do not manually guess style violations. You must rely on automated tooling to enforce the baseline standards.
-- **Command**: Via the Bash tool, run `cargo fmt -- --check` and `cargo clippy`. Issue each as its own Bash call; do not chain commands with `&&` (not PowerShell-safe on Windows).
+- **Command**: In the shell, run `cargo fmt -- --check` and `cargo clippy`. Issue each as its own shell call; do not chain commands with `&&` (not PowerShell-safe on Windows).
 - *Note: If the linter is not installed in the environment, you are authorized to install it or flag it to the user.*
 
 ## 3. Quarantined Edge Cases & SkillOpt Protocol

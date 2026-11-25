@@ -27,6 +27,18 @@ FORBIDDEN_TOKENS = (
     "CLAUDE" + ".md",
     ".claude" + "/",
     ".agents" + "/",
+    "Task" + " tool",
+    "Task" + " call",
+    "Task" + " calls",
+    "Task" + " subagents",
+    "Bash" + " tool",
+    "via" + " Bash",
+    "via" + " Read",
+    "Read" + " tool",
+    "Write" + " tool",
+    "Tool" + "Search",
+    "Web" + "Fetch",
+    "Web" + "Search",
 )
 FORBIDDEN_PS1_CALL = _vc.FORBIDDEN_PS1_CALL
 SCAN_EXTENSIONS = {".md", ".json", ".toml", ".rules", ".yaml", ".ps1", ".py", ".js"}

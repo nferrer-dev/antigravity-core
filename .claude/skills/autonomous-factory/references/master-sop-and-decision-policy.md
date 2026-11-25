@@ -41,7 +41,7 @@ python <skill_dir>/scripts/factory_state.py capture-baseline --db <scratch>/fact
 | Adding local unit tests | Allowed via dedicated test tasks | Deleting existing assertions when `allow_test_refactor = 0` |
 | Selecting local UI/algo variants | Allowed with BARS `record-decision` (`min_score >= 2`, `cobb_douglas >= 0.75`) | New runtime/external dependencies not in `implementation_plan.md` |
 | Retry on deterministic QC fail | Automatic tier upgrade across `attempts 1..4` | Exhausting attempt 4 (`ESCALATED`) or `max_total_invocations` |
-| Security, hooks, & global config | Never mutated by factory workers | Any `brc-guard.ps1` block, High-BRC action, or web taint |
+| Security, hooks, & global config | Never mutated by factory workers | Any `ag_guard.py` block, High-BRC action, or web taint |
 
 ## Optional Swarm and Live Control Plane
 

@@ -1,6 +1,6 @@
 # Antigravity Core — OpenAI Codex Constitution
 
-This repository is the Antigravity Core SOP: a standard operating procedure for disciplined agentic engineering across three autonomous harnesses. The `CODEX.md` constitution and `.codex/` directory serve OpenAI Codex (`codex-cli` and the Codex Desktop App). Because OpenAI Codex loads `AGENTS.md` / `CODEX.md` into the session context on every turn while keeping `.codex/rules/*.md` as on-demand reference modules, this document contains all mandatory Stage 0-4 operational invariants directly inline.
+This repository is the Antigravity Core SOP: a standard operating procedure for disciplined agentic engineering across three autonomous harnesses. The `CODEX.md` constitution and `.codex/` directory serve OpenAI Codex (`codex-cli` and the Codex Desktop App). Because OpenAI Codex loads `AGENTS.md` / `CODEX.md` into the session context on every turn while keeping `.codex/rules/*.md` as on-demand reference modules, this document contains all mandatory Stage 0-5 operational invariants directly inline.
 
 ## Isolation Rule
 
@@ -22,14 +22,14 @@ OpenAI Codex sessions operating on non-Codex tasks MUST treat other harness dire
    - What is **BLOCKING** you (`BLOCKING: <specific missing fact or decision>`).
    - Subagents MUST return this structured blocked state as their final message to the parent agent; top-level sessions output it directly to the user.
 
-## Stage 0-4 Pipeline
+## Stage 0-5 Pipeline
 
 | Stage | Skill | Trigger |
 |-------|-------|---------|
 | 0 — Epistemic comprehension | `comprehend-problem` | Every non-trivial task, before Stage 1 or Stage 3 |
 | 1 — Divergent brainstorming | `brainstorm-solutions` | Open-ended Tier 2 tasks needing mutually exclusive candidate solutions |
 | 2 — Technical debate | `technical-debate` | Significant design decisions, major config changes, vetting Stage 1 candidates — must return PROCEED before drafting `implementation_plan.md` |
-| 3 — Design validation | `design-validate` | A drafted `implementation_plan.md` or architecture artifact — committee consensus before code |
+| 3 — Design validation | `design-validate` | A drafted `implementation_plan.md` or architecture artifact — single-pass `debate` Hostile Adjudicator before code |
 | 4 — Iterative implementation | `iterative-implement` | Executing or finalizing code/doc changes — implementation committee audits the diff |
 | 5 — Coherence bake | `coherence-bake` | Default 100% repo/feature (`--scope`) coverage ledger, whole-repo surface audit, BARS rubric grading, and multi-wave `AIRTIGHT_HALT` gate |
 
@@ -45,13 +45,13 @@ OpenAI Codex sessions operating on non-Codex tasks MUST treat other harness dire
 0. **Stage 0 Epistemic Comprehension Router (`comprehend-problem`)**: For every non-trivial (Tier 1 or Tier 2) task, read `.codex/skills/comprehend-problem/SKILL.md` (or `~/.codex/skills/comprehend-problem/SKILL.md`), classify the problem into **Structural** (`mcp__code-graph-context__*` or `structural_graph_polyfill.py`), **Logical** (`logical_z3_polyfill.py`), or **Exploratory** (parallel `spawn_agent` blackboard swarm with `fork_context=false`), and write a non-empty `scratch/stage0_<topic>.md` or `.json` rubric BEFORE entering Stage 1 or writing `implementation_plan.md` (mechanically enforced by `ag_guard.py` `stage0-comprehend-problem-gate`).
 1. **Stage 1 Divergent Brainstorming (`brainstorm-solutions`)**: Spawn 3 parallel read-only subagents via `spawn_agent` (`fork_context=false`) with distinct cognitive framings (**Radical Innovator**, **Enterprise Minimalist**, **Security Paranoiac**) and Zero Shared Context. Compile their outputs into `scratch/candidate_solutions.md` (mechanically enforced by `ag_guard.py` `stage1-candidate-solutions-gate`).
 2. **Stage 2 Technical Debate (`technical-debate` -> `debate`)**: Map impacted AST dependency clusters into shards, spawn paired Proponent and Critic subagents per shard, run the Deterministic Empirical Survival Gate in a detached git worktree, anonymize surviving claims into SHA-256 digest-ordered `Claim_A` / `Claim_B` envelopes, and run the Hostile Adjudicator for a `[GLOBAL VERDICT: PROCEED]` or `[GLOBAL VERDICT: REJECT]`.
-3. **Stage 3 Design-Validate Loop (`design-validate`)**: Spawn the impacted read-only `stage3-design-reviewer` subagents (`Idea Skeptic`, `System Architect`, `Requirements Engineer`, `Scope Reviewer`) in parallel and await all of them via `wait_agent`.
-   - **Execution-Grounded Rejection Gate (VeriHarness)**: Every reviewer must end with `[VERDICT: APPROVE]` or `[VERDICT: REJECT]`. Every `[VERDICT: REJECT]` MUST include a `<REJECTION_EVIDENCE>` block with `FILE_AND_LINE`, `REPRODUCIBLE_CHECK`, and `FALSIFIABLE_FIX`; ungrounded rejections are discarded without consuming a round.
-   - **Vote-Tally Blindness**: On rejection, revise the artifact and use `send_input` to resubmit ONLY the diff and `<REJECTION_EVIDENCE>` items to the full committee (never disclose prior vote tallies or peer identities).
-   - **Oscillation Control**: Cap consensus loops at **5 rounds**. Halt immediately on stagnation (mutually exclusive constraints or repeated identical rejections) and invoke `technical-debate` once for Hostile Adjudicator arbitration before yielding to the user. Always call `close_agent` on completed subagents.
+3. **Stage 3 Design-Validate (Single-Pass `debate` Hostile Adjudicator, `design-validate`)**: Run single-pass `debate` Map-Reduce over read-only `stage3-design-reviewer` shards (`Idea Skeptic`, `System Architect`, `Requirements Engineer`, `Scope Reviewer`) awaited via `wait_agent` -> Empirical Survival Gate -> anonymized `Claim_A`/`Claim_B` Hostile Adjudicator. Always call `close_agent` on completed subagents.
+   - **BARS Rubric & Binary Global Verdict**: Panel members and Hostile Adjudicator emit `<RUBRIC_SCORE>` (`0..3` BARS via `rubric_grade_gate.py`); reviewers signal `[VERDICT: APPROVE]`/`[VERDICT: REJECT]` and the Hostile Adjudicator outputs `[GLOBAL VERDICT: PROCEED]` or `[GLOBAL VERDICT: REJECT]`. Every `[VERDICT: REJECT]` or `[GLOBAL VERDICT: REJECT]` MUST include a `<REJECTION_EVIDENCE>` block with `FILE_AND_LINE`, `REPRODUCIBLE_CHECK`, and `FALSIFIABLE_FIX`.
+   - **Fail-Closed Escalation**: On `[GLOBAL VERDICT: REJECT]` or timeout, halt and yield the plan plus `<REJECTION_EVIDENCE>` dissent summary to the user rather than looping Stage 3.
 4. **Stage 4 Iterative-Implement Loop (`iterative-implement`)**:
    - **Bounded Pre-Flight Gate**: Run the project's linter and unit test suite on modified files ONCE before invoking the Stage 4 committee (no unmanaged test-and-fix loops).
    - **Context-Dependent Roster**: Spawn read-only `stage4-code-auditor` subagents passing only the git diff and file paths: Language-Specific Style Expert (`style-python`, `style-js`, `style-go`, `style-cpp`, `style-java`, `style-rust` + companion `*-edge-cases.md`), `security-auditor` (for auth/crypto/inputs/network/hooks), Performance Profiler (for hot loops/pipelines), and `markdown-style-expert` (for Markdown/docs).
+   - **Stage 4 Oscillation Control & Vote-Tally Blindness**: Loop Stage 4 until unanimous `[VERDICT: APPROVE]`, capped at **5 rounds**; on rejection, revise and use `send_input` to resubmit ONLY the delta/diff to the full committee (never disclose peer identities or vote tallies). Halt immediately on stagnation (mutually exclusive constraints or repeated identical rejections) and invoke `technical-debate` once for Hostile Adjudicator arbitration before yielding to the user. Always call `close_agent` on completed subagents.
    - **Self-Evolution (`skill-evolve`)**: When a rejection or BRC yield stems from a missing skill heuristic, update the relevant `*-edge-cases.md` file cleanly (respecting the 150-line / 10-bullet ACE cap) or promote durable workspace facts to repo/Obsidian Markdown.
 
 ## Agentic Test-Driven Development (TDD) & No Code Without Design Artifact
@@ -100,8 +100,8 @@ For large multi-module builds under a Single Upfront Contract, run `autonomous-f
 
 The core invariants above are self-contained in this file; deep-dive reference modules live under `.codex/rules/` (and `~/.codex/rules/` globally):
 
-- **pipeline** — Stage 0-4 routing, 3-Tier Proportional Triggering, Triviality Exemption & Anti-Loophole, No Code Without Design Artifact, and Evidence-Based Architecture.
-- **consensus** — Stage 3 and Stage 4 committee rosters, `[VERDICT]` & `<REJECTION_EVIDENCE>` grammar, 5-round cap, stagnation detection, and Hostile Adjudicator arbitration.
+- **pipeline** — Stage 0-5 routing, 3-Tier Proportional Triggering, Triviality Exemption & Anti-Loophole, No Code Without Design Artifact, and Evidence-Based Architecture.
+- **consensus** — Stage 3 single-pass `debate` Hostile Adjudicator, Stage 4 committee rosters, `[VERDICT]` / `[GLOBAL VERDICT]` & `<REJECTION_EVIDENCE>` grammar, Stage 4 5-round cap, stagnation detection, and arbitration.
 - **tdd** — Agentic TDD Protocol (Red/Green/Refactor), anti-reward-hacking test integrity rules, and strict exemptions.
 - **blast-radius** — Blast Radius Containment (`<BLAST_RADIUS>` XML audit), Starlark `.rules` policies, and `ag_guard.py` defense-in-depth guards.
 - **telemetry** — Causal Telemetry schema, SHA-256 rolling hash chain (`[chain:<8hex>]`), and centralized trace routing.

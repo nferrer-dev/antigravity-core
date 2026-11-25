@@ -25,7 +25,7 @@ Inspect the localized diff (and use `grep_search` or `view_file` to inspect imme
 3. **Path Traversal & Unauthorized File Mutation (CWE-22):**
    - Unanchored relative path resolution (`..`) escaping the intended workspace or directory boundary without canonical `resolve()` prefix verification.
    - Symlink or Windows NTFS junction following that escapes repository or sandbox boundaries.
-   - Unauthorized self-modification of harness enforcement files (`hooks.json`, `brc-guard.ps1`, `mcp_config.json`, `.pre-commit-config.yaml`).
+   - Unauthorized self-modification of harness enforcement files (`hooks.json`, `ag_guard.py`, `telemetry_append.py`, `mcp_config.json`, `.pre-commit-config.yaml`).
 4. **SSRF, Network & Deserialization Risks (CWE-918 / CWE-502):**
    - Unvalidated user- or model-supplied URLs passed to HTTP clients without scheme/host allowlisting.
    - Unsafe deserialization (`pickle`, `yaml.load` without `SafeLoader`, or unchecked dynamic module loading).

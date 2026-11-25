@@ -13,7 +13,7 @@ All Java code must adhere to the Google Java Style Guide.
 
 ## 2. The Mechanical Enforcer (Linter)
 Do not manually guess style violations. You must rely on automated tooling to enforce the baseline standards.
-- **Command**: Via the Bash tool, run `checkstyle -c google_checks.xml <file_path>` (or standard Maven/Gradle checkstyle plugins).
+- **Command**: In the shell, run `checkstyle -c google_checks.xml <file_path>` (or standard Maven/Gradle checkstyle plugins).
 - *Note: If the linter is not installed in the environment, you are authorized to install it or flag it to the user.*
 
 ## 3. Quarantined Edge Cases & SkillOpt Protocol

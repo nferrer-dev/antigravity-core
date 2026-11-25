@@ -1,7 +1,8 @@
 # Type 2: Skills, Progressive Disclosure, & Self-Evolution (`SKILL.md`)
 
 > **Customization Surface**: [`.agents/skills/<name>/SKILL.md`](../../.agents/skills/),
-> [`.claude/skills/<name>/SKILL.md`](../../.claude/skills/), `scripts/`, and
+> [`.claude/skills/<name>/SKILL.md`](../../.claude/skills/),
+> [`.codex/skills/<name>/SKILL.md`](../../.codex/skills/), `scripts/`, and
 > `references/[skillname]-edge-cases.md`
 
 Skills implement **3-Tier Progressive Disclosure**, keeping the baseline system
@@ -59,6 +60,8 @@ while keeping them 100% discoverable in the agent's skill catalog:
   `disable-slash-command: true` in YAML frontmatter.
 - **Claude Code (`.claude/skills/*/SKILL.md`)**: Set `user-invocable: false` in
   YAML frontmatter.
+- **OpenAI Codex (`.codex/skills/*/agents/openai.yaml`)**: Set
+  `policy.allow_implicit_invocation: false` so internal committee rubrics are not triggered implicitly on user prompts.
 
 ```yaml
 ---

@@ -2,7 +2,8 @@
 
 > **Customization Surface**: [`.agents/AGENTS.md`](../../.agents/AGENTS.md),
 > [`.agents/rules/*.md`](../../.agents/rules/), [`CLAUDE.md`](../../CLAUDE.md),
-> and [`.claude/rules/*.md`](../../.claude/rules/)
+> [`.claude/rules/*.md`](../../.claude/rules/), [`CODEX.md`](../../CODEX.md), and
+> [`.codex/rules/*.md`](../../.codex/rules/)
 
 Always-on and conditionally scoped instruction files form the constitutional
 layer of an AI coding harness. Because rules occupy the primary system prompt on
@@ -24,8 +25,9 @@ Google Antigravity enforces a strict per-file limit of **`24,000` bytes** on
 > [`validate_tree.py`](../../.agents/tests/validate_tree.py) (`AGENTS_MD_MAX_BYTES = 18000`)
 > and [`package_plugin.py`](../../.agents/scripts/package_plugin.py) fail closed
 > if [`.agents/AGENTS.md`](../../.agents/AGENTS.md) exceeds **`18,000` bytes**
-> (currently `14,752` bytes / `169` lines), maintaining a `>25%` safety buffer
-> below the platform truncation cliff.
+> (currently `17,183` bytes / `149` lines), preserving a concrete safety
+> margin (`817` bytes below the `INV-4` cap and `6,817` bytes below the
+> `24,000`-byte platform truncation cliff).
 
 ### 1.2 Instruction Density Decay (`IFScale`) & Serial-Position Middle-Dip
 
@@ -115,7 +117,7 @@ description: Enforce Generative UI HTML widget and Mermaid diagram structural ru
 
 ### 3.2 Modular `.claude/rules/*.md` Decomposition (Claude Code)
 
-In Claude Code, [`CLAUDE.md`](../../CLAUDE.md) (`57` lines / `6.7 KB`) acts as a
+In Claude Code, [`CLAUDE.md`](../../CLAUDE.md) (`72` lines / `9,284` bytes) acts as a
 high-signal routing table while domain-specific rules are decomposed into 7
 focused modules under [`.claude/rules/`](../../.claude/rules/):
 
@@ -133,21 +135,25 @@ applicable.
 
 ---
 
-## 4. Dual-Tree Vocabulary Isolation (`INV-8`)
+## 4. Tri-Tree Vocabulary Isolation (`INV-8`)
 
-When a repository supports both Google Antigravity and Claude Code, cross-tree
+When a repository supports Google Antigravity, Claude Code, and OpenAI Codex, cross-tree
 tool-name contamination confuses the underlying model into calling non-existent
-tools (e.g., Antigravity attempting to call `Task(` or Claude Code attempting to
-call `invoke_subagent`).
+tools (e.g., Antigravity attempting to call `Task(`, Claude Code attempting to
+call `invoke_subagent`, or Codex attempting to call `Task tool` or `WebFetch`).
 
 - **Enforcement**: [`check_inv8_vocabulary`](../../.agents/tests/validate_tree.py)
-  in `.agents/tests/validate_tree.py` scans `.agents/` to forbid Claude-only
-  tokens (`CLAUDE.md`, `.claude/`, `SubagentStop`), while
+  in `.agents/tests/validate_tree.py` scans `.agents/` to forbid foreign
+  tokens (`CLAUDE.md`, `.claude/`, `SubagentStop`),
   [`.claude/tests/validate_tree.py`](../../.claude/tests/validate_tree.py) scans
-  `CLAUDE.md` and `.claude/` to forbid Antigravity-only tool names
+  `CLAUDE.md` and `.claude/` to forbid Antigravity/Codex tokens
   (`invoke_subagent`, `define_subagent`, `manage_subagents`, `view_file`,
   `replace_file_content`, `write_to_file`, `run_command`, `grep_search`,
-  `find_by_name`).
+  `find_by_name`, `.agents/`, `.codex/`), and
+  [`.codex/tests/validate_tree.py`](../../.codex/tests/validate_tree.py) scans
+  `CODEX.md` and `.codex/` to forbid Antigravity and Claude-only tokens
+  (`Task tool`, `Bash tool`, `Read tool`, `Write tool`, `ToolSearch`, `WebFetch`,
+  `WebSearch`, `.agents/`, `.claude/`, `CLAUDE.md`).
 
 ---
 

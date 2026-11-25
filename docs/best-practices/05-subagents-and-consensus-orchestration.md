@@ -26,7 +26,7 @@ multi-agent failures into three primary clusters:
 3. **Verification & Termination Failures**: Agents accept unverified claims,
    hallucinate passing tests, or deadlock in infinite oscillation loops.
 
-Every mechanism in `antigravity-core`'s Stage 1–4 pipeline is engineered to
+Every mechanism in `antigravity-core`'s Stage 0–5 pipeline is engineered to
 deterministically eliminate a specific failure mode from this taxonomy.
 
 ---
@@ -79,10 +79,10 @@ runtime delegation guards on `invoke_subagent` and `send_message`:
 
 ```mermaid
 flowchart TD
-    A["Stage 1: Zero-Shared-Context Swarms (brainstorm-solutions)"] -->|3 Orthogonal Personas verified by stage1-candidate-solutions-gate| B["Stage 2: Map-Reduce Debate (debate / technical-debate)"]
-    B -->|SHA-256 Canonical Claim Ordering + Position-Swapped Tie-Breaker (RB-20)| C["Hostile Adjudicator Ruling"]
-    C --> D["Stage 3 & Stage 4 Parallel Review Committees"]
-    D -->|Vote-Tally Blindness (RB-2) + VeriHarness <REJECTION_EVIDENCE>| E["Unanimous Consensus or 5-Round Arbitration"]
+    A["Stage 1: Zero-Shared-Context Swarms (brainstorm-solutions)"] -->|3 Orthogonal Personas verified by stage1-candidate-solutions-gate| B["Stage 2 & 3: Single-Pass Map-Reduce Debate (technical-debate / design-validate)"]
+    B -->|SHA-256 Canonical Claim Ordering + Position-Swapped Tie-Breaker (RB-20)| C["Hostile Adjudicator: [GLOBAL VERDICT: PROCEED] / [GLOBAL VERDICT: REJECT]"]
+    C -->|GLOBAL VERDICT: PROCEED| D["Stage 4 Parallel Review Committee (iterative-implement)"]
+    D -->|Vote-Tally Blindness (RB-2) + VeriHarness <REJECTION_EVIDENCE>| E["Stage 4: Unanimous Consensus (5-Round Cap) -> Deadlock Debate Arbitration"]
 ```
 
 1. **Stage 1 Zero-Shared-Context Swarms (`arXiv:2305.19118`, `RB-20`)**:
@@ -106,14 +106,12 @@ flowchart TD
     - When margin is narrow, the Hostile Adjudicator evaluates both
       `(Claim_1, Claim_2)` and `(Claim_2, Claim_1)` orderings to verify
       invariance.
-3. **Stage 3/4 Vote-Tally Blindness (`RB-2`)**:
+3. **Stage 3 Single-Pass Synthesis & Stage 4 Vote-Tally Blindness (`RB-2`)**:
    Choi et al. ([`arXiv:2510.07517`](https://arxiv.org/abs/2510.07517)) and Wynn
    et al. ([`arXiv:2509.23055`](https://arxiv.org/abs/2509.23055)) show that
    exposing prior round vote tallies (`"3 of 4 reviewers approved"`) triggers
-   sycophantic conformity cascades. During full-committee resubmissions in
-   [`design-validate`](../../.agents/skills/design-validate/SKILL.md) and
-   [`iterative-implement`](../../.agents/skills/iterative-implement/SKILL.md),
-   the parent passes **only** the revised artifact/code delta and anonymized
+   sycophantic conformity cascades. Stage 3 ([`design-validate`](../../.agents/skills/design-validate/SKILL.md)) runs a **single-pass** [`debate`](../../.agents/skills/debate/SKILL.md) over anonymized `Claim_A`/`Claim_B` shards culminating in Hostile Adjudicator ruling `[GLOBAL VERDICT: PROCEED]` or `[GLOBAL VERDICT: REJECT]` (halting and escalating dissent on reject rather than looping). In Stage 4 ([`iterative-implement`](../../.agents/skills/iterative-implement/SKILL.md)) multi-round committee loops (5-round cap + stagnation escalation),
+   the parent passes **only** the revised code delta and anonymized
    technical fixes—never vote counts or peer identities.
 
 ---
@@ -122,7 +120,7 @@ flowchart TD
 
 ### 4.1 VeriHarness `<REJECTION_EVIDENCE>` & Universal `0..3` BARS `<RUBRIC_SCORE>` Jury Gate (`arXiv:2602.09420`, `arXiv:2405.01535`, `arXiv:2403.18771`, `arXiv:2404.18796`)
 
-Following Kim et al. ([`arXiv:2405.01535`](https://arxiv.org/abs/2405.01535), *Prometheus 2*) and Lee et al. ([`arXiv:2403.18771`](https://arxiv.org/abs/2403.18771), *CheckEval*), every qualitative judgment across Stages 0-5 is graded via [`rubric_grade_gate.py`](../../.agents/skills/comprehend-problem/scripts/rubric_grade_gate.py) (`rubric-score-threshold-gate` in `brc-guard.ps1`) using a `<RUBRIC_SCORE>` JSON block over at least 3 domain criteria on a `0..3` Behaviorally Anchored Rating Scale (`"evidence"` lexically preceding `"score"`, `min_score >= 2`, `total_score >= ceil(0.75 * 3 * n)`, and non-compensatory Cobb-Douglas score `>= 0.75`). Following Verga et al. ([`arXiv:2404.18796`](https://arxiv.org/abs/2404.18796), *Replacing Judges with Juries / PoLL*), multi-reviewer consensus receipts containing multiple `<RUBRIC_SCORE>` blocks are evaluated fail-closed across every panel member (`extract_all_rubric_json_strs` in `rubric_grade_gate.py` and `Test-InvalidRubricScoreBlock` in `brc-guard.ps1`).
+Following Kim et al. ([`arXiv:2405.01535`](https://arxiv.org/abs/2405.01535), *Prometheus 2*) and Lee et al. ([`arXiv:2403.18771`](https://arxiv.org/abs/2403.18771), *CheckEval*), every qualitative judgment across Stages 0-5 is graded via [`rubric_grade_gate.py`](../../.agents/skills/comprehend-problem/scripts/rubric_grade_gate.py) (`rubric-score-threshold-gate` in [`ag_guard.py`](../../.agents/hooks/ag_guard.py) / [`harness_core/guard.py`](../../harness_core/guard.py)) using a `<RUBRIC_SCORE>` JSON block over at least 3 domain criteria on a `0..3` Behaviorally Anchored Rating Scale (`"evidence"` lexically preceding `"score"`, `min_score >= 2`, `total_score >= ceil(0.75 * 3 * n)`, and non-compensatory Cobb-Douglas score `>= 0.75`). Following Verga et al. ([`arXiv:2404.18796`](https://arxiv.org/abs/2404.18796), *Replacing Judges with Juries / PoLL*), multi-reviewer consensus receipts containing multiple `<RUBRIC_SCORE>` blocks are evaluated fail-closed across every panel member (`extract_all_rubric_json_strs` and `evaluate_rubric_text` in `rubric_grade_gate.py`, validated on `PreToolUse` by `_check_rubric_texts` in `harness_core/guard.py`).
 
 Following Jin et al. ([`arXiv:2602.09420`](https://arxiv.org/abs/2602.09420),
 *VeriHarness*), subjective or ungrounded `[VERDICT: REJECT]` votes are discarded

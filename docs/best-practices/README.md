@@ -1,7 +1,7 @@
 # AI Agent Customization Best-Practices Suite
 
-> **Evidence-Backed Engineering Reference for Google Antigravity (`.agents/`) &
-> Claude Code (`CLAUDE.md` / `.claude/`)**
+> **Evidence-Backed Engineering Reference for Google Antigravity (`.agents/`),
+> Claude Code (`CLAUDE.md` / `.claude/`), & OpenAI Codex (`CODEX.md` / `.codex/`)**
 
 This documentation suite synthesizes **30+ peer-reviewed research papers
 (2024–2026)**, official platform specifications, and the production governance
@@ -41,26 +41,26 @@ flowchart TD
 | **4** | **Subagents** ([Guide 05](./05-subagents-and-consensus-orchestration.md)) | Isolated Context + Tool Sandboxing | `0` tokens in parent | Read-only Stage 3/4 review committees (`commandExecutionPolicy: off`) and `Workspace: "branch"` / `worktree` coding. |
 | **5** | **MCP Servers** ([Guide 04](./04-mcp-servers-and-supply-chain-security.md)) | External Process / RPC (`stdio` / HTTP) | `0` tokens when lazy-loaded | AST repository graphs (`code-graph-context`), binary decompilation (`rea`), and opt-in persistent memory servers. |
 | **6** | **Rules & Instructions** ([Guide 01](./01-rules-and-instructions.md)) | Probabilistic Prompt Conditioning | Always-on (or glob-scoped) | High-level routing matrix, epistemic humility, and global architectural invariants (`<18 KB` per file). |
-| **7** | **Plugins & Sidecars** ([Guide 06](./06-plugins-and-packaging.md), [Guide 07](./07-sidecars-automations-and-generative-ui.md)) | Packaging, Global Sync, & Aux Processes | `0` tokens | Cryptographically attested distribution (`integrity_manifest.json`), dual-harness global sync, cron jobs, and `<agent-embed>` UI. |
+| **7** | **Plugins & Sidecars** ([Guide 06](./06-plugins-and-packaging.md), [Guide 07](./07-sidecars-automations-and-generative-ui.md)) | Packaging, Global Sync, & Aux Processes | `0` tokens | Cryptographically attested distribution (`integrity_manifest.json`), tri-harness global sync, cron jobs, and `<agent-embed>` UI. |
 
 ---
 
-## 2. Dual-Harness Architecture Comparison Matrix
+## 2. Tri-Harness Architecture Comparison Matrix
 
-`antigravity-core` maintains a strict **Dual-Tree Isolation Architecture**
-(`INV-8`) so both Google Antigravity and Claude Code operate natively at 100%
+`antigravity-core` maintains a strict **Tri-Harness Isolation Architecture**
+(`INV-8`) so Google Antigravity, Claude Code, and OpenAI Codex operate natively at 100%
 capability from the same repository and global machine sync
 ([`sync_global_config.py`](../../.agents/scripts/sync_global_config.py)):
 
-| Dimension | Google Antigravity (`.agents/`) | Claude Code (`CLAUDE.md` & `.claude/`) | Shared Governance Invariant |
-| :--- | :--- | :--- | :--- |
-| **Root Constitution** | [`.agents/AGENTS.md`](../../.agents/AGENTS.md) (`<18,000` bytes; hard platform cap `24,000` bytes; no YAML frontmatter) | [`CLAUDE.md`](../../CLAUDE.md) (`<150` lines; conciseness-optimized root routing table) | `INV-4`, `INV-6`, `INV-8` |
-| **Modular Rules** | [`.agents/rules/*.md`](../../.agents/rules/) (`trigger: always_on \| glob \| model_decision \| manual`) | [`.claude/rules/*.md`](../../.claude/rules/) (optional `paths:` glob frontmatter) | Flat directory structure (`INV-4`); UTF-8 LF no BOM (`INV-6`). |
-| **Skills & Scripts** | [`.agents/skills/<name>/SKILL.md`](../../.agents/skills/) (`disable-slash-command: true` for internal rubrics) | [`.claude/skills/<name>/SKILL.md`](../../.claude/skills/) (`user-invocable: false` for internal rubrics) | 20/18-skill parity, `[skillname]-edge-cases.md` quarantine (`INV-7`), zero-dep `scripts/`. |
-| **Lifecycle Hooks** | [`.agents/hooks.json`](../../.agents/hooks.json) -> [`.agents/hooks/ag_guard.py`](../../.agents/hooks/ag_guard.py) & [`telemetry_append.py`](../../.agents/hooks/telemetry_append.py) (plus 8-line `.agents/hooks/*.ps1` trampolines) | [`.claude/settings.json`](../../.claude/settings.json) -> [`.claude/hooks/ag_guard.py`](../../.claude/hooks/ag_guard.py) & [`telemetry_append.py`](../../.claude/hooks/telemetry_append.py) | Pure Python 3.11+ stdlib (`python -S`, backed by `harness_core/`), identical rule-ID contract (`INV-3`, `RB-21`), `[chain:<8hex>]` SHA-256 telemetry (`RB-11`, `RB-19`). |
-| **Declarative Subagents** | [`.agents/agents/*.md`](../../.agents/agents/) (`commandExecutionPolicy: off`) + `invoke_subagent` | [`.claude/agents/*.md`](../../.claude/agents/) (`tools: Read, Grep, Glob`, `disallowedTools: Edit, Write`, `isolation: worktree`) | Least-privilege read-only auditors (`RB-9`) and sandboxed implementers. |
-| **MCP Catalog** | [`.agents/mcp_config.json`](../../.agents/mcp_config.json) & `~/.gemini/config/mcp_config.json` | [`.mcp.json`](../../.mcp.json) & `~/.claude.json` (`mcpServers`) | Zero inline secrets (`INV-2`), OS keyring launcher, version pinning (`RB-5`), MCP memory taint guard (`RB-8`). |
-| **Packaging & Sync** | [`package_plugin.py`](../../.agents/scripts/package_plugin.py) (`plugin.json` + `integrity_manifest.json`) & `sync_global_config.py` (`~/.gemini/config`) | [`sync_global_config.py`](../../.agents/scripts/sync_global_config.py) (`~/.claude` junctions + `settings.json` hook upserts + `~/.claude.json`) | Double-load prevention (`"disabled": true` in repo `plugin.json`, `INV-2`) and idempotent NTFS junctions (`INV-9`). |
+| Dimension | Google Antigravity (`.agents/`) | Claude Code (`CLAUDE.md` & `.claude/`) | OpenAI Codex (`CODEX.md` & `.codex/`) | Shared Governance Invariant |
+| :--- | :--- | :--- | :--- | :--- |
+| **Root Constitution** | [`.agents/AGENTS.md`](../../.agents/AGENTS.md) (`<18,000` bytes; hard platform cap `24,000` bytes; no YAML frontmatter) | [`CLAUDE.md`](../../CLAUDE.md) (`<150` lines; conciseness-optimized root routing table) | [`CODEX.md`](../../CODEX.md) (`<18,000` bytes; self-contained inline fallback) | `INV-4`, `INV-6`, `INV-8` |
+| **Modular Rules** | [`.agents/rules/*.md`](../../.agents/rules/) (`trigger: always_on \| glob \| model_decision \| manual`) | [`.claude/rules/*.md`](../../.claude/rules/) (optional `paths:` glob frontmatter) | [`.codex/rules/*.md`](../../.codex/rules/) & [`.codex/rules/antigravity.rules`](../../.codex/rules/antigravity.rules) | Flat directory structure (`INV-4`); UTF-8 LF no BOM (`INV-6`). |
+| **Skills & Scripts** | [`.agents/skills/<name>/SKILL.md`](../../.agents/skills/) (`disable-slash-command: true` for internal rubrics) | [`.claude/skills/<name>/SKILL.md`](../../.claude/skills/) (`user-invocable: false` for internal rubrics) | [`.codex/skills/<name>/SKILL.md`](../../.codex/skills/) (`agents/openai.yaml` policy controls) | `23`/`21`/`21`-skill coverage, `[skillname]-edge-cases.md` quarantine (`INV-7`), zero-dep `scripts/`. |
+| **Lifecycle Hooks** | [`.agents/hooks.json`](../../.agents/hooks.json) -> [`.agents/hooks/ag_guard.py`](../../.agents/hooks/ag_guard.py) & [`telemetry_append.py`](../../.agents/hooks/telemetry_append.py) (plus 8-line `.agents/hooks/*.ps1` trampolines) | [`.claude/settings.json`](../../.claude/settings.json) -> [`.claude/hooks/ag_guard.py`](../../.claude/hooks/ag_guard.py) & [`telemetry_append.py`](../../.claude/hooks/telemetry_append.py) | [`.codex/hooks.json`](../../.codex/hooks.json) -> [`.codex/hooks/ag_guard.py`](../../.codex/hooks/ag_guard.py) & [`telemetry_append.py`](../../.codex/hooks/telemetry_append.py) | Pure Python 3.11+ stdlib (`python -S`, backed by `harness_core/`), identical rule-ID contract (`INV-3`, `RB-21`), `[chain:<8hex>]` SHA-256 telemetry (`RB-11`, `RB-19`). |
+| **Declarative Subagents** | [`.agents/agents/*.md`](../../.agents/agents/) (`commandExecutionPolicy: off`) + `invoke_subagent` | [`.claude/agents/*.md`](../../.claude/agents/) (`tools: Read, Grep, Glob`, `disallowedTools: Edit, Write`, `isolation: worktree`) | [`.codex/agents/*.toml`](../../.codex/agents/) (`sandbox_mode = "read-only"`) + `spawn_agent` | Least-privilege read-only auditors (`RB-9`) and sandboxed implementers. |
+| **MCP Catalog** | [`.agents/mcp_config.json`](../../.agents/mcp_config.json) & `~/.gemini/config/mcp_config.json` | [`.mcp.json`](../../.mcp.json) & `~/.claude.json` (`mcpServers`) | [`.codex/config.toml`](../../.codex/config.toml) (`[mcp_servers.*]`) | Zero inline secrets (`INV-2`), OS keyring launcher, version pinning (`RB-5`), MCP memory taint guard (`RB-8`). |
+| **Packaging & Sync** | [`package_plugin.py`](../../.agents/scripts/package_plugin.py) (`plugin.json` + `integrity_manifest.json`) & `sync_global_config.py` (`~/.gemini/config`) | [`sync_global_config.py`](../../.agents/scripts/sync_global_config.py) (`~/.claude` junctions + `settings.json` hook upserts + `~/.claude.json`) | [`sync_global_config.py`](../../.agents/scripts/sync_global_config.py) (`~/.codex` junctions + TOML merge) | Double-load prevention (`"disabled": true` in repo `plugin.json`, `INV-2`) and idempotent NTFS junctions (`INV-9`). |
 
 ---
 
@@ -91,10 +91,10 @@ capability from the same repository and global machine sync
 6. [**06 — Distributable Plugins, Cryptographic BOMs, & Global Sync**](./06-plugins-and-packaging.md)
     - Antigravity's 8-key `ALLOWED_PLUGIN_FIELDS` v1 schema (`INV-2`),
       double-load prevention (`"disabled": true`), SHA-256
-      `integrity_manifest.json` (`RB-14`), and non-destructive dual-harness
+      `integrity_manifest.json` (`RB-14`), and non-destructive tri-harness
       global machine sync (`Addendum 8`).
 7. [**07 — Sidecars, Scheduled Automations, & Generative UI**](./07-sidecars-automations-and-generative-ui.md)
-    - Decoupled `sidecar.json` process management, `CRON_TZ` scheduled
+    - Decoupled Phone UI sidecar isolation (`mobile-ui.md`), `CRON_TZ` scheduled
       automations with least-privilege `access_grants`, `TimerCondition="never"`
       patience timers, and `<agent-embed>` / WCAG 2.1 AA Generative UI rules.
 

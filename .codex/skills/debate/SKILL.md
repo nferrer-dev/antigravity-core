@@ -60,10 +60,10 @@ Subjective LLM scoring is strictly banned to prevent infinite hallucination loop
 
 Spawn one final subagent via `spawn_agent` (`fork_context=false`) whose explicit role is to ATTACK the surviving consensus: hunt for cross-shard contradictions, unexamined couplings, and survivorship bias in what passed the gate. It retrieves shard arguments per Phase 4 and outputs:
 
-1. A `<RUBRIC_SCORE>` JSON block (`"stage"`, `"role"`, `"verdict"`, and `"criteria"` items with `"id"`, `"evidence"`, `"score"`) (`0..3` BARS with `"evidence"` preceding `"score"`, `min_score >= 2`, and `total_score >= threshold` on `APPROVE`) followed by a line containing exactly `[VERDICT: APPROVE]` or `[VERDICT: REJECT]`, and a one-paragraph causal justification citing the empirical evidence chain (the specific compile/PoC results that defeated or upheld the rebuttals).
-2. A terminal directive: `PROCEED` (on APPROVE) or `REVISE` (on REJECT).
+1. A `<RUBRIC_SCORE>` JSON block (`"stage"`, `"role"`, `"verdict"`, and `"criteria"` items with `"id"`, `"evidence"`, `"score"`) (`0..3` BARS with `"evidence"` preceding `"score"`, `min_score >= 2`, and `total_score >= threshold` on `PROCEED`) plus a one-paragraph causal justification citing the empirical evidence chain (and, on `REJECT`, a `<REJECTION_EVIDENCE>` block with `FILE_AND_LINE`, `REPRODUCIBLE_CHECK`, and `FALSIFIABLE_FIX`).
+2. A terminal binary verdict line: `[GLOBAL VERDICT: PROCEED]` (with panel parity `[VERDICT: APPROVE]`) or `[GLOBAL VERDICT: REJECT]`.
 
-The Adjudicator's verdict is terminal — no appeal, no further rounds. On `REVISE`, the rejected artifact gets a full-committee diff-only resubmission: the author revises, and the next debate is scoped to the shards the diff touches.
+The Adjudicator's verdict is terminal — no appeal, no further rounds. On `[GLOBAL VERDICT: REJECT]`, halt the gated stage and yield the plan plus empirical `<REJECTION_EVIDENCE>` dissent summary to the caller or user without looping.
 
 ## Resource Cleanup (Anti-Leak Protocol)
 
@@ -77,6 +77,6 @@ The Adjudicator's verdict is terminal — no appeal, no further rounds. On `REVI
 
 The parent synthesizes and reports:
 
-1. **Global Verdict** — the Adjudicator's terminal `[VERDICT: ...]` line and its `PROCEED`/`REVISE` directive.
+1. **Global Verdict** — the Adjudicator's terminal `[GLOBAL VERDICT: PROCEED]` or `[GLOBAL VERDICT: REJECT]` directive (alongside panel `<RUBRIC_SCORE>` parity).
 2. **Retrieved Empirical Causal Chain** — the specific compile/PoC successes and failures that decided each contested claim.
 3. **Dependency Map** — shards mapped 1:1 to discovered dependency clusters, proving zero blind spots.

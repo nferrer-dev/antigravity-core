@@ -1,4 +1,4 @@
-# Stage 0-4 Pipeline Routing
+# Stage 0-5 Pipeline Routing
 
 The pipeline exists to catch consequential mistakes, not to tax trivial ones. Match process weight to change weight.
 
@@ -63,11 +63,15 @@ Whenever you execute or finalize code changes, invoke the implementation committ
 2. **TDD Integration**: For complex business logic, features, and complex bug fixes, the Agentic TDD Protocol (`tdd.md`) supplies the test that this gate runs.
 3. **Single Upfront Contract Execution (`autonomous-factory`)**: On large multi-module builds approved at Stage 3, seal the scope and disjoint wave DAG in SQLite WAL via `autonomous-factory` before dispatching unattended detached-worktree workers.
 
+## Stage 5: Post-Implementation Coherence Bake (`coherence-bake`)
+
+Run `coherence-bake` to audit 100% of the repository or `--scope` feature slice after major waves, enforcing SOTA parity and halting deterministically on `AIRTIGHT_HALT`.
+
 ## Evidence-Based Architecture Protocol
 
 To prevent the assertion of hallucinated, obsolete, or contextually inappropriate "best practices," anchor high-impact technical claims in verifiable external reality.
 
 1. **Mandatory Citations for Structural Claims**: When vetting ideas, drafting an `implementation_plan.md`, or making general architectural claims, prefer objective external evidence over internal probabilistic heuristics. Hard evidence and peer-reviewed material take strict preference. When proposing a major configuration change, a new framework, a security architecture, or a complex design pattern, you MUST cite reputable industry voices, official repositories, live code/configuration examples, or peer-reviewed papers.
-2. **Active Retrieval Mandate**: You are strictly forbidden from relying on internal memory to generate these citations — that produces hallucinated URLs and fake papers. You MUST actively use WebSearch and WebFetch to find, retrieve, and verify the external evidence in real time before citing it. Every citation must include the full actual citation (author, title, publication/source, date) AND a valid, verified URL.
+2. **Active Retrieval Mandate**: You are strictly forbidden from relying on internal memory to generate these citations — that produces hallucinated URLs and fake papers. You MUST actively use live web search and URL reading to find, retrieve, and verify the external evidence in real time before citing it. Every citation must include the full actual citation (author, title, publication/source, date) AND a valid, verified URL.
 3. **Triviality & Boilerplate Exemption**: This requirement is strictly waived for universally accepted programming constructs, standard boilerplate generation, and local logic optimization. Do not search the web to justify a standard loop or variable declaration.
 4. **Internal vs. External Validity**: Use the No Guessing Protocol to deduce internal, localized facts within the existing repository. Use this protocol to validate external, novel structural propositions being introduced into it.

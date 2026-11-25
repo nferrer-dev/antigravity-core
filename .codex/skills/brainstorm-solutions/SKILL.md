@@ -32,7 +32,7 @@ Instead, each subagent MUST return its final candidate solution as its final rep
 
 ## 4. Sequential Compilation (MVC Pull) & Teardown
 As the Parent Orchestrator, await all three subagents via `wait_agent` and close them via `close_agent`.
-Once you hold all three candidate solutions, sequentially compile them into a single file at `scratch/candidate_solutions.md` (enforced by `.codex/hooks/brc-guard.ps1` `stage1-candidate-solutions-gate` to verify all 3 cognitive framing lenses are present).
+Once you hold all three candidate solutions, sequentially compile them into a single file at `scratch/candidate_solutions.md` (enforced by `.codex/hooks/ag_guard.py` `stage1-candidate-solutions-gate` to verify all 3 cognitive framing lenses are present).
 
 ## 5. Handoff to Stage 2
 Once `scratch/candidate_solutions.md` is compiled, your Stage 1 execution is complete. Pass the absolute path of this file downstream to trigger the Stage 2 `technical-debate` skill.

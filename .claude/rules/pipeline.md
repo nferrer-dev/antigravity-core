@@ -1,4 +1,4 @@
-# Stage 0-4 Pipeline Routing
+# Stage 0-5 Pipeline Routing
 
 The pipeline exists to catch consequential mistakes, not to tax trivial ones. Match process weight to change weight.
 
@@ -62,6 +62,10 @@ Whenever you execute or finalize code changes, invoke the implementation committ
 1. **Bounded Pre-Flight Gate**: Actively search for and run standard linters or unit tests on the modified files exactly ONCE. Do not enter an unmanaged test-and-fix loop. Inject the test output into the committee prompts (piped to a scratchpad file if large, per the MVC protocol).
 2. **TDD Integration**: For complex business logic, features, and complex bug fixes, the Agentic TDD Protocol (`tdd.md`) supplies the test that this gate runs.
 3. **Single Upfront Contract Execution (`autonomous-factory`)**: On large multi-module builds approved at Stage 3, seal the scope and disjoint wave DAG in SQLite WAL via `autonomous-factory` before dispatching unattended worktree workers.
+
+## Stage 5: Post-Implementation Coherence Bake (`coherence-bake`)
+
+Run `coherence-bake` to audit 100% of the repository or `--scope` feature slice after major waves, enforcing SOTA parity and halting deterministically on `AIRTIGHT_HALT`.
 
 ## Evidence-Based Architecture Protocol
 

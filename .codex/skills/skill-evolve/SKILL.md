@@ -13,7 +13,7 @@ Your objective is to optimize the target skill in real-time so that future agent
 
 ### 1. Identify the Target Skill
 
-Determine the absolute path to the `SKILL.md` file of the skill that failed. Read its current contents with the Read tool.
+Determine the absolute path to the `SKILL.md` file of the skill that failed. Inspect its current contents on disk.
 
 ### 2. Draft the Mitigating Heuristic (SkillFactory 4-Field Contract)
 
@@ -53,4 +53,4 @@ You are STRICTLY FORBIDDEN from applying optimizations autonomously, regardless 
 2. Wait for the user to explicitly reply with approval.
 3. Once approved, you must NOT write to the primary `SKILL.md` file. **This Quarantine Protocol explicitly OVERRIDES any global rule requiring appending to `## Learned Edge Cases`.**
 4. To safely append, first Read the `[skill-dir]/[skillname]-edge-cases.md` quarantine file (if it exists).
-5. Then use Edit to append the heuristic to the quarantine file (or Write to create the file if it does not exist), and run `python .codex/tests/validate_tree.py` via Bash to confirm exit code `0`.
+5. Then use `apply_patch` to update the quarantine file, and run `python .codex/tests/validate_tree.py` in the shell to confirm exit code `0`.

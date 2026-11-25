@@ -271,7 +271,25 @@ def check_inv5_ps1_safety(root):
 
 def check_inv6_encoding(root):
     """Verify encoding, BOM, LF, and control-byte hygiene."""
-    return _vc.check_inv6_encoding(root, ".agents", SCAN_EXTENSIONS, scan_harness_core=True)
+    root_docs = (
+        ".gitattributes",
+        ".gitignore",
+        "README.md",
+        ".pre-commit-config.yaml",
+        "pyproject.toml",
+        ".gitleaks.toml",
+    )
+    extra = [root / name for name in root_docs]
+    docs_dir = root / "docs"
+    if docs_dir.is_dir():
+        extra.extend(sorted(docs_dir.rglob("*.md")))
+    return _vc.check_inv6_encoding(
+        root,
+        ".agents",
+        SCAN_EXTENSIONS,
+        extra_targets=extra,
+        scan_harness_core=True,
+    )
 
 
 def check_inv7_edge_cases(root):

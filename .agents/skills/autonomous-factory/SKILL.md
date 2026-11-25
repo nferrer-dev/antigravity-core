@@ -5,7 +5,7 @@ description: Orchestrates large multi-wave software and content projects from a 
 
 # Autonomous Large-Project Factory (`autonomous-factory`)
 
-Converts open-ended, multi-module projects into deterministic, unattended execution waves while preserving all `brc-guard.ps1` safety gates.
+Converts open-ended, multi-module projects into deterministic, unattended execution waves while preserving all `ag_guard.py` safety gates.
 
 ## Overview
 
@@ -28,7 +28,7 @@ Converts open-ended, multi-module projects into deterministic, unattended execut
 1. Optionally render an offline progress snapshot via `factory_control_plane.py --db <db> --run-id <run_id> --snapshot <scratch>/snapshot.html` between waves.
 2. Render `<scratch>/factory_workflow.py` via `factory_state.py render-workflow --template resources/factory_workflow.py.tmpl` and invoke `run_workflow` (or drive `start-wave` -> parallel `invoke_subagent` `TypeName="self", Workspace="branch"` workers referencing `repo_profile.md` -> `verify-patch` -> sequential `git am --3way` -> `eval-baseline` -> `record-invocation` + `L8` audit -> `complete-wave`).
 3. Forbid `read_url_content` and `WebFetch` in all worker prompts; inspect every returned `.patch` with `factory_state.py verify-patch --worker-scratch <dir>` before `git apply --check` and sequential `git am --3way`. On any apply conflict, regression, or `L8` failure, run `git am --abort`, `git reset --hard <base>`, `rollback-wave`, and `fail-task` ONLY for culprit tasks.
-4. Halt immediately for human input ONLY on High-BRC actions, `brc-guard.ps1` `deny`/`force_ask`, parent/worker web taint, uncontracted scope drift, or `max_total_invocations` exhaustion.
+4. Halt immediately for human input ONLY on High-BRC actions, `ag_guard.py` `deny`/`force_ask`, parent/worker web taint, uncontracted scope drift, or `max_total_invocations` exhaustion.
 
 ## Phase 4: Monotonic Model Cascade and 10-Layer Automated QC
 

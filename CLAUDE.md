@@ -1,6 +1,6 @@
 # Antigravity Core — Claude Code Constitution
 
-This repository is the Antigravity Core SOP: a standard operating procedure for disciplined agentic engineering, maintained for two harnesses in parallel. The `.agents\` tree serves Google Antigravity; this file plus `.claude\` serve Claude Code. Both encode the same Stage 0-4 pipeline, consensus mechanics, and safety protocols, each expressed in its harness's native tool vocabulary.
+This repository is the Antigravity Core SOP: a standard operating procedure for disciplined agentic engineering maintained across three autonomous harnesses. This file and the `.claude` tree serve Claude Code, encoding the full Stage 0-5 pipeline, consensus mechanics, and deterministic safety protocols in Claude Code's native tool vocabulary.
 
 ## Isolation Rule
 
@@ -31,14 +31,14 @@ To prevent catastrophic hallucinations and wild goose chases, all agents and sub
 2. **Mandatory Verification**: You are strictly forbidden from defensively doubling down on your internal probabilistic heuristics. Immediately pause, acknowledge the potential error, and use WebSearch/WebFetch to fetch the official, objective documentation and verify the ground truth.
 3. **Framework Context Over Generalized Best Practices**: Never prioritize generalized LLM training data 'best practices' over the specific, documented constraints of the framework or ecosystem you are operating within.
 
-## Stage 0-4 Pipeline
+## Stage 0-5 Pipeline
 
 | Stage | Skill | Trigger |
 |-------|-------|---------|
 | 0 — Epistemic comprehension | `comprehend-problem` | Every non-trivial task, before Stage 1 or Stage 3 |
 | 1 — Divergent brainstorming | `brainstorm-solutions` | Complex or open-ended tasks needing mutually exclusive candidate solutions |
 | 2 — Technical debate | `technical-debate` | Significant design decisions, major configuration changes, vetting Stage 1 candidates — must return PROCEED before any plan is drafted |
-| 3 — Design validation | `design-validate` | A drafted `implementation_plan.md` or architecture artifact — committee consensus before code |
+| 3 — Design validation | `design-validate` | A drafted `implementation_plan.md` or architecture artifact — single-pass `debate` Hostile Adjudicator before code |
 | 4 — Iterative implementation | `iterative-implement` | Executing or finalizing code changes — implementation committee reviews the diff |
 | 5 — Coherence bake | `coherence-bake` | Default 100% repo/feature (`--scope`) coverage ledger, whole-repo surface audit, BARS rubric grading, and multi-wave `AIRTIGHT_HALT` gate |
 
@@ -63,7 +63,7 @@ For large multi-module builds under a Single Upfront Contract, run `autonomous-f
 
 Everything under `.claude/rules/` loads natively into every session; the pointers below are orientation, not imports:
 
-- **pipeline** — Stage 0-4 routing, Proportional Triggering and the authoritative Triviality Exemption, the No Code Without Design Artifact gate, Evidence-Based Architecture Protocol.
+- **pipeline** — Stage 0-5 routing, Proportional Triggering and the authoritative Triviality Exemption, the No Code Without Design Artifact gate, Evidence-Based Architecture Protocol.
 - **consensus** — committee rosters, the `[VERDICT]` grammar, loop caps, stagnation detection, arbitration, singleton and patience rules.
 - **tdd** — the Agentic TDD Protocol (Red/Green/Refactor) and its strict exemptions.
 - **blast-radius** — Blast Radius Containment: state-mutation audits and human-on-the-loop yielding.

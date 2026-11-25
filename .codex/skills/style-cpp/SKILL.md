@@ -13,7 +13,7 @@ All C++ code must adhere to the Google C++ Style Guide.
 
 ## 2. The Mechanical Enforcer (Linter)
 Do not manually guess style violations. You must rely on automated tooling to enforce the baseline standards.
-- **Command**: Via the Bash tool, run `clang-format -n <file_path>`.
+- **Command**: In the shell, run `clang-format -n <file_path>`.
 - *Note: If the linter is not installed in the environment, you are authorized to install it or flag it to the user.*
 
 ## 3. Quarantined Edge Cases & SkillOpt Protocol

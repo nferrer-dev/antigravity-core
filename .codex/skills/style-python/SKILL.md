@@ -13,7 +13,7 @@ All Python code must adhere to the official **PEP 8** style guide.
 
 ## 2. The Mechanical Enforcer (Linter)
 Do not manually guess style violations. You must rely on automated tooling to enforce the baseline standards.
-- **Command**: Via the Bash tool, run `flake8 <file_path>` or `black --check <file_path>`. Issue each linter as its own Bash call; do not chain commands with `&&` (not PowerShell-safe on Windows).
+- **Command**: In the shell, run `flake8 <file_path>` or `black --check <file_path>`. Issue each linter as its own shell call; do not chain commands with `&&` (not PowerShell-safe on Windows).
 - *Note: If the linter is not installed in the environment, you are authorized to install it into a temporary virtual environment or flag it to the user.*
 
 ## 3. Quarantined Edge Cases & SkillOpt Protocol

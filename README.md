@@ -21,19 +21,21 @@ structured, self-policing loop backed by deterministic `PreToolUse` guards.
 ```mermaid
 flowchart TD
     A["User Request"]
-    B["Stage 0: Epistemic Router (CodeGraphContext / SMT)"]
+    B["Stage 0: Epistemic Router (AST / Z3 Polyfills)"]
     C["Stage 1: Divergent Brainstorm (Zero-Shared-Context Swarms)"]
     D["Stage 2: Technical Debate (Map-Reduce / Scratchpad)"]
-    E["Stage 3: Artifact Validation (Parallel Review / Arbitration)"]
+    E["Stage 3: Design-Validate (Single-Pass Hostile Adjudicator)"]
     F["Stage 4: Iterative-Implement (Agentic TDD / Expert Roster)"]
-    G["Production Code"]
+    G["Stage 5: Coherence Bake (coherence-bake / AIRTIGHT_HALT)"]
+    H["Production Code"]
 
     A -->|Parse Ambiguity| B
     B -->|Structural Context| C
     C -->|Candidate Solutions| D
     D -->|implementation_plan.md| E
-    E -->|Approved Blueprint| F
+    E -->|GLOBAL VERDICT: PROCEED| F
     F -->|Tested Patch| G
+    G -->|Certified Change| H
 ```
 
 ### Deep Architectural Dive
@@ -43,8 +45,8 @@ flowchart TD
     A["User Request"] --> B{"Stage 0: Epistemic Router"}
 
     subgraph "Epistemic Engines"
-    B -->|Structural| S1["CodeGraphContext AST"]
-    B -->|Logical| S2["Chiasmus SMT Proofs"]
+    B -->|Structural| S1["CodeGraphContext / structural_graph_polyfill.py"]
+    B -->|Logical| S2["Logical SMT Polyfill / logical_z3_polyfill.py"]
     B -->|Exploratory| S3["Blackboard Swarms"]
     S1 --> S4["MVC Pull Mandate: Scratch File"]
     S2 --> S4
@@ -73,20 +75,17 @@ flowchart TD
     D4 --> D5["Hostile Adjudicator: Terminal Verdict"]
     end
 
-    D5 -->|Approve| D6["Draft implementation_plan.md Artifact"]
-    D5 -->|Reject| C
+    D5 -->|GLOBAL VERDICT: PROCEED| D6["Draft implementation_plan.md Artifact"]
+    D5 -->|GLOBAL VERDICT: REJECT| C
 
     D6 --> E1{"Stage 3: Design-Validate"}
 
     subgraph "Artifact Validation (Stage 3)"
-    E1 --> E2["Invoke Expert Committee"]
-    E2 --> E3["Bounded Parallel Review"]
-    E3 --> E4{"Unanimous Consensus Loop"}
-    E4 -->|Reject| E5["Fix & Full-Committee Resubmission"]
-    E5 --> E4
-    E4 -->|5-Round Deadlock| E6["Hostile Deadlock Arbitration"]
-    E6 -->|Override| E7["Proceed to Code Generation"]
-    E4 -->|Approve| E7
+    E1 --> E2["Single-Pass Debate Shards"]
+    E2 --> E3["Empirical Survival Gate & Anonymization"]
+    E3 --> E4{"Hostile Adjudicator"}
+    E4 -->|GLOBAL VERDICT: REJECT| E5["Halt & Escalate Dissent to User"]
+    E4 -->|GLOBAL VERDICT: PROCEED| E7["Proceed to Code Generation"]
     end
 
     E7 --> E["Stage 4: Iterative-Implement"]
@@ -97,11 +96,15 @@ flowchart TD
     F --> G1{"Context-Dependent Roster"}
     G1 -->|Always| G2["Language Style Expert"]
     G1 -->|Conditional| G3["Security/Performance Experts"]
-    G2 --> G4["Bounded Quality Constraints: Diff-Only Review"]
+    G2 --> G4["5-Round Consensus & Diff-Only Review"]
     G3 --> G4
+    G4 -->|5-Round Deadlock| G5["Stage 4 Arbitration (technical-debate)"]
+    G5 -->|Override| E
     G4 -->|Reject| E
-    G4 -->|Approve| H["Final Execution & Push"]
+    G4 -->|Approve| G6["Stage 5: Coherence Bake (coherence-bake)"]
     end
+
+    G6 -->|AIRTIGHT_HALT / Certified| H["Final Execution & Push"]
 ```
 
 ### Core Protocols & Deterministic `PreToolUse` Gates
@@ -152,7 +155,7 @@ Antigravity executes these protocols via the 23 dynamic skills in
 ### Stage Orchestration
 
 - `comprehend-problem`: The Stage 0 Epistemic Router for deterministic problem
-  modeling (`chiasmus_poc.py --out`, `blackboard_swarm_poc.py --out`) and the
+  modeling (`structural_graph_polyfill.py`, `logical_z3_polyfill.py`) and the
   universal `0..3` BARS qualitative judgment and multi-block jury (`PoLL`) gate (`rubric_grade_gate.py`, [`arXiv:2404.18796`](https://arxiv.org/abs/2404.18796)).
 - `brainstorm-solutions`: Stage 1 Divergent Brainstorming via
   zero-shared-context swarms (ADHD & ReDNA frameworks).
@@ -201,7 +204,7 @@ Antigravity executes these protocols via the 23 dynamic skills in
 ## 🧩 Decoupled Sidecars
 
 External interfaces (such as the Phone UI) are strictly decoupled into
-standalone repositories managed via `.agents/sidecars/<name>/sidecar.json`. The
+standalone sidecar processes governed by [`.agents/rules/mobile-ui.md`](.agents/rules/mobile-ui.md). The
 `antigravity-remote-control` server operates on port `3000` and is controlled
 across process boundaries via `restart-phone-ui`.
 
@@ -255,7 +258,7 @@ Customization Surfaces** across **Google Antigravity (`.agents/`)**, **Claude Co
 academic citations (`arXiv` 2024–2026)** and platform specifications—see the
 [**AI Agent Customization Best-Practices Suite**](docs/best-practices/README.md):
 
-1. [**Master Index, Routing Hierarchy, & Dual-Harness Matrix**](docs/best-practices/README.md)
+1. [**Master Index, Routing Hierarchy, & Tri-Harness Matrix**](docs/best-practices/README.md)
 2. [**Type 1: Rules & Hierarchical Instructions (`AGENTS.md` & `CLAUDE.md`)**](docs/best-practices/01-rules-and-instructions.md)
 3. [**Type 2: Skills, Progressive Disclosure, & Self-Evolution (`SKILL.md`)**](docs/best-practices/02-skills-and-progressive-disclosure.md)
 4. [**Type 3: Lifecycle Hooks, Runtime Guards, & Information-Flow Control**](docs/best-practices/03-lifecycle-hooks-and-deterministic-guards.md)

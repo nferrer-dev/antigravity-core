@@ -1,13 +1,14 @@
 {
+  "_notes": "Additive OTLP/HTTP trace export targeting Arize Phoenix (:6006) by default or MLflow (:5000) via mlflow_alt; metrics and logs exporters stay disabled so the Phone UI sidecar port remains uncontested.",
   "env": {
     "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
     "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA": "1",
     "OTEL_TRACES_EXPORTER": "otlp",
-    "OTEL_METRICS_EXPORTER": "otlp",
-    "OTEL_LOGS_EXPORTER": "otlp",
+    "OTEL_METRICS_EXPORTER": "none",
+    "OTEL_LOGS_EXPORTER": "none",
     "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
-    "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:6006",
+    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://127.0.0.1:6006/v1/traces",
     "OTEL_SERVICE_NAME": "antigravity-core-claude",
-    "OTEL_RESOURCE_ATTRIBUTES": "harness=claude-code,mlflow_alt=http://127.0.0.1:5000"
+    "OTEL_RESOURCE_ATTRIBUTES": "harness=claude-code,mlflow_alt=http://127.0.0.1:5000/v1/traces"
   }
 }

@@ -95,7 +95,7 @@ class PureParsers(unittest.TestCase):
         self.assertEqual(self.fm_violations(ok), [])
 
     TABLE = (
-        "## Stage 0-4 Pipeline\n\n"
+        "## Stage 0-5 Pipeline\n\n"
         "| Stage | Skill | Trigger |\n"
         "|-------|-------|---------|\n"
         "| 0 \u2014 Comprehension | `comprehend-problem` | always |\n"

@@ -91,7 +91,7 @@ strict structural and WCAG 2.1 AA visual invariants:
 | Surface | Mandatory Engineering Invariant | Rationale |
 | :--- | :--- | :--- |
 | **Inline `<agent-embed>` Viewport** | Never use `100vh` or `h-screen`; bind root styling to `:root` and `body` (`background: transparent`, `12px` card radius, `1px solid var(--border)`). | Inline `<agent-embed>` iframes have a fixed `500px` maximum height; `100vh` causes clipping and double scrollbars. |
-| **Allowlisted Tailwind & Theme Tokens** | Load `https://www.gstatic.com/antigravity/tailwindcss.min.js` and bind colors to `var(--background)`, `var(--foreground)`, `var(--card)`, `var(--primary)`, `var(--muted-foreground)`. | Ensures automatic dark/light theme synchronization with the host IDE. |
+| **Allowlisted Tailwind & Theme Tokens** | Load `https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js` and bind colors to `var(--background)`, `var(--foreground)`, `var(--card)`, `var(--primary)`, `var(--muted-foreground)`. | Ensures automatic dark/light theme synchronization with the host IDE. |
 | **SVG & Mermaid Ordering** | Place `<style>` and `<defs>` at the top of `<svg>` blocks; quote Mermaid node labels containing parentheses (`id["Stage 0 (Router)"]`); use `flowchart TD`/`LR`, `sequenceDiagram`, `stateDiagram-v2`, `classDiagram`, `erDiagram`, or `xychart-beta`. | Prevents Mermaid parser syntax failures and unstyled SVG flashes. |
 | **Mobile UI & WCAG 2.1 AA Contrast** | Enforce a `4px`/`8px` spacing grid, minimum `>= 4.5:1` contrast ratio for normal text, and `>= 3:1` contrast ratio for large text and interactive UI components. | Guarantees legibility across mobile viewports on the port `3000` Phone UI sidecar. |
 
@@ -112,7 +112,7 @@ strict structural and WCAG 2.1 AA visual invariants:
 
 ### OpenAI Codex Multi-Agent Patience & Worktree Isolation (`CODEX.md` & `.codex/`)
 
-In OpenAI Codex sessions governed by [`CODEX.md`](../../CODEX.md) and [`.codex/rules/context-and-isolation.md`](../../.codex/rules/context-and-isolation.md), parallel subagent waves launched via `spawn_agent` are awaited to completion via `wait_agent` and deterministically cleaned up via `close_agent`, while decoupled sidecars (`.agents/sidecars/sidecar.json`) remain process-isolated on port `3000`.
+In OpenAI Codex sessions governed by [`CODEX.md`](../../CODEX.md) and [`.codex/rules/context-and-isolation.md`](../../.codex/rules/context-and-isolation.md), parallel subagent waves launched via `spawn_agent` are awaited to completion via `wait_agent` and deterministically cleaned up via `close_agent`, while the decoupled `antigravity-remote-control` Phone UI sidecar (governed by [`.agents/rules/mobile-ui.md`](../../.agents/rules/mobile-ui.md) and managed via `restart-phone-ui`) stays process-isolated on port `3000`.
 
 ## 5. Opt-In Token Compression, Usage Accounting & OpenTelemetry
 
@@ -129,7 +129,7 @@ In OpenAI Codex sessions governed by [`CODEX.md`](../../CODEX.md) and [`.codex/r
 
 3. **Additive OpenTelemetry (MLflow `:5000` / Arize Phoenix `:6006`, Sparing `:3000`)**:
 
-    - **Claude Code**: Copy [`.claude/settings.otel.example.json`](../../.claude/settings.otel.example.json) fields into your local `~/.claude/settings.json` (never overwrite tracked `.claude/settings.json`), setting `CLAUDE_CODE_ENABLE_TELEMETRY=1`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, and `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:6006` for Arize Phoenix (or `http://127.0.0.1:5000` for MLflow).
+    - **Claude Code**: Copy [`.claude/settings.otel.example.json`](../../.claude/settings.otel.example.json) fields into your local `~/.claude/settings.json` (never overwrite tracked `.claude/settings.json`), setting `CLAUDE_CODE_ENABLE_TELEMETRY=1`, `OTEL_TRACES_EXPORTER=otlp`, `OTEL_METRICS_EXPORTER=none`, `OTEL_LOGS_EXPORTER=none`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, and `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:6006/v1/traces` for Arize Phoenix (with `mlflow_alt=http://127.0.0.1:5000/v1/traces` in `OTEL_RESOURCE_ATTRIBUTES` for MLflow).
     - **OpenAI Codex**: Uncomment the `[otel]` and `[otel.trace_exporter."otlp-http"]` blocks in [`.codex/config.toml`](../../.codex/config.toml) pointing to `http://127.0.0.1:6006/v1/traces` (Arize Phoenix) or `http://127.0.0.1:5000/v1/traces` (MLflow).
     - **Port Isolation Invariant**: Never bind OTel collectors or sidecars to port `3000`, which remains dedicated to the `antigravity-remote-control` Phone UI sidecar.
     - **Core Harness Parity**: The shared `.agents/` verification scripts remain pure Python stdlib and offline-safe when no OTel collector is listening.

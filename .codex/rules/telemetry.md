@@ -27,7 +27,7 @@ To prevent catastrophic log bloat, you are strictly forbidden from logging routi
 
 ## Single-Writer Rule
 
-To prevent race conditions between parallel Task subagents, and to ensure telemetry survives ephemeral sandbox destruction (a discarded git worktree takes its copy of the file with it):
+To prevent race conditions between parallel subagents, and to ensure telemetry survives ephemeral sandbox destruction (a discarded git worktree takes its copy of the file with it):
 
 - Subagents are strictly forbidden from writing to the telemetry file. A Task subagent MUST include any causal traces, already formatted as trace lines, in its final report to the parent.
 - ONLY the parent session appends to `.codex\telemetry\agentic_telemetry.md`, sequentially, extracting subagent traces from their reports as they return.

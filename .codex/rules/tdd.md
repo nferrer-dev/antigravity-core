@@ -18,7 +18,7 @@ Write the implementation code required to pass the test. Nothing more.
 Do NOT enter an unmanaged test-and-fix loop.
 
 1. Run standard linters and the test suite on the modified files exactly ONCE per iteration, before review.
-2. Inject that captured output directly into the prompts of the review committee, spawned as parallel Task calls (e.g., Style Expert, Security Auditor). Parallel Task subagents are natively context-isolated; give each the diff, the absolute file paths, and the linter/test output.
+2. Inject that captured output directly into the prompts of the review committee, spawned in parallel via `spawn_agent` (`fork_context=false`, e.g., Style Expert, Security Auditor). Each spawned subagent is natively context-isolated; give each the diff, the absolute file paths, and the linter/test output.
 3. The committee audits the implementation and the test concurrently. Each reviewer ends with a line containing exactly `[VERDICT: APPROVE]` or `[VERDICT: REJECT]` followed by a one-paragraph causal justification citing evidence.
 4. On rejection, apply the fix and repeat from step 1: one fresh linter/test run per iteration, never a rapid-fire fix loop. Standard loop caps apply (max 5 rounds; two consecutive rounds with materially identical objections escalate immediately to arbitration via the technical-debate skill).
 

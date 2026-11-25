@@ -1,15 +1,16 @@
 # Claude Code Harness
 
-This tree is the Claude Code-native port of the Antigravity SOP: the staged workflow (Stage 0 comprehend-problem through Stage 4 iterative-implement), the consensus committees, the style skills, and the supporting agents and rules — re-expressed in Claude Code vocabulary (Task subagents, Skills, `.claude/agents`, `.mcp.json`).
+This tree is the Claude Code-native port of the Antigravity SOP: the staged workflow (Stage 0 comprehend-problem through Stage 5 coherence-bake), the consensus committees, the style skills, and the supporting agents and rules — re-expressed in Claude Code vocabulary (Task subagents, Skills, `.claude/agents`, `.mcp.json`).
 
-## Dual-Harness Isolation Rule
+## Tri-Harness Isolation Rule
 
-This repository runs BOTH harnesses side by side with per-client failure isolation:
+This repository runs three autonomous harnesses side by side with per-client failure isolation:
 
 - **Antigravity** reads its peer Antigravity harness tree and the root `README.md`.
 - **Claude Code** reads the root `CLAUDE.md` plus this `.claude/` tree and `.mcp.json`.
+- **OpenAI Codex** reads its peer OpenAI Codex root instruction file and harness tree.
 
-NEVER modify anything under the peer Antigravity harness tree or the root `README.md` from a Claude Code session. That sibling harness tree is the read-only source of truth for the Antigravity side; changes to the Claude port belong exclusively in `CLAUDE.md`, `.claude/`, and `.mcp.json`.
+NEVER modify anything under the peer Antigravity harness tree, the peer OpenAI Codex harness tree, or the root `README.md` from a Claude Code session. Changes to the Claude Code port belong exclusively in `CLAUDE.md`, `.claude/`, and `.mcp.json`.
 
 ## Adopting in Another Project
 
