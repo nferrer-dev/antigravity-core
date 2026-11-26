@@ -1,7 +1,7 @@
 """Cross-harness per-turn plain-direct clarity injector.
 
 Pure Python 3.11+ stdlib (`python -S` compatible, zero third-party or argparse
-imports on the hot path for <30ms startup). Supports Antigravity PreInvocation
+imports on the hot path for low-latency startup). Supports Antigravity PreInvocation
 and Claude Code UserPromptSubmit lifecycle hooks.
 """
 import hashlib

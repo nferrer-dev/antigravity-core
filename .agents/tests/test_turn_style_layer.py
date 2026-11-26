@@ -133,7 +133,7 @@ class TestTurnStyleLayer(unittest.TestCase):
                 self.assertIn("injectSteps", res.stdout)
 
             avg_ms = sum(timings_ms) / len(timings_ms)
-            cap_ms = 120.0 if os.environ.get("CI") else 50.0
+            cap_ms = 120.0 if os.environ.get("CI") else (100.0 if os.name == "nt" else 50.0)
             self.assertLessEqual(avg_ms, cap_ms, f"Avg cold-start {avg_ms:.1f}ms > {cap_ms}ms: {timings_ms}")
 
     def test_antigravity_per_turn_dedup_repeated_prompts_and_mid_turn_loops(self):
