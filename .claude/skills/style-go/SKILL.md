@@ -12,9 +12,9 @@ All Go code must adhere to idiomatic Go formatting and conventions.
 - **Citation**: [Go Code Review Comments](https://github.com/golang/go/wiki/CodeReviewComments) and Effective Go.
 
 ## 2. The Mechanical Enforcer (Linter)
-Do not manually guess style violations. You must rely on automated tooling to enforce the baseline standards.
-- **Command**: Via the Bash tool, run `gofmt -l <file_path>` or `golangci-lint run <file_path>`. Issue each linter as its own Bash call; do not chain commands with `&&` (not PowerShell-safe on Windows).
-- *Note: If the linter is not installed in the environment, you are authorized to install it or flag it to the user.*
+Do not manually guess style violations. Rely on automated tooling to enforce the baseline standards, and verify the parent's Bounded Pre-Flight Gate output rather than executing shell commands or creating temporary virtual environments.
+- **Expected Linters**: Verify pre-flight output from `gofmt -l <file_path>` or `golangci-lint run <file_path>`.
+- *Note: As a read-only Stage 4 auditor, do not install linters or spawn virtual environments; if required gate output is missing, flag it in your review so the parent runs the pre-flight gate.*
 
 ## 3. Quarantined Edge Cases & SkillOpt Protocol
 1. Read companion [style-go-edge-cases.md](./style-go-edge-cases.md) via `Read` and verify the localized diff against all recorded heuristics.

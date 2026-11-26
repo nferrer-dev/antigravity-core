@@ -90,7 +90,7 @@ _FILE_LINE_RE = re.compile(r"^(?P<path>.+?):(?P<start>\d+)(?:-(?P<end>\d+))?$")
 _RUFF_LINE_RE = re.compile(r"^(?P<path>.+?):\d+(?::\d+)?:\s")
 _MD_IMAGE_EXFIL_RE = re.compile(r"!\[[^\]]*\]\(\s*https?://", re.IGNORECASE)
 _INVISIBLE_CHAR_RE = re.compile(
-    r"[\u200b-\u200d\u202a-\u202e\u2060-\u2064\ufeff\U000e0000-\U000e007f]"
+    r"[\u200b-\u200d\u202a-\u202e\u2060-\u2069\ufeff\U000e0000-\U000e007f]"
 )
 _REL_MD_LINK_RE = re.compile(
     r"\[[^\]]+\]\((?!https?:|mailto:|file:|sidecar:|customization:|conversation:|#)([^)#\s]+)"

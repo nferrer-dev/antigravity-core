@@ -13,7 +13,7 @@ Before creating or upgrading a skill under `.agents/skills/<skill-name>/`, class
 
 | Tier | Structure | Line & Byte Budgets | When to Select |
 | :--- | :--- | :--- | :--- |
-| **Type-1 (Instruction-Only)** | `SKILL.md` + optional sibling `<skill-name>-edge-cases.md` | `SKILL.md <= 500` lines (`<= 80` lines in compact plugin trees); `edge-cases <= 150` lines (`1..5` flat bullets) | Bounded workflow or style rubric with no large external reference tables or verification scripts. |
+| **Type-1 (Instruction-Only)** | `SKILL.md` + optional sibling `<skill-name>-edge-cases.md` | `SKILL.md <= 500` lines (`<= 80` lines in compact plugin trees); `edge-cases <= 150` lines (`1..10` flat bullets; optional `--max-edge-bullets 5` for compact Type-1 skills) | Bounded workflow or style rubric with no large external reference tables or verification scripts. |
 | **Type-2 (Reference + Resource + Verifier)** | `SKILL.md`, sibling `<skill-name>-edge-cases.md`, `references/*.md`, `resources/*.json`, `scripts/*.py` | `SKILL.md <= 500` lines; modular `references/*.md <= 800` lines (`<= 80` lines when `--modular-ref-max-lines 80` is enforced); `scripts/*.py` McCabe `<= 7` | Domain-heavy engineering or studio skills backed by multi-book corpora, quantitative JSON templates, and deterministic CLI gates. |
 
 ## 2. Structural & Frontmatter Invariants (`INV-1`, `INV-6`, `INV-7`, `INV-8`, `INV-10`)
@@ -25,7 +25,7 @@ Before creating or upgrading a skill under `.agents/skills/<skill-name>/`, class
      `[What the skill does]. Use when [positive trigger conditions]. Do not use for [negative exclusion boundaries].`
 2. **Sibling Edge-Case Companion (`INV-7`)**:
    - Place `<skill-name>-edge-cases.md` directly inside `.agents/skills/<skill-name>/<skill-name>-edge-cases.md` as a sibling of `SKILL.md` (**never** inside `references/`).
-   - Line 1 MUST be `# Edge Cases & Heuristics: <skill-name>`, followed by `1..5` flat top-level `- **<Rule Name>**: <Actionable heuristic>` bullets (`0` nested sub-bullets, `0` `##` subheadings, `<= 150` lines).
+   - Line 1 MUST be `# Edge Cases & Heuristics: <skill-name>`, followed by `1..10` flat top-level `- **<Rule Name>**: <Actionable heuristic>` bullets (`0` nested sub-bullets, `0` `##` subheadings, `<= 150` lines; pass `--max-edge-bullets 5` when enforcing compact Type-1 caps).
 3. **Harness Vocabulary & Split-Literal Isolation (`INV-8` & `INV-10`)**:
    - Author `.agents/skills/<skill-name>/SKILL.md` using Antigravity native tools (`view_file`, `grep_search`, `run_command`, `write_file`, `edit_file`, `invoke_subagent`, `send_message`).
    - Any Python verifier placed in `scripts/*.py` that is shared byte-for-byte across harness trees (`INV-10`) must **never** contain literal cross-harness contraband strings in code, comments, or docstrings; assemble harness tokens dynamically from string fragments at runtime.

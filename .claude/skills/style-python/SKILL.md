@@ -12,9 +12,9 @@ All Python code must adhere to the official **PEP 8** style guide.
 - **Citation**: [PEP 8 - Style Guide for Python Code](https://peps.python.org/pep-0008/)
 
 ## 2. The Mechanical Enforcer (Linter)
-Do not manually guess style violations. You must rely on automated tooling to enforce the baseline standards.
-- **Command**: Via the Bash tool, run `flake8 <file_path>` or `black --check <file_path>`. Issue each linter as its own Bash call; do not chain commands with `&&` (not PowerShell-safe on Windows).
-- *Note: If the linter is not installed in the environment, you are authorized to install it into a temporary virtual environment or flag it to the user.*
+Do not manually guess style violations. Rely on automated tooling to enforce the baseline standards, and verify the parent's Bounded Pre-Flight Gate output rather than executing shell commands or creating temporary virtual environments.
+- **Expected Linters**: Verify pre-flight output from `ruff check <file_path>` and `basedpyright` (alongside `flake8 <file_path>` or `black --check <file_path>`).
+- *Note: As a read-only Stage 4 auditor, do not install linters or spawn virtual environments; if required gate output is missing, flag it in your review so the parent runs the pre-flight gate.*
 
 ## 3. Quarantined Edge Cases & SkillOpt Protocol
 1. Read companion [style-python-edge-cases.md](./style-python-edge-cases.md) via `Read` and verify the localized diff against all recorded heuristics.

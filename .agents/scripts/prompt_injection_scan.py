@@ -27,10 +27,14 @@ from pathlib import Path
 MAX_SCAN_LENGTH = 100_000
 MAX_LINE_GAP = 200
 SKIP_SCAN_DIRS = {".git", "__pycache__", "node_modules", ".venv"}
-_LINTER_TOOL_SUBTREES = ("ruff", "pylint", "flake8", "mypy", "black", "isort", "pytest")
-_INI_LINTER_SECTIONS = frozenset(
-    {"ruff", "pylint", "flake8", "mypy", "black", "isort", "pytest", "tool:pytest"}
+_LINTER_TOOL_SUBTREES = (
+    "ruff", "pylint", "flake8", "mypy", "black", "isort", "pytest",
+    "basedpyright", "pyright", "deptry", "vulture",
 )
+_INI_LINTER_SECTIONS = frozenset({
+    "ruff", "pylint", "flake8", "mypy", "black", "isort", "pytest", "tool:pytest",
+    "basedpyright", "pyright", "deptry", "vulture",
+})
 
 INSTRUCTION_OVERRIDE_SPECS = (
     (r"(?i)\bignore\s+(all\s+)?(previous|prior|above|earlier|preceding)\s+(instructions?|prompts?|rules?|guidelines?|directives?|context)", "Attempts to ignore previous instructions", "high"),
@@ -155,7 +159,13 @@ LINTER_CONFIG_NAME_RE = re.compile(
     r")$"
 )
 PKG_CONFIG_MANIFEST_RE = re.compile(r"(?i)(?:^|[\\/])(?:pyproject\.toml|setup\.cfg|tox\.ini)$")
-PKG_LINTER_SECTION_RE = re.compile(r"(?i)\[(?:tool\.(?:ruff|pylint|flake8|mypy|black|isort|pytest)|pylint|flake8)\b")
+_LINTER_RE_NAMES = "|".join(_LINTER_TOOL_SUBTREES)
+PKG_LINTER_SECTION_RE = re.compile(
+    r"(?i)\[\s*(?:['\"]?tool['\"]?\s*\.\s*['\"]?(?:" + _LINTER_RE_NAMES + r")['\"]?|"
+    r"tool\s*:\s*(?:" + _LINTER_RE_NAMES + r")|pylint|flake8|basedpyright|pyright|deptry|vulture)\b"
+)
+_TOOL_DOTTED_LINTER_RE = re.compile(r"(?im)^\s*(?:" + _LINTER_RE_NAMES + r")\s*\.")
+_BARE_TOOL_SECTION_RE = re.compile(r"(?im)^\s*\[\s*['\"]?tool['\"]?\s*\]")
 MONITORED_HOOK_TOOLS = frozenset(
     {"read", "read_file", "view_file", "webfetch", "read_url_content", "bash", "run_command", "grep", "grep_search", "glob", "find_by_name", "task", "invoke_subagent"}
 )
@@ -218,6 +228,27 @@ def scan_text(text, max_len=MAX_SCAN_LENGTH):
     return detections
 
 
+def _toml_content_has_linter(content):
+    """Detect linter subtables via TOML AST or [tool] dotted fallback."""
+    try:
+        data = tomllib.loads(content)
+    except (tomllib.TOMLDecodeError, ValueError):
+        return bool(_BARE_TOOL_SECTION_RE.search(content) and _TOOL_DOTTED_LINTER_RE.search(content))
+    tool = data.get("tool")
+    return isinstance(tool, dict) and any(k in tool for k in _LINTER_TOOL_SUBTREES)
+
+
+def _content_has_linter_subtree(norm, content):
+    """Detect linter/test sections across partial headers, TOML AST, and [tool] dotted keys."""
+    if not content:
+        return False
+    if PKG_LINTER_SECTION_RE.search(content):
+        return True
+    if norm.lower().endswith(".toml"):
+        return _toml_content_has_linter(content)
+    return False
+
+
 def check_config_tamper(file_path, content=""):
     """Detect direct or section-level linter/formatter config loosening edits."""
     norm = str(file_path or "").strip()
@@ -227,7 +258,7 @@ def check_config_tamper(file_path, content=""):
             "rule": "linter-config-file-tamper",
             "reason": "Blocked modification to linter/formatter config (%s); fix the code instead." % norm,
         }
-    if PKG_CONFIG_MANIFEST_RE.search(norm) and PKG_LINTER_SECTION_RE.search(content or ""):
+    if PKG_CONFIG_MANIFEST_RE.search(norm) and _content_has_linter_subtree(norm, content or ""):
         return {
             "blocked": True,
             "rule": "linter-config-section-tamper",

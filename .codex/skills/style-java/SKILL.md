@@ -12,9 +12,9 @@ All Java code must adhere to the Google Java Style Guide.
 - **Citation**: [Google Java Style Guide](https://google.github.io/styleguide/javaguide.html)
 
 ## 2. The Mechanical Enforcer (Linter)
-Do not manually guess style violations. You must rely on automated tooling to enforce the baseline standards.
-- **Command**: In the shell, run `checkstyle -c google_checks.xml <file_path>` (or standard Maven/Gradle checkstyle plugins).
-- *Note: If the linter is not installed in the environment, you are authorized to install it or flag it to the user.*
+Do not manually guess style violations. Rely on automated tooling to enforce the baseline standards, and verify the parent's Bounded Pre-Flight Gate output rather than executing shell commands or creating temporary virtual environments.
+- **Expected Linters**: Verify pre-flight output from `checkstyle -c google_checks.xml <file_path>` (or standard Maven/Gradle checkstyle plugins).
+- *Note: As a read-only Stage 4 auditor, do not install linters or spawn virtual environments; if required gate output is missing, flag it in your review so the parent runs the pre-flight gate.*
 
 ## 3. Quarantined Edge Cases & SkillOpt Protocol
 1. Read companion [style-java-edge-cases.md](./style-java-edge-cases.md) and verify the localized diff against all recorded heuristics.

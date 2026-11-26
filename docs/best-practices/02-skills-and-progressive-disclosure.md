@@ -3,7 +3,7 @@
 > **Customization Surface**: [`.agents/skills/<name>/SKILL.md`](../../.agents/skills/),
 > [`.claude/skills/<name>/SKILL.md`](../../.claude/skills/),
 > [`.codex/skills/<name>/SKILL.md`](../../.codex/skills/), `scripts/`, and
-> `references/[skillname]-edge-cases.md`
+> sibling `[skillname]-edge-cases.md` (next to `SKILL.md`)
 
 Skills implement **3-Tier Progressive Disclosure**, keeping the baseline system
 prompt lean while providing deep procedural workflows, deterministic Python
@@ -21,7 +21,7 @@ is structured into three strict loading tiers:
 | :--- | :--- | :--- | :--- | :--- |
 | **Tier 1** | YAML Frontmatter (`name`, `description`) | Session Startup (Catalog) | `description <= 1,024` chars (`~35–50` tokens) | High-precision routing: tells the agent *what* the skill does, *when* to activate it, and *when not* to activate it. |
 | **Tier 2** | `SKILL.md` Markdown Body | On-Demand (`view_file` / `Read` when activated) | `< 500` lines (`<= 5,000` tokens) | Step-by-step procedural instructions, execution gates, and output contracts. |
-| **Tier 3** | `scripts/*.py` & `references/*-edge-cases.md` | Lazy Execution / Lazy Audit | Unlimited for scripts; `<= 150` lines (`<= 10` bullets) for quarantine | Deterministic AST/SMT computation (`scripts/`) and domain failure heuristics (`*-edge-cases.md`). |
+| **Tier 3** | `scripts/*.py` & sibling `*-edge-cases.md` | Lazy Execution / Lazy Audit | Unlimited for scripts; `<= 150` lines (`<= 10` bullets) for quarantine | Deterministic AST/SMT computation (`scripts/`) and domain failure heuristics (sibling `*-edge-cases.md`). |
 
 ---
 

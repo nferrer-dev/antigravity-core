@@ -12,9 +12,9 @@ All C++ code must adhere to the Google C++ Style Guide.
 - **Citation**: [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html)
 
 ## 2. The Mechanical Enforcer (Linter)
-Do not manually guess style violations. You must rely on automated tooling to enforce the baseline standards.
-- **Command**: Via the Bash tool, run `clang-format -n <file_path>`.
-- *Note: If the linter is not installed in the environment, you are authorized to install it or flag it to the user.*
+Do not manually guess style violations. Rely on automated tooling to enforce the baseline standards, and verify the parent's Bounded Pre-Flight Gate output rather than executing shell commands or creating temporary virtual environments.
+- **Expected Linters**: Verify pre-flight output from `clang-format -n <file_path>`.
+- *Note: As a read-only Stage 4 auditor, do not install linters or spawn virtual environments; if required gate output is missing, flag it in your review so the parent runs the pre-flight gate.*
 
 ## 3. Quarantined Edge Cases & SkillOpt Protocol
 1. Read companion [style-cpp-edge-cases.md](./style-cpp-edge-cases.md) via `Read` and verify the localized diff against all recorded heuristics.

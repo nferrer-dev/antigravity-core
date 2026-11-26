@@ -27,23 +27,22 @@ def _load_module(mod_name, path):
     return mod
 
 
-def _valid_stage3_receipt():
+def _valid_rubric_receipt(stage=3, role="System Architect", evidence=("src/a.py:1-5", "src/b.py:1-5", "src/c.py:1-5")):
     return "\n".join(
         [
-            "# Stage 3 Receipt",
+            f"# Stage {stage} Receipt",
             "<RUBRIC_SCORE>",
             json.dumps(
                 {
-                    "stage": 3,
-                    "role": "System Architect",
+                    "stage": stage,
+                    "role": role,
                     "verdict": "APPROVE",
                     "min_score": 3,
                     "total_score": 9,
                     "threshold": 7,
                     "criteria": [
-                        {"id": "c1", "evidence": "src/a.py:1-5", "score": 3},
-                        {"id": "c2", "evidence": "src/b.py:1-5", "score": 3},
-                        {"id": "c3", "evidence": "src/c.py:1-5", "score": 3},
+                        {"id": f"c{idx}", "evidence": ev, "score": 3}
+                        for idx, ev in enumerate(evidence, start=1)
                     ],
                 }
             ),
@@ -52,6 +51,10 @@ def _valid_stage3_receipt():
             "",
         ]
     )
+
+
+def _valid_stage3_receipt():
+    return _valid_rubric_receipt()
 
 
 def _compute_mccabe(node):
@@ -847,7 +850,11 @@ class AutonomousFactoryTest(unittest.TestCase):
                     prompt, schema=None, role="", type_name="self", workspace="inherit", model="inherit"
                 ):
                     if type_name == "stage4-code-auditor":
-                        return _valid_stage3_receipt().replace('"stage": 3', '"stage": 4')
+                        return _valid_rubric_receipt(
+                            stage=4,
+                            role="Python Style Expert",
+                            evidence=("src/app.py:1-2", "tests/test_app.py:1-5", "src/mod1.py:1-2"),
+                        )
                     tid = "t2" if "Task t2:" in prompt else "t1"
                     pf = p2 if tid == "t2" else p1
                     w_sc = scratch / f"w_{tid}"
@@ -883,6 +890,13 @@ class AutonomousFactoryTest(unittest.TestCase):
         self.assertEqual(st_ok["run"]["status"], "COMPLETED")
         self.assertTrue(mod1_ok)
         self.assertFalse(rebase_ok)
+        self.assertEqual(
+            {row["layer_name"] for row in st_ok["qc_layers"]},
+            {
+                "L1_brc_taint", "L2_patch_firewall", "L3_static_lint",
+                "L4_tdd_integrity", "L7_wave_integration", "L8_stage4_audit",
+            },
+        )
 
         st_fail, mod1_fail, rebase_fail = _run_case(True)
         self.assertNotEqual(st_fail["run"]["status"], "COMPLETED")
@@ -1057,7 +1071,11 @@ class AutonomousFactoryTest(unittest.TestCase):
                     prompt, schema=None, role="", type_name="self", workspace="inherit", model="inherit"
                 ):
                     if type_name == "stage4-code-auditor":
-                        return _valid_stage3_receipt().replace('"stage": 3', '"stage": 4')
+                        return _valid_rubric_receipt(
+                            stage=4,
+                            role="Python Style Expert",
+                            evidence=("backend/app.py:1-2", "frontend/app.py:1-2", "backend/tests/test_be.py:1-5"),
+                        )
                     w_sc = scratch / "w_t1"
                     w_sc.mkdir(exist_ok=True)
                     return {

@@ -418,7 +418,7 @@ class Wave2HooksAndAdaptersTests(unittest.TestCase):
             self.assertEqual(live_out["dcg_status"], "ok", live_out)
             self.assertNotIn("settings.json", live_ok.stdout + live_ok.stderr)
 
-            bad_cmd = " ".join(["git", "cl" + "ean", "-f" + "d"])
+            bad_cmd = " ".join(["git", "branch", "-D", "feat"])
             bad_pay = json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": bad_cmd}}})
             live_deny = _run_py_s(ag_guard, ("--harness", "antigravity", "--json"), bad_pay)
             self.assertEqual(live_deny.returncode, 0, live_deny.stderr)

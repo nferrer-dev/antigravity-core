@@ -1000,7 +1000,7 @@ def scan_skill_security(text, label):
 
 
 def verify_telemetry_chain(text, label):
-    """Verify rolling SHA-256 hash chain on telemetry lines containing [chain:<8hex>]."""
+    """Verify rolling SHA-256 hash chain on telemetry trace lines."""
     violations = []
     prev_chain = "00000000"
     for line_no, raw_line in enumerate((text or "").splitlines(), start=1):
@@ -1009,6 +1009,11 @@ def verify_telemetry_chain(text, label):
             continue
         match = TELEMETRY_CHAIN_RE.match(stripped)
         if not match:
+            if stripped.startswith("- ["):
+                violations.append(
+                    "%s: line %d telemetry trace line missing [chain:<8hex>] tag"
+                    % (label, line_no)
+                )
             continue
         body, claimed = match.group(1), match.group(2).lower()
         digest = hashlib.sha256(("%s|%s" % (prev_chain, body)).encode("utf-8")).hexdigest()[:8]

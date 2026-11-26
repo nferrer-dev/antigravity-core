@@ -239,7 +239,7 @@ async def _run_single_task(task: dict, profile_path: str) -> dict:
 
 
 def _record_local_qc(tid: str, wave_idx: int) -> None:
-    for lyr in ("L1_brc_taint", "L2_patch_firewall", "L3_static_lint", "L4_tdd_integrity"):
+    for lyr in ("L1_brc_taint", "L2_patch_firewall", "L4_tdd_integrity"):
         _cli(
             "record-qc", "--db", DB_PATH, "--run-id", RUN_ID,
             "--task-id", tid, "--wave-idx", str(wave_idx),
@@ -276,13 +276,14 @@ def _wave_allows_refactor(batch: list[dict]) -> int:
     return 1 if all(int(t.get("allow_test_refactor", 0)) == 1 for t in batch) else 0
 
 
-def _record_wave_l7(batch: list[dict], wave_idx: int) -> None:
+def _record_wave_layers(batch: list[dict], wave_idx: int, layers: tuple[str, ...]) -> None:
     for t in batch:
-        _cli(
-            "record-qc", "--db", DB_PATH, "--run-id", RUN_ID,
-            "--task-id", t["task_id"], "--wave-idx", str(wave_idx),
-            "--layer", "L7_wave_integration", "--status", "PASS", "--exit-code", "0", "--detail", "ok",
-        )
+        for lyr in layers:
+            _cli(
+                "record-qc", "--db", DB_PATH, "--run-id", RUN_ID,
+                "--task-id", t["task_id"], "--wave-idx", str(wave_idx),
+                "--layer", lyr, "--status", "PASS", "--exit-code", "0", "--detail", "ok",
+            )
 
 
 def _eval_wave_regression(
@@ -302,7 +303,7 @@ def _eval_wave_regression(
     )
     if not ev.get("passed"):
         raise RuntimeError(f"baseline regression: {ev.get('reasons')}")
-    _record_wave_l7(batch, wave_idx)
+    _record_wave_layers(batch, wave_idx, ("L3_static_lint", "L7_wave_integration"))
 
 
 def _audit_text(res: object) -> str:
@@ -324,7 +325,10 @@ async def _run_wave_l8_audit(batch: list[dict], wave_idx: int, repo_root: str, s
         workspace="inherit",
     )
     audit_md.write_text(_audit_text(res), encoding="utf-8")
-    gate_proc = subprocess.run([sys.executable, RUBRIC_CLI, str(audit_md)], capture_output=True, text=True, check=False)
+    gate_proc = subprocess.run(
+        [sys.executable, RUBRIC_CLI, "--repo-root", repo_root, str(audit_md)],
+        capture_output=True, text=True, check=False,
+    )
     if gate_proc.returncode != 0:
         raise RuntimeError(f"L8 rubric gate failed: {gate_proc.stderr.strip() or gate_proc.stdout.strip()}")
     gate = json.loads(gate_proc.stdout)

@@ -88,8 +88,10 @@ partial file corruption.
 - **Deterministic Bill of Materials (`generate_integrity_manifest`)**:
   [`package_plugin.py`](../../.agents/scripts/package_plugin.py) computes the
   SHA-256 digest and exact byte length of every file in the output bundle
-  (`plugin.json`, `README.md`, `rules/AGENTS.md`, `hooks.json`, `hooks/*.py`,
-  `hooks/*.ps1`, `harness_core/`, `scripts/secret_scan.py`, `scripts/mcp_keyring_launcher.py`,
+  (`plugin.json`, `README.md`, `rules/AGENTS.md`, `hooks.json`,
+  `hooks/ag_guard.py`, `hooks/telemetry_append.py`, `hooks/turn_style_hook.py`,
+  `hooks/*.ps1`, `harness_core/`, `scripts/secret_scan.py`,
+  `scripts/mcp_keyring_launcher.py`, `scripts/prompt_injection_scan.py`,
   `mcp_config.json`, `agents/*.md`, and all `skills/`) and writes
   `integrity_manifest.json`.
 - **Standalone Verification (`--verify-dir`)**: Running
@@ -111,8 +113,8 @@ synchronizes **Google Antigravity (`~/.gemini/config`)**, **Claude Code
 | :--- | :--- | :--- |
 | **`~/.gemini/config/AGENTS.md` & `~/.claude/CLAUDE.md`** | Byte-identical UTF-8 LF copy of `.agents/AGENTS.md` and `CLAUDE.md`. | Timestamped backup prior to overwrite; `check_control_bytes` validation. |
 | **`~/.gemini/config/skills` & `~/.claude/skills/<name>`** | Directory junction (`_winapi.CreateJunction`) to `.agents/skills` and per-skill junctions to `.claude/skills/<name>`. | Uses `os.path.lexists` before `_winapi.CreateJunction` to prevent `WinError 183` on repeated `--apply` runs while preserving user-created custom skills. |
-| **`~/.claude/rules/*.md`, `agents/*.md`, `hooks/*.py`, `harness_core/`** | Per-file canonical sync with path-variable rewriting (`$CLAUDE_PROJECT_DIR/.claude/hooks` -> `~/.claude/hooks`) and unconditional `harness_core/` vendoring. | Preserves unmanaged user agents/rules in `~/.claude/`. |
-| **`~/.claude/settings.json`** | Structural JSON hook upsert across `PreToolUse`, `Stop`, and `SubagentStop`. | Preserves all user top-level settings (`skipWorkflowUsageWarning`, etc.) and deduplicates hook entries by script basename. |
+| **`~/.claude/rules/*.md`, `output-styles/plain-direct.md`, `agents/*.md`, `hooks/*.py`, `scripts/prompt_injection_scan.py`, `harness_core/`** | Per-file canonical sync with path-variable rewriting (`$CLAUDE_PROJECT_DIR/.claude/hooks` -> `~/.claude/hooks`), `hooks/turn_style_hook.py`, `output-styles/plain-direct.md`, and unconditional `harness_core/` vendoring. | Preserves unmanaged user agents/rules in `~/.claude/`. |
+| **`~/.claude/settings.json`** | Structural JSON hook upsert across `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`, and `SubagentStop`, plus default `"outputStyle": "Plain Direct"`. | Preserves all user top-level settings (`skipWorkflowUsageWarning`, etc.) and deduplicates hook entries by script basename. |
 | **`~/.claude.json` (`mcpServers`)** | Non-destructive key-level upsert (`check_or_sync_claude_mcp`) for `code-graph-context` and `rea`. | Preserves existing user MCP servers (`http` or `stdio`) and scans only managed core entries for credential leaks. |
 
 ---

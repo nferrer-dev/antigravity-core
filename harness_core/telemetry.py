@@ -107,10 +107,13 @@ def _normalized_excerpt(raw_text: str) -> str:
 
 def _already_recorded(last_line: str, conv_id: str, tags_csv: str, excerpt: str) -> bool:
     """Return True if last telemetry line already records identical conv_id, tags, and excerpt."""
-    if not last_line:
+    stripped = last_line.strip()
+    if not stripped:
         return False
+    match = _CHAIN_LINE_RE.match(stripped)
+    body = match.group(1).rstrip() if match else stripped
     sig = f"| {conv_id} | {tags_csv} | {excerpt}"
-    return sig in last_line
+    return body.endswith(sig)
 
 
 def append_telemetry_record(

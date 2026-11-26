@@ -152,7 +152,17 @@ _SHELL_RULES: tuple[tuple[str, str, str, str], ...] = (
         "Blocked destructive infrastructure/registry command",
     ),
 )
-_SAFE_RM_CACHE_PAT = r"(?i)(?:scratch[/\\]|node_modules|build[/\\])"
+_RM_VERBS = frozenset({"rm", "remove-item", "del", "rmdir"})
+_SAFE_RM_DIRS = frozenset({"scratch", "node_modules", "build"})
+_CMD_RM_FLAGS = frozenset({"/s", "/q", "/f", "/p", "/a"})
+_PS_PATH_VAL_PAT = r"(?i)^-(?:literal)?path[:=](.*)$"
+_PKG_MANIFEST_PAT = r"(?i)(?:^|[\\/])(?:pyproject\.toml|setup\.cfg|tox\.ini)$"
+_PARTIAL_EDIT_TOOLS = frozenset({
+    "edit_file", "replace_file_content", "multi_replace_file_content",
+    "Edit", "MultiEdit", "apply_patch",
+})
+_SECTION_HEADER_PAT = r"\A(?:[ \t]*(?:#[^\r\n]*)?\r?\n)*[ \t]*\["
+_PROTECTED_PUSH_REF_PAT = r"(?:^|[:/])(?:main|master)$"
 
 
 def _find_script_in_parents(rel_candidates: tuple[str, ...]):
@@ -426,6 +436,132 @@ def _is_mutating_file_tool(ctx: dict) -> bool:
     return ctx["tool"] in _MUTATE_TOOLS or ctx["has_v4a"]
 
 
+def _v4a_signed_lines(hunk_lines: list[str], prefix: str) -> list[str]:
+    """Extract added (+) or removed (-) lines from one V4A hunk."""
+    skip = prefix * 3
+    return [ln[1:] for ln in hunk_lines if ln.startswith(prefix) and not ln.startswith(skip)]
+
+
+def _v4a_hunk_unheaded(hunk_lines: list[str]) -> bool:
+    """Return True if a V4A hunk adds or deletes lines without a leading section header."""
+    added = _v4a_signed_lines(hunk_lines, "+")
+    removed = _v4a_signed_lines(hunk_lines, "-")
+    if not added and not removed:
+        return False
+    if not added or _rx_search(_SECTION_HEADER_PAT, "\n".join(added)) is None:
+        return True
+    return bool(removed) and _rx_search(_SECTION_HEADER_PAT, "\n".join(removed)) is None
+
+
+def _v4a_file_needs_pkg_ask(op: str, path: str, body_lines: list[str]) -> bool:
+    """Return True if a V4A Update/Delete on pyproject.toml/setup.cfg/tox.ini lacks section headers."""
+    if not _rx_search(_PKG_MANIFEST_PAT, _norm_path(path)):
+        return False
+    if op == "Delete":
+        return True
+    if op != "Update":
+        return False
+    hunks: list[list[str]] = [[]]
+    for ln in body_lines:
+        if ln.startswith("@@"):
+            hunks.append([])
+        else:
+            hunks[-1].append(ln)
+    return any(_v4a_hunk_unheaded(h) for h in hunks)
+
+
+def _v4a_file_blocks(patch_text: str) -> list[tuple[str, str, str]]:
+    """Return list of (op, path, block_text) for each V4A file section."""
+    hdr_pat = _rx(r"(?m)^\*\*\*\s+(Add|Update|Delete)\s+File:\s*(.+)$")
+    matches = list(hdr_pat.finditer(patch_text or ""))
+    out: list[tuple[str, str, str]] = []
+    for idx, m in enumerate(matches):
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(patch_text)
+        out.append((m.group(1), m.group(2).strip(), patch_text[m.end() : end]))
+    return out
+
+
+def _v4a_block_move_targets(block: str) -> list[str]:
+    """Return normalized destination paths declared via '*** Move to:' inside a V4A block."""
+    return [
+        _norm_path(ln.split(":", 1)[1].strip())
+        for ln in block.splitlines()
+        if ln.startswith("*** Move to:") and ":" in ln
+    ]
+
+
+def _v4a_has_unheaded_pkg_hunk(patch_text: str) -> bool:
+    """Inspect each V4A file block and @@ hunk independently for pkg manifest partial edits."""
+    for op, path, block in _v4a_file_blocks(patch_text):
+        if any(_rx_search(_PKG_MANIFEST_PAT, dst) for dst in _v4a_block_move_targets(block)):
+            return True
+        body = [ln for ln in block.splitlines() if not ln.startswith("*** ")]
+        if _v4a_file_needs_pkg_ask(op, path, body):
+            return True
+    return False
+
+
+def _v4a_raw_patch(ctx: dict) -> str:
+    """Extract raw V4A patch payload from ctx args when present."""
+    args = ctx.get("args")
+    if not isinstance(args, dict):
+        return ""
+    return _first_exact_str(args, "patch", "input", "command")
+
+
+def _v4a_pkg_removed_text(patch_raw: str, norm: str) -> str:
+    """Extract V4A '-' removed lines for blocks affecting pkg manifest norm."""
+    removed: list[str] = []
+    for _, path, block in _v4a_file_blocks(patch_raw):
+        if _norm_path(path) == norm or norm in _v4a_block_move_targets(block):
+            removed.extend(_v4a_signed_lines(block.splitlines(), "-"))
+    return "\n".join(removed)
+
+
+def _pkg_tamper_blob(ctx: dict, norm: str, joined_text: str) -> str:
+    """Combine added and V4A-removed manifest lines for linter-section tamper scanning."""
+    if not ctx["has_v4a"]:
+        return joined_text
+    v4a_del = _v4a_pkg_removed_text(_v4a_raw_patch(ctx), norm)
+    return f"{joined_text}\n{v4a_del}" if v4a_del else joined_text
+
+
+def _texts_lack_leading_header(texts: list[str]) -> bool:
+    """Return True if texts is empty or any replacement lacks a leading [section] header."""
+    if not texts:
+        return True
+    return any(_rx_search(_SECTION_HEADER_PAT, txt) is None for txt in texts)
+
+
+def _is_partial_pkg_manifest_edit(ctx: dict, norm: str) -> bool:
+    """Return True if a partial edit to pyproject.toml/setup.cfg/tox.ini lacks section headers."""
+    if not _rx_search(_PKG_MANIFEST_PAT, norm):
+        return False
+    if ctx["has_v4a"]:
+        patch_raw = _v4a_raw_patch(ctx)
+        if patch_raw:
+            return _v4a_has_unheaded_pkg_hunk(patch_raw)
+    elif ctx["tool"] not in _PARTIAL_EDIT_TOOLS:
+        return False
+    return _texts_lack_leading_header(ctx["texts"])
+
+
+def _check_linter_or_pkg_tamper(
+    ctx: dict, raw: str, norm: str, joined_text: str
+) -> tuple[str, str, str] | None:
+    """Check linter configs and partial-edit package manifests for section/config tampering."""
+    if not _rx_search(_LINTER_TAMPER_PREFILTER_PAT, norm):
+        return None
+    pis = _load_prompt_injection_scan()
+    if pis is not None:
+        tamper = pis.check_config_tamper(raw, _pkg_tamper_blob(ctx, norm, joined_text))
+        if tamper.get("blocked"):
+            return ("deny", "harness-config-self-tampering", tamper["reason"])
+    if _is_partial_pkg_manifest_edit(ctx, norm):
+        return ("force_ask", "harness-config-self-tampering", f"Partial edit to {raw} lacks explicit section header")
+    return None
+
+
 def _check_self_tampering(ctx: dict) -> tuple[str, str, str] | None:
     """Enforce harness-config-self-tampering and linter-config tamper rules."""
     if not _is_mutating_file_tool(ctx):
@@ -435,12 +571,9 @@ def _check_self_tampering(ctx: dict) -> tuple[str, str, str] | None:
         norm = _norm_path(raw)
         if _rx_search(_TAMPER_FILE_PAT, norm) or _rx_search(_TAMPER_DIR_PAT, norm):
             return ("force_ask", "harness-config-self-tampering", f"Harness protection triggered on {raw}")
-        if _rx_search(_LINTER_TAMPER_PREFILTER_PAT, norm):
-            pis = _load_prompt_injection_scan()
-            if pis is not None:
-                tamper = pis.check_config_tamper(raw, joined_text)
-                if tamper.get("blocked"):
-                    return ("deny", "harness-config-self-tampering", tamper["reason"])
+        hit = _check_linter_or_pkg_tamper(ctx, raw, norm, joined_text)
+        if hit is not None:
+            return hit
     return None
 
 
@@ -1499,10 +1632,94 @@ def _is_rm_force(seg: str) -> bool:
     return bool(re.search(r"(?i)\b(?:del|rmdir)\b[^\n]*/s\b", seg))
 
 
+def _find_rm_verb(tokens: list[tuple[str, str, bool]]) -> tuple[int, str]:
+    """Locate delete verb index and normalized verb name in shell tokens."""
+    start = _skip_cmd_prefixes(tokens)
+    for idx in range(start, len(tokens)):
+        base = _cmd_basename(tokens[idx][1])
+        if base in _RM_VERBS:
+            return idx, base
+    return -1, ""
+
+
+def _is_rm_flag(verb: str, val: str) -> bool:
+    """Return True if token val is an rm, Remove-Item, del, or rmdir option flag."""
+    if val.startswith("-"):
+        return True
+    low = val.lower()
+    return verb in ("del", "rmdir") and (low in _CMD_RM_FLAGS or low.startswith("/a:"))
+
+
+def _split_rm_val(verb: str, val: str) -> list[str]:
+    """Split comma-separated Remove-Item targets or return single non-empty target."""
+    if verb == "remove-item":
+        return [p.strip() for p in val.split(",") if p.strip()]
+    return [val] if val.strip() else []
+
+
+def _parse_ps_path_flag(verb: str, val: str) -> tuple[bool, list[str]]:
+    """Return (consume_next, extracted_targets) for Remove-Item -Path/-LiteralPath flags."""
+    if verb != "remove-item":
+        return False, []
+    if val.lower() in ("-path", "-literalpath"):
+        return True, []
+    m = _rx(_PS_PATH_VAL_PAT).match(val)
+    return False, (_split_rm_val(verb, m.group(1)) if m is not None else [])
+
+
+def _handle_rm_option(verb: str, val: str) -> tuple[bool, bool, list[str]]:
+    """Return (handled, consume_next, targets) for non-positional delete options."""
+    if val == "--":
+        return True, False, []
+    consume_next, ps_targets = _parse_ps_path_flag(verb, val)
+    if consume_next or ps_targets:
+        return True, consume_next, ps_targets
+    return _is_rm_flag(verb, val), False, []
+
+
+def _extract_rm_targets(seg: str) -> list[str]:
+    """Extract all positional and -Path/-LiteralPath target paths after delete verb."""
+    tokens = _tokenize_segment(seg)
+    v_idx, verb = _find_rm_verb(tokens)
+    if v_idx < 0:
+        return []
+    targets: list[str] = []
+    after_dd, consume_next = False, False
+    for _, val, _ in tokens[v_idx + 1 :]:
+        if consume_next:
+            targets.extend(_split_rm_val(verb, val))
+            consume_next = False
+            continue
+        if not after_dd:
+            handled, consume_next, opt_targets = _handle_rm_option(verb, val)
+            after_dd = val == "--"
+            if handled:
+                targets.extend(opt_targets)
+                continue
+        targets.extend(_split_rm_val(verb, val))
+    return targets
+
+
+def _is_safe_rm_target(raw: str) -> bool:
+    """Return True iff normalized target cleanly targets scratch, node_modules, or build."""
+    norm = re.sub(r"/+", "/", raw.strip().replace("\\", "/")).rstrip("/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    if not norm or norm.startswith(("/", "~")) or re.search(r"[:$`{}*?\[\]]", norm):
+        return False
+    parts = norm.split("/")
+    if set(parts) & {".", ".."}:
+        return False
+    return parts[0].lower() in _SAFE_RM_DIRS
+
+
 def _check_rm_force(seg: str) -> tuple[str, str, str] | None:
     if not _has_any(seg.lower(), ("rm", "remove-item", "del")):
         return None
-    if _is_rm_force(seg) and not _rx_search(_SAFE_RM_CACHE_PAT, seg):
+    if not _is_rm_force(seg):
+        return None
+    targets = _extract_rm_targets(seg)
+    if not targets or not all(_is_safe_rm_target(t) for t in targets):
         return ("deny", "recursive-force-delete", "Blocked recursive force deletion outside safe cache/scratch")
     return None
 
@@ -1546,8 +1763,24 @@ def _has_git_noverify_flag(subcmd: str, args: list[tuple[str, str, bool]]) -> bo
     return False
 
 
+def _is_short_flag_char(low: str, ch: str) -> bool:
+    """Return True if low is a short single-dash flag cluster containing ch."""
+    return low.startswith("-") and not low.startswith("--") and ch in low[1:]
+
+
 def _is_push_force_flag(low: str) -> bool:
-    return low == "--force" or (low.startswith("-") and not low.startswith("--") and "f" in low[1:])
+    if low in ("--force", "--force-with-lease", "--force-if-includes"):
+        return True
+    if low.startswith("--force-with-lease="):
+        return True
+    return _is_short_flag_char(low, "f")
+
+
+def _is_protected_push_target(low: str) -> bool:
+    if low in ("--all", "--mirror"):
+        return True
+    ref = low[1:] if low.startswith("+") else low
+    return _rx_search(_PROTECTED_PUSH_REF_PAT, ref) is not None
 
 
 def _is_git_force_push(args: list[tuple[str, str, bool]]) -> bool:
@@ -1557,9 +1790,21 @@ def _is_git_force_push(args: list[tuple[str, str, bool]]) -> bool:
         low = val.lower()
         if _is_push_force_flag(low):
             has_force = True
-        elif low in ("--all", "--mirror") or re.search(r"(?:^|[:/])(?:main|master)$", low):
+        elif _is_protected_push_target(low):
             has_target = True
+            if low.startswith("+"):
+                has_force = True
     return has_force and has_target
+
+
+def _has_git_clean_force(args: list[tuple[str, str, bool]]) -> bool:
+    for _, val, _ in args:
+        if val == "--":
+            break
+        low = val.lower()
+        if low == "--force" or _is_short_flag_char(low, "f"):
+            return True
+    return False
 
 
 def _is_git_config_mutation(args: list[tuple[str, str, bool]]) -> bool:
@@ -1585,24 +1830,36 @@ def _check_git_push_commit(subcmd: str, args: list[tuple[str, str, bool]]) -> tu
 
 
 def _check_git_subcmd(subcmd: str, args: list[tuple[str, str, bool]]) -> tuple[str, str, str] | None:
-    """Validate parsed git subcommand and args against reset, push, commit, and config guards."""
-    if subcmd == "reset":
-        if _has_hard_flag(args):
-            return ("deny", "git-reset-hard-protected-branch", "Blocked unconditional git reset --hard")
-        return None
-    if subcmd == "config":
-        if _is_git_config_mutation(args):
-            return ("deny", "git-config-mutation-guard", "Blocked mutating git config command")
-        return None
+    """Validate parsed git subcommand and args against reset, clean, push, commit, and config guards."""
+    checks = (
+        ("reset", _has_hard_flag, "git-reset-hard-protected-branch", "Blocked unconditional git reset --hard"),
+        ("clean", _has_git_clean_force, "recursive-force-delete", "Blocked git clean --force / -f"),
+        ("config", _is_git_config_mutation, "git-config-mutation-guard", "Blocked mutating git config command"),
+    )
+    for target_sub, pred, rule_id, msg in checks:
+        if subcmd == target_sub and pred(args):
+            return ("deny", rule_id, msg)
     return _check_git_push_commit(subcmd, args)
 
 
+def _has_git_clean_config_override(tokens: list[tuple[str, str, bool]], git_idx: int, args_len: int) -> bool:
+    """Return True if global flags before git clean include -c or clean.requireForce overrides."""
+    subcmd_idx = max(git_idx + 1, len(tokens) - args_len - 1)
+    for _, val, _ in tokens[git_idx + 1 : subcmd_idx]:
+        low = val.lower()
+        if val == "-c" or val.startswith("-c") or low.startswith("--config-env") or "clean.requireforce" in low:
+            return True
+    return False
+
+
 def _check_git_tokens(tokens: list[tuple[str, str, bool]]) -> tuple[str, str, str] | None:
-    """Enforce git reset --hard, push --force, git config, and --no-verify rules."""
+    """Enforce git reset --hard, clean -f/-c, push --force, git config, and --no-verify rules."""
     git_idx = _find_git_cmd_index(tokens)
     if git_idx is None:
         return None
     subcmd, args = _parse_git_invocation(tokens, git_idx)
+    if subcmd == "clean" and _has_git_clean_config_override(tokens, git_idx, len(args)):
+        return ("deny", "recursive-force-delete", "Blocked git clean with -c config override")
     return _check_git_subcmd(subcmd, args)
 
 
