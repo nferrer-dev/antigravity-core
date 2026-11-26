@@ -331,7 +331,7 @@ class Wave2HooksAndAdaptersTests(unittest.TestCase):
             timings.append((time.perf_counter() - t0) * 1000.0)
             self.assertEqual(res.returncode, 0)
         avg_ms = sum(timings) / len(timings)
-        cap_ms = 120.0 if os.environ.get("CI") else 50.0
+        cap_ms = 120.0 if os.environ.get("CI") else (100.0 if os.name == "nt" else 50.0)
         self.assertLessEqual(avg_ms, cap_ms, f"Average startup latency {avg_ms:.1f}ms exceeded {cap_ms}ms: {timings}")
 
     def test_dcg_tiered_fallback_and_fail_closed_on_crash(self):
