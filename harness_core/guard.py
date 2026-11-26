@@ -46,13 +46,13 @@ _TAMPER_FILE_PAT = (
     r"plain-direct\.md|\.pre-commit-config\.yaml|mcp_config\.json|\.mcp\.json|plugin\.json|"
     r"AGENTS\.md|CLAUDE\.md|CODEX\.md|config\.toml|antigravity\.rules|agentic_telemetry\.md)$"
 )
-_TAMPER_DIR_PAT = (
-    r"(?i)(?:(?:^|[\\/])harness_core[\\/]|"
-    r"(?:^|[\\/])\.(?:agents|claude|codex)[\\/](?:agents[\\/][^\\/]+\.(?:md|toml)|"
+_HARNESS_SUBTREE_PAT = (
+    r"\.(?:agents|claude|codex)[\\/](?:agents[\\/][^\\/]+\.(?:md|toml)|"
     r"skills[\\/][^\\/]+[\\/]scripts[\\/][^\\/]+\.py|"
     r"scripts[\\/][^\\/]+\.py|rules[\\/][^\\/]+\.md|"
-    r"hooks[\\/][^\\/]+\.(?:py|ps1)|output-styles[\\/][^\\/]+\.md)$)"
+    r"hooks[\\/][^\\/]+\.(?:py|ps1)|output-styles[\\/][^\\/]+\.md)"
 )
+_TAMPER_DIR_PAT = rf"(?i)(?:(?:^|[\\/])harness_core[\\/]|(?:^|[\\/]){_HARNESS_SUBTREE_PAT}$)"
 _LINTER_TAMPER_PREFILTER_PAT = (
     r"(?i)(?:^|[\\/])(?:"
     r"\.(?:eslintrc|prettierrc|flake8|pylintrc|stylelintrc|editorconfig|ruff\.toml|mypy\.ini)(?:\.[^\\/]*)?|"
@@ -107,7 +107,8 @@ _SHELL_TAMPER_OP_PAT = (
     r"telemetry_append\.py|validate_(?:core|tree)\.py|turn_style_hook\.py|plain-direct\.md|"
     r"\.pre-commit-config\.yaml|mcp_config\.json|\.mcp\.json|plugin\.json|AGENTS\.md|CLAUDE\.md|"
     r"CODEX\.md|config\.toml|antigravity\.rules|agentic_telemetry\.md|harness_core[/\\]|"
-    r"\.(?:agents|claude|codex)[\\/](?:scripts[\\/][^\\/]+\.py|rules[\\/][^\\/]+\.md))"
+    + _HARNESS_SUBTREE_PAT
+    + r")"
 )
 _EGRESS_PAT = (
     r"(?i)(?:\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|nc|ncat|ssh|scp|rsync)\b|"
@@ -1565,13 +1566,26 @@ def _read_quoted_step(
     return quote, i + 1
 
 
-def _stops_unquoted_token(ch: str, keep_parens: bool) -> bool:
-    return ch.isspace() or (not keep_parens and ch in (")", "}"))
+def _stops_unquoted_token(ch: str, keep_parens: bool, split_redirs: bool = False) -> bool:
+    if ch.isspace():
+        return True
+    if keep_parens:
+        return False
+    return ch in (")", "}") or (split_redirs and ch in ("<", ">"))
 
 
-def _read_one_token(seg: str, i: int, allow_bs: bool) -> tuple[tuple[str, str, bool], int]:
+def _is_split_redir_at(seg: str, i: int, split_redirs: bool) -> bool:
+    """Return True if seg[i] is a redirection operator outside <( and >(."""
+    if not split_redirs or seg[i] not in ("<", ">"):
+        return False
+    return seg[i : i + 2] not in ("<(", ">(")
+
+
+def _read_one_token(
+    seg: str, i: int, allow_bs: bool, split_redirs: bool = False
+) -> tuple[tuple[str, str, bool], int]:
     """Read one quote-aware token returning ((raw, unquoted, was_quoted), next_idx)."""
-    if seg[i] in ("(", ")", "{", "}"):
+    if seg[i] in ("(", ")", "{", "}") or _is_split_redir_at(seg, i, split_redirs):
         return (seg[i], seg[i], False), i + 1
     start, n = i, len(seg)
     keep_parens = seg[i : i + 2] in ("$(", "<(", ">(", "${")
@@ -1583,7 +1597,7 @@ def _read_one_token(seg: str, i: int, allow_bs: bool) -> tuple[tuple[str, str, b
         if quote is not None:
             quote, i = _read_quoted_step(seg, i, quote, buf, allow_bs)
             continue
-        if _stops_unquoted_token(ch, keep_parens):
+        if _stops_unquoted_token(ch, keep_parens, split_redirs):
             break
         if ch in ("'", '"'):
             quote, was_quoted = ch, True
@@ -1716,19 +1730,90 @@ def _strip_carets_outside_quotes(text: str) -> str:
     return "".join(out)
 
 
+_UNSPLICE_SAFE_VAL_PAT = r"^[A-Za-z0-9_./:\\-]+$"
+_B64_UNSPLICE_PAT = r"^(?:-[eE][A-Za-z]*=)?[A-Za-z0-9+/]{8,}={0,2}$"
+_MSG_FLAG_PAT = r"(?i)^(?:-[a-z]*m|--message)$"
+
+
+def _is_single_uniform_quote(raw_tok: str, unq_val: str) -> bool:
+    """Return True if raw_tok is wrapped in a single outer quote pair matching unq_val."""
+    return (
+        len(raw_tok) >= 2
+        and raw_tok[0] in ("'", '"')
+        and raw_tok[-1] == raw_tok[0]
+        and raw_tok[1:-1] == unq_val
+    )
+
+
+def _is_unsplice_b64(unq_val: str, prev_val: str, search_only: bool) -> bool:
+    """Return True if unq_val is a split-quoted -e/-enc base64 payload in a non-search segment."""
+    if search_only:
+        return False
+    if not (prev_val.lower().startswith("-e") or unq_val.lower().startswith("-e")):
+        return False
+    return _rx(_B64_UNSPLICE_PAT).fullmatch(unq_val) is not None
+
+
+def _is_eligible_split_tok(raw_tok: str, unq_val: str, was_quoted: bool) -> bool:
+    """Return True if raw_tok is balanced, unescaped, and not a single outer quote pair."""
+    if not was_quoted or '\\"' in raw_tok or "\\'" in raw_tok:
+        return False
+    return _quotes_balanced_no_bs(raw_tok) and not _is_single_uniform_quote(raw_tok, unq_val)
+
+
+def _should_unsplice_tok(
+    tok: tuple[str, str, bool],
+    prev_val: str,
+    git_msg_ctx: bool,
+    search_only: bool,
+) -> bool:
+    """Return True if tok is a balanced split-quoted verb/flag/path or -e base64 outside git -m."""
+    raw_tok, unq_val, was_quoted = tok
+    if not _is_eligible_split_tok(raw_tok, unq_val, was_quoted):
+        return False
+    if git_msg_ctx and _rx(_MSG_FLAG_PAT).fullmatch(prev_val) is not None:
+        return False
+    if unq_val and _rx(_UNSPLICE_SAFE_VAL_PAT).fullmatch(unq_val) is not None:
+        return True
+    return _is_unsplice_b64(unq_val, prev_val, search_only)
+
+
+def _unsplice_split_quoted_tokens(
+    text: str, git_msg_ctx: bool = False, search_only: bool = False
+) -> str:
+    """Collapse balanced alternating or mixed split-quote tokens into unquoted forms."""
+    use_bs = not _quotes_balanced_no_bs(text)
+    out: list[str] = []
+    prev_val = ""
+    i, n = 0, len(text)
+    while i < n:
+        ws_start = i
+        while i < n and text[i].isspace():
+            i += 1
+        if i > ws_start:
+            out.append(text[ws_start:i])
+        if i < n:
+            tok, i = _read_one_token(text, i, use_bs, split_redirs=True)
+            out.append(tok[1] if _should_unsplice_tok(tok, prev_val, git_msg_ctx, search_only) else tok[0])
+            prev_val = tok[1]
+    return "".join(out)
+
+
 def _deobfuscate_shell(
     cmd: str, tokens: list[tuple[str, str, bool]] | None = None
 ) -> tuple[str, bool, str]:
     """Normalize backtick/caret/empty-quote/split-quote obfuscation and unwrap quoted verbs/flags."""
-    if '"' not in cmd and "'" not in cmd and "`" not in cmd and "^" not in cmd:
+    if not _has_any(cmd, ('"', "'", "`", "^")):
         return cmd, False, cmd
     toks = _tokenize_segment(cmd) if tokens is None else tokens
+    search_only = _is_search_only_tokens(toks)
     deob = re.sub(r'""|\'\'', "", cmd)
-    if _is_search_only_tokens(toks):
+    if search_only:
         deob = _strip_carets_outside_quotes(deob)
     else:
         deob = deob.replace("`", "").replace("^", "")
     deob = _rx(_QUOTE_SPLIT_PAT).sub(lambda m: m.group(2) or m.group(4) or "", deob)
+    deob = _unsplice_split_quoted_tokens(deob, git_msg_ctx=_is_git_msg_cmd(toks), search_only=search_only)
     return deob, (deob != cmd), _unwrap_standalone_qcmds(deob)
 
 
@@ -1745,6 +1830,15 @@ def _find_git_cmd_index(tokens: list[tuple[str, str, bool]]) -> int | None:
     return None
 
 
+def _is_git_msg_cmd(toks: list[tuple[str, str, bool]]) -> bool:
+    """Return True if segment invokes git commit, tag, notes, or merge."""
+    git_idx = _find_git_cmd_index(toks)
+    if git_idx is None:
+        return False
+    subcmd, _ = _parse_git_invocation(toks, git_idx)
+    return subcmd in _GIT_MSG_SUBCMDS
+
+
 def _mask_git_msg_cb(match: re.Match[str]) -> str:
     lit = match.group(2)
     if lit.startswith('"') and ("$(" in lit or "${" in lit):
@@ -1757,11 +1851,7 @@ def _mask_git_msg_literals(seg: str, tokens: list[tuple[str, str, bool]] | None 
     if "-" not in seg or "git" not in seg.lower():
         return seg
     toks = _tokenize_segment(seg) if tokens is None else tokens
-    git_idx = _find_git_cmd_index(toks)
-    if git_idx is None:
-        return seg
-    subcmd, _ = _parse_git_invocation(toks, git_idx)
-    if subcmd not in _GIT_MSG_SUBCMDS:
+    if not _is_git_msg_cmd(toks):
         return seg
     pat = r'(?i)(?<![A-Za-z0-9_-])(-[a-z]*m|--message)(?:=|\s*)("[^"]*"|\'[^\']*\')'
     return re.sub(pat, _mask_git_msg_cb, seg)

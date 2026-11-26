@@ -162,7 +162,7 @@ PKG_CONFIG_MANIFEST_RE = re.compile(r"(?i)(?:^|[\\/])(?:pyproject\.toml|setup\.c
 _LINTER_RE_NAMES = "|".join(_LINTER_TOOL_SUBTREES)
 PKG_LINTER_SECTION_RE = re.compile(
     r"(?i)\[\s*(?:['\"]?tool['\"]?\s*\.\s*['\"]?(?:" + _LINTER_RE_NAMES + r")['\"]?|"
-    r"tool\s*:\s*(?:" + _LINTER_RE_NAMES + r")|pylint|flake8|basedpyright|pyright|deptry|vulture)\b"
+    r"tool\s*:\s*(?:" + _LINTER_RE_NAMES + r")|(?:" + _LINTER_RE_NAMES + r"))\b"
 )
 _TOOL_DOTTED_LINTER_RE = re.compile(r"(?im)^\s*(?:" + _LINTER_RE_NAMES + r")\s*\.")
 _BARE_TOOL_SECTION_RE = re.compile(r"(?im)^\s*\[\s*['\"]?tool['\"]?\s*\]")

