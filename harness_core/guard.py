@@ -1083,12 +1083,31 @@ def _check_schedule_rule(ctx: dict) -> tuple[str, str, str] | None:
     return None
 
 
+_SUBAGENT_META_KEYS = ("Description", "description", "Role", "role", "Name", "name")
+
+
 def _extract_subagent_fields(args: dict) -> tuple[str, str, str]:
     """Extract (prompt, role, agent_type) across Antigravity, Claude, and Codex subagent calls."""
     prompt = _first_exact_str(args, *_SUBAGENT_PROMPT_KEYS)
-    role = _first_str(args, "Role", "role", "description", "Name", "name", "agent_type")
+    role = _first_str(args, "Role", "role", "Description", "description", "Name", "name", "agent_type")
     st_type = _first_str(args, "TypeName", "subagent_type", "agent_type")
     return prompt, role, st_type
+
+
+def _collect_entry_meta_strs(entry: dict, parent_args: dict) -> list[str]:
+    """Collect unique non-empty description, role, and name strings from entry and parent_args."""
+    vals = _collect_str_args(entry, _SUBAGENT_META_KEYS, strip_vals=True)
+    if parent_args is not entry:
+        vals.extend(_collect_str_args(parent_args, _SUBAGENT_META_KEYS, strip_vals=True))
+    return list(dict.fromkeys(vals))
+
+
+def _matches_readonly_meta(role: str, meta_vals: list[str]) -> bool:
+    """Return True if role or any description/role/name field names a read-only role."""
+    for candidate in (role, *meta_vals):
+        if candidate and _rx_search(_LEAST_PRIV_ROLE_PAT, candidate):
+            return True
+    return False
 
 
 def _iter_subagent_entries(args: dict) -> list[dict]:
@@ -1113,8 +1132,7 @@ def _check_workflow_script_path(ctx: dict) -> tuple[str, str, str] | None:
 
 
 def _is_readonly_entry(tool: str, entry: dict, parent_args: dict, role: str, st_type: str, prompt: str) -> bool:
-    desc = _first_str(entry, "Description") or _first_str(parent_args, "Description")
-    if _rx_search(_LEAST_PRIV_ROLE_PAT, role) or _rx_search(_LEAST_PRIV_ROLE_PAT, desc):
+    if _matches_readonly_meta(role, _collect_entry_meta_strs(entry, parent_args)):
         return True
     if tool == "swarm" and _rx_search(_LEAST_PRIV_ROLE_PAT, prompt):
         return True
@@ -1156,11 +1174,19 @@ def _check_subagent_stage1_and_priv(
 def _check_one_subagent_entry(ctx: dict, entry: dict, is_tainted: bool) -> tuple[str, str, str] | None:
     prompt, role, st_type = _extract_subagent_fields(entry)
     if len(prompt.splitlines()) > 200:
-        return ("deny", "subagent-mvc-prompt-cap", f"Payload exceeds 200-line MVC cap ({len(prompt.splitlines())} lines)")
-    desc = _first_str(entry, "Description") or _first_str(ctx["args"], "Description")
-    combined = f"{prompt}\n{desc}"
+        return (
+            "deny",
+            "subagent-mvc-prompt-cap",
+            f"Payload exceeds 200-line MVC cap ({len(prompt.splitlines())} lines)",
+        )
+    meta_vals = _collect_entry_meta_strs(entry, ctx["args"])
+    combined = "\n".join(filter(None, (prompt, *meta_vals)))
     if _has_prompt_injection(combined) or _rx_search(_INLINE_SECRET_PAT, combined):
-        return ("deny", "subagent-message-injection-guard", "Blocked prompt injection or secret inside subagent/message payload")
+        return (
+            "deny",
+            "subagent-message-injection-guard",
+            "Blocked prompt injection or secret inside subagent/message payload",
+        )
     return _check_subagent_stage1_and_priv(ctx, entry, prompt, role, st_type, is_tainted)
 
 

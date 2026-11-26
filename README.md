@@ -246,17 +246,24 @@ python .agents/scripts/sync_global_config.py --apply
 python .agents/scripts/sync_global_config.py --check
 ```
 
-### 3. Workspace Submodule Mode (`.agents`)
+### 3. Workspace Submodule Mode (`vendor/antigravity-core` -> `.agents`)
 
-To vendor these protocols into a specific project workspace:
+Mount the repository under a vendor path (never directly at `.agents`, which
+nests files under `.agents/.agents/`), then materialize a flat `.agents/`
+workspace installation:
 
 ```bash
-git submodule add https://github.com/nferrer-dev/antigravity-core.git .agents
+git submodule add https://github.com/nferrer-dev/antigravity-core.git vendor/antigravity-core
+python vendor/antigravity-core/.agents/scripts/package_plugin.py --output-dir .agents --enable
 ```
 
-Antigravity automatically discovers `.agents/AGENTS.md`, `.agents/rules/`,
-`.agents/skills/`, `.agents/agents/`, and `.agents/hooks.json` when
-operating in the workspace.
+`package_plugin.py --output-dir .agents --enable` populates `.agents/` with
+`rules/AGENTS.md`, `.agents/rules/*.md`, `.agents/skills/`, `.agents/agents/`,
+`.agents/hooks.json`, `.agents/scripts/`, and `.agents/harness_core/` without
+nesting `.agents/.agents/`. Alternatively, copy `.agents/` and `harness_core/`
+directly into the target project root so Antigravity discovers
+`.agents/AGENTS.md`, `.agents/rules/`, `.agents/skills/`, `.agents/agents/`, and
+`.agents/hooks.json` directly.
 
 ---
 

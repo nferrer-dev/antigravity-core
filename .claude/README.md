@@ -14,20 +14,32 @@ NEVER modify anything under the peer Antigravity harness tree, the peer OpenAI C
 
 ## Adopting in Another Project
 
-Copy (or junction, to track updates from this repo) three things into the target repository root:
+Copy four paths into the target repository root for a project-local setup:
 
 1. `CLAUDE.md`
 2. `.claude\` (this directory)
-3. `.mcp.json`
+3. `harness_core\` (shared Python guard, telemetry, and validation modules)
+4. `.mcp.json`
 
-Junction example (PowerShell, from the target repo root):
+`.claude/hooks/ag_guard.py` and the `.claude/skills/*/scripts/*.py` shims
+import shared modules from `harness_core\` at runtime and fail closed if
+`harness_core\` is omitted.
+
+Example copy (PowerShell, from the target repo root):
 
 ```powershell
-New-Item -ItemType Junction -Path .claude -Target C:\Projects\antigravity-core\.claude
-Copy-Item C:\Projects\antigravity-core\CLAUDE.md, C:\Projects\antigravity-core\.mcp.json .
+$src = "C:\Projects\antigravity-core"
+Copy-Item "$src\CLAUDE.md", "$src\.mcp.json" .
+Copy-Item -Recurse "$src\.claude", "$src\harness_core" .
 ```
 
-Then run the `harness-scaffold` skill in the target repo to create `tests/`, the `run_tests` scripts, and the telemetry artifact.
+Do NOT junction or symlink `.claude\`: `.claude/tests/validate_tree.py` (`INV-9`)
+enforces root-anchor integrity and rejects junction deployments. Prefer copying
+the four paths above for project-local installs, or run the repository's global
+sync tool (`sync_global_config.py --apply`) for user-level global setup.
+
+Then run the `harness-scaffold` skill in the target repo to create `tests/`, the
+`run_tests` scripts, and the telemetry artifact.
 
 ## Optional MCP Server: chiasmus
 
