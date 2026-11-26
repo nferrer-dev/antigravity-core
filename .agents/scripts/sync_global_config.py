@@ -1488,6 +1488,14 @@ def _build_agents_sync_pairs(repo_root, global_config_dir):
             repo_root / ".agents" / "scripts" / "prompt_injection_scan.py",
             global_config_dir / "scripts" / "prompt_injection_scan.py",
         ),
+        (
+            repo_root / ".agents" / "scripts" / "secret_scan.py",
+            global_config_dir / "scripts" / "secret_scan.py",
+        ),
+        (
+            repo_root / ".agents" / "scripts" / "mcp_keyring_launcher.py",
+            global_config_dir / "scripts" / "mcp_keyring_launcher.py",
+        ),
     ]
     for sub in ("rules", "agents"):
         src_dir = repo_root / ".agents" / sub

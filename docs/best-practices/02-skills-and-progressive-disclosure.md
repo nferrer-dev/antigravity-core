@@ -94,8 +94,10 @@ provides a zero-dependency finite-domain constraint solver and Z3 bridge for
 Stage 0 (`comprehend-problem`):
 
 - **Safe Whitelisted AST Evaluator (`RB-1`)**: Replaces raw `eval()` with a
-  strictly whitelisted `ast.NodeVisitor` (`_SafeExprEvaluator`) supporting
-  boolean/arithmetic operators and `Implies(p, q)` / `Xor(a, b)` / `If(c, t, e)`.
+  strictly whitelisted AST validator and evaluator (`_validate_safe_ast` /
+  `_eval_ast_node`) supporting boolean/arithmetic operators,
+  `And`/`Or`/`Not`/`Implies`/`abs`/`min`/`max`, and Python ternary expressions
+  (`t if c else e`).
 - **Non-Vacuous Invariant Refutation (`RB-1`)**: Verifies `invariants` by
   proving `Constraints + [Not(Invariant)] == UNSAT` (returning
   `"status": "REFUTED"` with a concrete `"counterexample"` if an invariant can
@@ -125,7 +127,7 @@ Grounded in Ouyang et al. ([`arXiv:2410.14684`](https://arxiv.org/abs/2410.14684
    Wang et al. ([`arXiv:2503.15223`](https://arxiv.org/abs/2503.15223)) showed
   that `29.6%` of plausible SWE-bench agent patches introduce unintended
   signature or behavioral drift. Running `structural_graph_polyfill.py --ast-diff <old> <new>`
-  (or `--git-ast-diff`) deterministically reports `added_symbols`,
+  deterministically reports `added_symbols`,
   `removed_symbols`, `signature_changes`, and `import_changes` for the Stage 4
   `Code Health Agent`.
 

@@ -1678,6 +1678,7 @@ def _protected_prefixes() -> tuple[str, ...]:
         "harness_core/",
         f"{ag}hooks/", f"{cl}hooks/", f"{cx}hooks/",
         f"{ag}scripts/", f"{cl}scripts/", f"{cx}scripts/",
+        f"{ag}rules/", f"{cl}rules/", f"{cx}rules/",
         f"{ag}agents/", f"{cl}agents/", f"{cx}agents/",
         f"{ag}skills/", f"{cl}skills/", f"{cx}skills/",
         f"{ag}tests/validate_tree.py", f"{cl}tests/validate_tree.py", f"{cx}tests/validate_tree.py",

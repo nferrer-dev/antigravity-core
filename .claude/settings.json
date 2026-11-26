@@ -3,7 +3,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|PowerShell|Read|read_file|Grep|Glob|Edit|edit_file|Write|write_file|write_to_file|(?:multi_)?replace_file_content|MultiEdit|SendMessage|send_message|Agent|Task|spawn_agent|WebFetch|mcp__.*",
+        "matcher": "Bash|PowerShell|Read|read_file|Grep|Glob|Edit|edit_file|Write|write_file|write_to_file|(?:multi_)?replace_file_content|MultiEdit|NotebookEdit|SendMessage|send_message|Agent|Task|spawn_agent|WebFetch|mcp__.*",
         "hooks": [
           {
             "type": "command",

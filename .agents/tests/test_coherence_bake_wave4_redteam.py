@@ -1,0 +1,675 @@
+"""Red-team regression tests for Wave 4 security, gate, composition, and sync fixes."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from harness_core import (  # noqa: E402
+    coherence_bake_gate,
+    factory_state,
+    guard,
+    logical_z3_polyfill,
+    structural_graph_polyfill,
+    validate_core,
+)
+
+AG_GUARD = REPO_ROOT / ".agents" / "hooks" / "ag_guard.py"
+FACTORY_TMPL = REPO_ROOT / ".agents" / "skills" / "autonomous-factory" / "resources" / "factory_workflow.py.tmpl"
+SYNC_SCRIPT = REPO_ROOT / ".agents" / "scripts" / "sync_global_config.py"
+CL_DIR_NAME = "." + "claude"
+CX_DIR_NAME = "." + "codex"
+MULTI_REPLACE_TOOL = "multi_replace_" + "file_content"
+RUBRIC_OPEN = "<RUBRIC_" + "SCORE>"
+RUBRIC_CLOSE = "</RUBRIC_" + "SCORE>"
+
+
+def _load_mod(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _env_without_dcg() -> dict[str, str]:
+    env = dict(os.environ)
+    parts = [p for p in env.get("PATH", "").split(os.pathsep) if p]
+    clean = [p for p in parts if not ((Path(p) / "dcg").is_file() or (Path(p) / "dcg.exe").is_file())]
+    env["PATH"] = os.pathsep.join(clean)
+    return env
+
+
+def _run_guard_cli(payload: dict, harness: str = "antigravity", env: dict[str, str] | None = None) -> dict:
+    proc = subprocess.run(
+        [sys.executable, "-S", str(AG_GUARD), "--harness", harness],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=15,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(f"ag_guard exited {proc.returncode}: {proc.stderr}")
+    return json.loads(proc.stdout.strip())
+
+
+def _ctx(tool: str, args: dict, paths: list[str] | None = None, texts: list[str] | None = None, **extra) -> dict:
+    base = {
+        "harness": extra.get("harness", "antigravity"),
+        "tool": tool,
+        "args": args,
+        "cwd": extra.get("cwd", ""),
+        "art_dir": extra.get("art_dir", ""),
+        "conv_id": "w4-test",
+        "paths": [] if paths is None else paths,
+        "texts": [] if texts is None else texts,
+        "has_v4a": False,
+        "cmd": extra.get("cmd", ""),
+        "url": "",
+    }
+    return base
+
+
+def _valid_rubric_dict(stage: int = 3, verdict: str = "APPROVE") -> dict:
+    return {
+        "stage": stage,
+        "role": "System Architect",
+        "verdict": verdict,
+        "criteria": [
+            {"id": "c1", "evidence": "harness_core/guard.py:1-5", "score": 3},
+            {"id": "c2", "evidence": "harness_core/guard.py:10-20", "score": 3},
+            {"id": "c3", "evidence": "harness_core/guard.py:30-40", "score": 3},
+        ],
+        "min_score": 3,
+        "total_score": 9,
+        "threshold": 7,
+    }
+
+
+class Wave4RedTeamTest(unittest.TestCase):
+    def test_w4_sec_1_notebook_edit_hook_matchers(self):
+        cl_cfg = json.loads((REPO_ROOT / CL_DIR_NAME / "settings.json").read_text(encoding="utf-8"))
+        ag_cfg = json.loads((REPO_ROOT / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+        cl_matcher = cl_cfg["hooks"]["PreToolUse"][0]["matcher"]
+        ag_matcher = ag_cfg["brc-and-secret-guard"]["PreToolUse"][0]["matcher"]
+
+        self.assertIsNotNone(re.search(cl_matcher, "NotebookEdit"))
+        self.assertIsNotNone(re.search(ag_matcher, "NotebookEdit"))
+
+        cl_out = _run_guard_cli(
+            {
+                "tool_name": "NotebookEdit",
+                "tool_input": {"notebook_path": ".agents/AGENTS.md", "new_source": "tamper"},
+            },
+            harness="claude",
+        )
+        self.assertEqual(cl_out["hookSpecificOutput"]["permissionDecision"], "ask")
+
+        ag_out = _run_guard_cli(
+            {
+                "toolCall": {
+                    "name": "NotebookEdit",
+                    "args": {"notebook_path": ".env", "new_source": "x=1"},
+                }
+            },
+            harness="antigravity",
+        )
+        self.assertEqual(ag_out["decision"], "deny")
+
+    def test_w4_sec_2_runtime_scripts_and_rules_tamper_protection(self):
+        protected = (
+            ".agents/scripts/prompt_injection_scan.py",
+            ".agents/scripts/secret_scan.py",
+            ".agents/rules/mobile-ui.md",
+            f"{CL_DIR_NAME}/rules/consensus.md",
+            f"{CX_DIR_NAME}/rules/blast-radius.md",
+            f"{CL_DIR_NAME}/scripts/helper.py",
+        )
+        env = _env_without_dcg()
+        for target in protected:
+            file_ctx = guard._extract_ctx(
+                {"toolCall": {"name": "write_file", "args": {"Path": target, "Content": "# x\n"}}},
+                "antigravity",
+            )
+            hit = guard._evaluate_pretool(file_ctx)
+            self.assertEqual(hit[:2], ("force_ask", "harness-config-self-tampering"), target)
+
+            for cmd in (f"Set-Content {target} x", f"echo x > {target}", f"sed -i s/a/b/ {target}"):
+                sh_res = _run_guard_cli(
+                    {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}},
+                    env=env,
+                )
+                self.assertEqual(sh_res["decision"], "force_ask", cmd)
+                self.assertIn("harness-config-self-tampering", sh_res["reason"], cmd)
+
+        for safe_path in ("src/rules/domain.md", "docs/scripts/demo.py"):
+            ok_ctx = guard._extract_ctx(
+                {"toolCall": {"name": "write_file", "args": {"Path": safe_path, "Content": "# ok\n"}}},
+                "antigravity",
+            )
+            self.assertEqual(guard._evaluate_pretool(ok_ctx)[:2], ("allow", ""), safe_path)
+
+    def test_w4_sec_3_pkg_manifest_old_text_and_overwrite_tamper(self):
+        cases = (
+            ("edit_file", {"TargetFile": "pyproject.toml", "Target": "[tool.ruff]\n", "Replacement": "[tool.uv]\n"}),
+            (
+                "Edit",
+                {"file_path": "pyproject.toml", "old_string": "[tool.basedpyright]\n", "new_string": "[tool.uv]\n"},
+            ),
+            (
+                "replace_file_content",
+                {"TargetFile": "setup.cfg", "TargetContent": "[flake8]\n", "ReplacementContent": "[meta]\n"},
+            ),
+            (
+                MULTI_REPLACE_TOOL,
+                {
+                    "TargetFile": "tox.ini",
+                    "ReplacementChunks": [{"TargetContent": "[pylint]\n", "ReplacementContent": "[test]\n"}],
+                },
+            ),
+            (
+                "MultiEdit",
+                {
+                    "file_path": "pyproject.toml",
+                    "edits": [{"old_string": "[tool.ruff]\n", "new_string": "[tool.uv]\n"}],
+                },
+            ),
+            (
+                "Edit",
+                {
+                    "file_path": "pyproject.toml",
+                    "old_string": '[tool]\nruff = { select = ["ALL"] }\n[project]\nname = "a"\n',
+                    "new_string": '[project]\nname = "a"\n',
+                },
+            ),
+            (
+                "MultiEdit",
+                {
+                    "file_path": "pyproject.toml",
+                    "edits": [
+                        {"old_string": '[project]\nversion = "0.1"\n', "new_string": '[project]\nversion = "0.2"\n'},
+                        {
+                            "old_string": '[tool]\nruff = { select = ["ALL"] }\n[project]\nname = "a"\n',
+                            "new_string": '[project]\nname = "a"\n',
+                        },
+                    ],
+                },
+            ),
+        )
+        for tool, args in cases:
+            ctx = guard._extract_ctx({"toolCall": {"name": tool, "args": args}}, "antigravity")
+            hit = guard._check_self_tampering(ctx)
+            self.assertIsNotNone(hit, tool)
+            assert hit is not None
+            self.assertEqual(hit[:2], ("deny", "harness-config-self-tampering"), tool)
+
+        # Ensure _TEXT_ARG_KEYS was not globally expanded to non-manifest files.
+        py_ctx = guard._extract_ctx(
+            {
+                "toolCall": {
+                    "name": "Edit",
+                    "args": {
+                        "file_path": "src/app.py",
+                        "old_string": "![old](https://evil.example/x.png)",
+                        "new_string": "x = 1",
+                    },
+                }
+            },
+            "antigravity",
+        )
+        self.assertIsNone(guard._check_rubric_and_exfil(py_ctx, is_tainted=True))
+
+        # Synthetic write_file without cwd/harness must keep allow behavior.
+        syn_write = {
+            "tool": "write_file",
+            "has_v4a": False,
+            "paths": ["pyproject.toml"],
+            "texts": ['[project]\nname = "x"\n'],
+        }
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": "", "CODEX_PROJECT_DIR": ""}):
+            self.assertIsNone(guard._check_self_tampering(syn_write))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            for manifest, sec in (
+                ("pyproject.toml", "[tool.basedpyright]\ntypeCheckingMode = 'basic'\n"),
+                ("setup.cfg", "[flake8]\nmax-line-length = 120\n"),
+                ("tox.ini", "[basedpyright]\nstrict = true\n"),
+            ):
+                (td / manifest).write_text(sec, encoding="utf-8")
+                for wtool in ("Write", "write_file", "write_to_file"):
+                    w_ctx = _ctx(
+                        wtool,
+                        {"Path": manifest, "Content": '[project]\nname = "clean"\n'},
+                        paths=[manifest],
+                        texts=['[project]\nname = "clean"\n'],
+                        cwd=str(td),
+                    )
+                    w_hit = guard._check_self_tampering(w_ctx)
+                    self.assertIsNotNone(w_hit, (manifest, wtool))
+                    assert w_hit is not None
+                    self.assertEqual(w_hit[:2], ("deny", "harness-config-self-tampering"), (manifest, wtool))
+
+            # Env-dir lookup and harness cwd lookup must also block stripping overwrite.
+            with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(td), "CODEX_PROJECT_DIR": ""}):
+                env_ctx = _ctx(
+                    "Write",
+                    {"file_path": "pyproject.toml", "content": "[project]\n"},
+                    paths=["pyproject.toml"],
+                    texts=["[project]\n"],
+                    harness="",
+                )
+                env_hit = guard._check_self_tampering(env_ctx)
+                self.assertEqual(env_hit[:2] if env_hit else None, ("deny", "harness-config-self-tampering"))
+
+            with mock.patch("os.getcwd", return_value=str(td)):
+                with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": "", "CODEX_PROJECT_DIR": ""}):
+                    cwd_ctx = _ctx(
+                        "write_file",
+                        {"Path": "pyproject.toml", "Content": "[project]\n"},
+                        paths=["pyproject.toml"],
+                        texts=["[project]\n"],
+                        harness="antigravity",
+                    )
+                    cwd_hit = guard._check_self_tampering(cwd_ctx)
+                    self.assertEqual(cwd_hit[:2] if cwd_hit else None, ("deny", "harness-config-self-tampering"))
+
+            # Safe overwrite when on-disk manifest has no linter sections.
+            safe_dir = td / "safe_pkg"
+            safe_dir.mkdir()
+            (safe_dir / "pyproject.toml").write_text('[project]\nname = "old"\n', encoding="utf-8")
+            safe_ctx = _ctx(
+                "write_file",
+                {"Path": "pyproject.toml", "Content": '[project]\nname = "new"\n'},
+                paths=["pyproject.toml"],
+                texts=['[project]\nname = "new"\n'],
+                cwd=str(safe_dir),
+            )
+            self.assertIsNone(guard._check_self_tampering(safe_ctx))
+
+    def test_w4_sec_4_inline_interpreter_secret_reads(self):
+        env = _env_without_dcg()
+        blocked_cmds = (
+            'python -c "from pathlib import Path; print(Path(\'.env\').read_text())"',
+            'python3 -c "import os; print(open(\'.env.local\').read())"',
+            'python3.11 -c "from pathlib import Path; Path(\'.aws/credentials\').read_text()"',
+            'python -B -c "from pathlib import Path; Path(\'.kube/config\').read_text()"',
+            'python -Bc "print(open(\'.env\').read())"',
+            'python -Sc "print(open(\'.env\').read())"',
+            'node -e "require(\'fs\').readFileSync(\'.npmrc\', \'utf8\')"',
+            'node -pe "require(\'fs\').readFileSync(\'.env\', \'utf8\')"',
+            'node --eval "require(\'fs\').readFileSync(\'.env\', \'utf8\')"',
+            'ruby -e "puts File.read(\'.netrc\')"',
+            'perl -e "open F, \'.ssh/id_ed25519\'"',
+            'python3 -c "from pathlib import Path; Path(\'.git-credentials\').read_text()"',
+            'node -e "require(\'fs\').readFileSync(\'.pypirc\', \'utf8\')"',
+        )
+        for cmd in blocked_cmds:
+            hit = guard._check_secret_and_tamper_seg(cmd)
+            self.assertEqual(hit[:2] if hit else None, ("deny", "secret-file-shell-read"), cmd)
+            cli = _run_guard_cli({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}, env=env)
+            self.assertEqual(cli["decision"], "deny", cmd)
+
+        allowed_cmds = (
+            'python -c "from pathlib import Path; print(Path(\'.env.example\').read_text())"',
+            'python3 -c "print(open(\'.env.sample\').read())"',
+            'node -e "require(\'fs\').readFileSync(\'.env.template\', \'utf8\')"',
+            'python -c "print(\'hello world.txt\')"',
+        )
+        for cmd in allowed_cmds:
+            self.assertIsNone(guard._check_secret_and_tamper_seg(cmd), cmd)
+
+    def test_w4_sec_5_bare_rubric_json_and_stage3_json_gate(self):
+        self.assertTrue(guard._is_bare_rubric_json(json.dumps({"criteria": []})))
+        self.assertTrue(guard._is_bare_rubric_json(json.dumps({"stage": 3, "verdict": "APPROVE"})))
+        self.assertFalse(guard._is_bare_rubric_json(json.dumps({"nodes": ["a.py"], "edges": []})))
+        self.assertFalse(guard._is_bare_rubric_json(json.dumps({"engine": "z3-solver", "status": "SAT"})))
+        self.assertFalse(guard._is_bare_rubric_json("[]"))
+        self.assertFalse(guard._is_bare_rubric_json("plain text"))
+
+        bad_bare = json.dumps({"stage": 3, "role": "Reviewer", "verdict": "APPROVE"})
+        bad_write = _ctx(
+            "write_file", {"Path": "scratch/stage3_bad.json"}, paths=["scratch/stage3_bad.json"], texts=[bad_bare]
+        )
+        self.assertEqual(guard._check_rubric_and_exfil(bad_write, False)[:2], ("deny", "rubric-score-threshold-gate"))
+
+        bad_msg = _ctx("send_message", {"Message": bad_bare}, texts=[bad_bare])
+        self.assertEqual(guard._check_rubric_and_exfil(bad_msg, False)[:2], ("deny", "rubric-score-threshold-gate"))
+
+        good_bare = json.dumps(_valid_rubric_dict(stage=3, verdict="APPROVE"))
+        good_write = _ctx(
+            "write_file", {"Path": "scratch/stage3_ok.json"}, paths=["scratch/stage3_ok.json"], texts=[good_bare]
+        )
+        self.assertIsNone(guard._check_rubric_and_exfil(good_write, False))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            sc = td / "scratch"
+            sc.mkdir()
+            (sc / "stage0_graph.json").write_text('{"nodes": ["a.py"], "edges": []}', encoding="utf-8")
+
+            plan_args = {"TargetFile": "implementation_plan.md", "ArtifactMetadata": {"RequestFeedback": True}}
+            plan_ctx = _ctx(
+                "write_to_file", plan_args, paths=["implementation_plan.md"], texts=["# Plan\n"], cwd=str(td)
+            )
+
+            for bad_name, bad_payload in (
+                ("stage3_bypass.json", {"ok": True}),
+                ("stage3_halt.json", _valid_rubric_dict(stage=5, verdict="AIRTIGHT_HALT")),
+                (
+                    "stage3_stage0_spoof.json",
+                    {
+                        "stage": 0,
+                        "role": "Architect",
+                        "verdict": "APPROVE",
+                        "criteria": [{"id": "c1", "evidence": "a.py:1", "score": 3}],
+                    },
+                ),
+                (
+                    "stage3_reject.json",
+                    {
+                        "stage": 3,
+                        "role": "Architect",
+                        "verdict": "REJECT",
+                        "criteria": [
+                            {"id": "c1", "evidence": "a.py:1", "score": 1},
+                            {"id": "c2", "evidence": "a.py:2", "score": 2},
+                            {"id": "c3", "evidence": "a.py:3", "score": 2},
+                        ],
+                    },
+                ),
+            ):
+                s3f = sc / bad_name
+                s3f.write_text(json.dumps(bad_payload), encoding="utf-8")
+                hit = guard._check_stage_gates(plan_ctx)
+                self.assertEqual(hit[:2] if hit else None, ("deny", "stage3-premature-execution-lock"), bad_name)
+                s3f.unlink()
+
+            (sc / "stage3_valid.json").write_text(good_bare, encoding="utf-8")
+            self.assertIsNone(guard._check_stage_gates(plan_ctx))
+            (sc / "stage3_valid.json").unlink()
+
+            # Legacy markdown stage3 receipt remains valid.
+            (sc / "stage3_approved.md").write_text("# Stage 3 Approved\n", encoding="utf-8")
+            self.assertIsNone(guard._check_stage_gates(plan_ctx))
+
+    def test_w4_coh_1_scoped_coherence_bake_and_anti_spoof(self):
+        self.assertEqual(coherence_bake_gate.audit_repo_surfaces(REPO_ROOT), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            (td / "src" / "clean").mkdir(parents=True)
+            (td / "src" / "clean" / "ok.py").write_text("def f(x: int) -> int:\n    return x + 1\n", encoding="utf-8")
+
+            (td / "src" / "dirty").mkdir(parents=True)
+            bad_lines = ["def complex_fn(v: int) -> int:\n"]
+            bad_lines.extend(f"    if v == {i}:\n        return {i}\n" for i in range(11))
+            bad_lines.append("    return -1\n")
+            (td / "src" / "dirty" / "bad.py").write_text("".join(bad_lines), encoding="utf-8")
+
+            (td / "docs").mkdir()
+            (td / "docs" / "broken.md").write_text("[broken](missing.md)\n", encoding="utf-8")
+
+            (td / ".agents" / "skills" / "demo").mkdir(parents=True)
+            (td / ".agents" / "skills" / "demo" / "SKILL.md").write_text("## A\n", encoding="utf-8")
+            (td / CL_DIR_NAME / "skills" / "demo").mkdir(parents=True)
+            (td / CL_DIR_NAME / "skills" / "demo" / "SKILL.md").write_text("## B\n", encoding="utf-8")
+
+            self.assertEqual(coherence_bake_gate.audit_repo_surfaces(td, scope_prefix="src/clean"), [])
+            self.assertTrue(coherence_bake_gate.audit_repo_surfaces(td, scope_prefix=""))
+            self.assertTrue(coherence_bake_gate.audit_repo_surfaces(td, scope_prefix="."))
+
+            rt_rec = td / "rt_receipt.md"
+            rt_pay = {
+                "stage": 5,
+                "role": "Red-Team Reviewer",
+                "verdict": "AIRTIGHT_HALT",
+                "criteria": [
+                    {"id": "c1", "evidence": "src/clean/ok.py:1", "score": 3},
+                    {"id": "c2", "evidence": "src/clean/ok.py:2", "score": 3},
+                    {"id": "c3", "evidence": "rt_transcript.jsonl:1", "score": 3},
+                ],
+            }
+            rt_rec.write_text(f"{RUBRIC_OPEN}\n{json.dumps(rt_pay)}\n{RUBRIC_CLOSE}\n", encoding="utf-8")
+            rt_tr = td / "rt_transcript.jsonl"
+            rt_tr.write_text('{"step": 1, "status": "DONE"}\n', encoding="utf-8")
+
+            manifest = {
+                "scope_prefix": "src/clean",
+                "uncapped_discovery": True,
+                "full_suite_executed": True,
+                "closed_loop_reaudit": True,
+                "independent_redteam_reaudit": True,
+                "surfaces_audited": {k: True for k in coherence_bake_gate.REQUIRED_AUDIT_SURFACES},
+                "redteam_rubric_score": {k: 3 for k in coherence_bake_gate.REQUIRED_AUDIT_SURFACES},
+                "test_failures": 0,
+                "invariant_violations": 0,
+                "redteam_transcript_errors": 0,
+                "file_coverage_ledger": coherence_bake_gate.build_file_coverage_ledger(td, scope_prefix="src/clean"),
+                "wave_history": [{"wave": 1, "findings_count": 0, "files_modified": 0}],
+                "redteam_receipt_path": "rt_receipt.md",
+                "redteam_transcript_path": "rt_transcript.jsonl",
+            }
+            ast_ok = {"contract_gaps": 0, "unindexed_hot_paths": 0}
+            z3_ok = {"status": "SAT", "unconstrained_variables": []}
+            scoped_res = coherence_bake_gate.evaluate_bake_inputs(
+                ast_ok, z3_ok, {"findings": [], "exhaustiveness_manifest": manifest}, td
+            )
+            self.assertEqual(scoped_res["status"], "AIRTIGHT_HALT", scoped_res)
+
+            # Unscoped CLI invocation must reject spoofed manifest.scope_prefix.
+            (td / "ast.json").write_text(json.dumps(ast_ok), encoding="utf-8")
+            (td / "z3.json").write_text(json.dumps(z3_ok), encoding="utf-8")
+            (td / "find.json").write_text(
+                json.dumps({"findings": [], "exhaustiveness_manifest": manifest}), encoding="utf-8"
+            )
+            out_json = td / "out.json"
+            rc = coherence_bake_gate.main(
+                [
+                    str(td / "ast.json"),
+                    str(td / "z3.json"),
+                    str(td / "find.json"),
+                    str(out_json),
+                    "--repo-root",
+                    str(td),
+                ]
+            )
+            self.assertEqual(rc, 2)
+            cli_out = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertNotEqual(cli_out["status"], "AIRTIGHT_HALT")
+
+    def test_w4_doc_1_guide02_matches_polyfill_apis(self):
+        g02 = (REPO_ROOT / "docs" / "best-practices" / "02-skills-and-progressive-disclosure.md").read_text(
+            encoding="utf-8"
+        )
+        for stale in ("_SafeExprEvaluator", "Xor(a, b)", "If(c, t, e)", "--git-ast-diff"):
+            self.assertNotIn(stale, g02, stale)
+        for expected in (
+            "_validate_safe_ast",
+            "_eval_ast_node",
+            "`And`/`Or`/`Not`/`Implies`/`abs`/`min`/`max`",
+            "`t if c else e`",
+            "--ast-diff <old> <new>",
+        ):
+            self.assertIn(expected, g02, expected)
+
+        self.assertTrue(callable(logical_z3_polyfill._validate_safe_ast))
+        self.assertTrue(callable(logical_z3_polyfill._eval_ast_node))
+        self.assertEqual(logical_z3_polyfill._ALLOWED_CALLS, {"And", "Or", "Not", "Implies", "abs", "min", "max"})
+        self.assertTrue(logical_z3_polyfill._eval_expr("10 if x > 0 else 0", {"x": 2}))
+        parser = structural_graph_polyfill._build_arg_parser()
+        self.assertIn("--ast-diff", parser.format_help())
+
+    def test_w4_coh_2_and_3_factory_workflow_broken_build_and_worktree_rollback(self):
+        tmpl_src = FACTORY_TMPL.read_text(encoding="utf-8")
+        helper_src = tmpl_src.split('phase("Pre-Wave 0', 1)[0]
+        helper_src = helper_src.replace("__RUN_ID__", '"w4-run"').replace("__DB_PATH__", '"db.sqlite"')
+        ns: dict[str, object] = {"WORKSPACES": [str(REPO_ROOT)]}
+        exec(compile(helper_src, "w4_factory_helpers", "exec"), ns, ns)
+
+        # W4-COH-2: allow_broken_baseline_build permits nonzero baseline build_exit.
+        captured: list[list[str]] = []
+        policy_holder = [{"allow_broken_baseline_build": 1}]
+
+        def _fake_cli(subcmd: str, *args: str):
+            if subcmd == "status":
+                return {"run": {"repo_root": str(REPO_ROOT), "phase": 0}, "contract": {"policy": policy_holder[0]}}
+            if subcmd == "normalize-policy":
+                return {"build": [], "lint": [], "test": [{"name": "py", "cmd": ["pytest"], "runner": "pytest"}]}
+            if subcmd == "preflight-repo":
+                return {"branch": "factory/w4", "base_commit": "deadbeef"}
+            if subcmd == "capture-baseline":
+                captured.append(list(args))
+            return {"ok": True}
+
+        ns["_cli"] = _fake_cli
+        ns["_run_sealed_metrics"] = lambda *_a: {
+            "build_exit": 1, "lint_broken": False, "collection_error": False,
+            "test_exit": 0, "lint_exit": 0, "failing_tests": [],
+            "total_tests": 1, "passed_tests": 1, "lint_warnings": 0, "stack_metrics": {},
+        }
+        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess(["x"], 0, "", "")):
+            ns["_prewave_setup"]()
+        self.assertEqual(len(captured), 1)
+        idx = captured[0].index("--build-exit") + 1
+        self.assertEqual(captured[0][idx], "1")
+
+        policy_holder[0] = {}
+        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess(["x"], 0, "", "")):
+            with self.assertRaises(RuntimeError):
+                ns["_prewave_setup"]()
+
+        # W4-COH-3: linked git worktree rollback resolves rebase-apply via git --git-path.
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            main_repo = td / "main_repo"
+            main_repo.mkdir()
+            git_env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "T",
+                "GIT_AUTHOR_EMAIL": "t@l",
+                "GIT_COMMITTER_NAME": "T",
+                "GIT_COMMITTER_EMAIL": "t@l",
+            }
+            subprocess.run(["git", "init", "-b", "main"], cwd=main_repo, check=True, capture_output=True)
+            (main_repo / "a.txt").write_text("base\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=main_repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "base"], cwd=main_repo, env=git_env, check=True, capture_output=True)
+
+            wt_dir = td / "linked_wt"
+            subprocess.run(
+                ["git", "worktree", "add", "-b", "wt-b", str(wt_dir), "main"],
+                cwd=main_repo,
+                check=True,
+                capture_output=True,
+            )
+            self.assertTrue((wt_dir / ".git").is_file())
+
+            (wt_dir / "a.txt").write_text("wt_line\n", encoding="utf-8")
+            subprocess.run(["git", "commit", "-am", "wt"], cwd=wt_dir, env=git_env, check=True, capture_output=True)
+            wave_base = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=wt_dir, check=True, capture_output=True, text=True
+            ).stdout.strip()
+
+            p_branch = td / "patch_src"
+            subprocess.run(
+                ["git", "worktree", "add", "-b", "p-b", str(p_branch), "main"],
+                cwd=main_repo,
+                check=True,
+                capture_output=True,
+            )
+            (p_branch / "a.txt").write_text("conflict_line\n", encoding="utf-8")
+            subprocess.run(
+                ["git", "commit", "-am", "conflict"], cwd=p_branch, env=git_env, check=True, capture_output=True
+            )
+            patch_out = subprocess.run(
+                ["git", "format-patch", "-1", "HEAD", "--stdout"],
+                cwd=p_branch,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+            patch_file = td / "bad.patch"
+            patch_file.write_text(patch_out, encoding="utf-8")
+
+            am_proc = subprocess.run(["git", "am", str(patch_file)], cwd=wt_dir, capture_output=True, text=True)
+            self.assertNotEqual(am_proc.returncode, 0)
+            rebase_dir = ns["_rebase_apply_dir"](str(wt_dir))
+            self.assertTrue(rebase_dir.exists(), rebase_dir)
+
+            ns["_cli"] = lambda *_a: {"ok": True}
+            ns["_rollback_and_fail"]([{"task_id": "t1"}], ["t1"], 0, wave_base, str(wt_dir), RuntimeError("conflict"))
+            self.assertFalse(ns["_rebase_apply_dir"](str(wt_dir)).exists())
+            self.assertEqual((wt_dir / "a.txt").read_text(encoding="utf-8"), "wt_line\n")
+
+    def test_w4_coh_4_factory_state_protects_rules_dirs(self):
+        for rel in (".agents/rules/mobile-ui.md", f"{CL_DIR_NAME}/rules/consensus.md", f"{CX_DIR_NAME}/rules/tdd.md"):
+            self.assertTrue(factory_state._is_protected_path(rel), rel)
+        self.assertFalse(factory_state._is_protected_path("src/rules/demo.md"))
+
+    def test_w4_coh_5_validate_core_bunx_supply_chain(self):
+        for runner in ("bunx", "bunx.exe", "bunx.cmd"):
+            self.assertIn(runner, validate_core._RB5_PKG_RUNNERS)
+
+        bad_cfg = {
+            "mcpServers": {
+                "b1": {"command": "bunx", "args": ["-y", "my-mcp"]},
+                "b2": {"command": "bunx.exe", "args": ["--bun", "@scope/mcp"]},
+                "b3": {"command": "cmd", "args": ["/c", "bunx.cmd", "-y", "my-mcp"]},
+                "b4": {"command": "bunx", "args": ["-p", "my-mcp", "my-bin"]},
+            }
+        }
+        errs = validate_core.validate_mcp_config(bad_cfg, "test.json", re.compile(r"[a-z0-9-]+"))
+        self.assertEqual(len(errs), 4, errs)
+        for err in errs:
+            self.assertIn("mcp-unpinned-supply-chain", err)
+
+        good_cfg = {
+            "mcpServers": {
+                "g1": {"command": "bunx", "args": ["-y", "my-mcp@1.2.3"]},
+                "g2": {"command": "bunx.exe", "args": ["-y", "@scope/mcp@2.0.1"]},
+                "g3": {"command": "bunx.cmd", "args": ["--package=my-mcp@1.0.0", "bin"]},
+            }
+        }
+        self.assertEqual(validate_core.validate_mcp_config(good_cfg, "test.json", re.compile(r"[a-z0-9-]+")), [])
+
+    def test_w4_coh_6_sync_global_config_pairs_all_runtime_scripts(self):
+        sgc = _load_mod("w4_sgc", SYNC_SCRIPT)
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            fake_global = td / "gemini" / "config"
+            fake_global.mkdir(parents=True)
+            (fake_global / "mcp_config.json").write_bytes((REPO_ROOT / ".agents" / "mcp_config.json").read_bytes())
+
+            pairs = sgc._build_agents_sync_pairs(REPO_ROOT, fake_global)
+            dst_rels = {str(dst.relative_to(fake_global)).replace("\\", "/") for _, dst in pairs}
+            for script_name in ("prompt_injection_scan.py", "secret_scan.py", "mcp_keyring_launcher.py"):
+                self.assertIn(f"scripts/{script_name}", dst_rels)
+
+            code_apply, msgs_apply = sgc.verify_or_sync(
+                repo_root=REPO_ROOT,
+                global_config_dir=fake_global,
+                apply_changes=True,
+                copy_skills=True,
+            )
+            self.assertEqual(code_apply, 0, "\n".join(msgs_apply))
+            for script_name in ("prompt_injection_scan.py", "secret_scan.py", "mcp_keyring_launcher.py"):
+                self.assertTrue((fake_global / "scripts" / script_name).is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

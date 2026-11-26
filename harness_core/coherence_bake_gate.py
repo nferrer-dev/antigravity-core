@@ -389,10 +389,16 @@ def _count_non_test_high_complexity(ast_data: Mapping[str, Any]) -> int:
     return count
 
 
+def _normalize_scope_prefix(scope_prefix: str) -> str:
+    """Normalize optional scope prefix; return '' when scope spans 100% of repo."""
+    norm = scope_prefix.strip().replace("\\", "/").strip("/")
+    return "" if norm in ("", ".") else norm
+
+
 def _matches_scope(rel_path: str, scope_prefix: str) -> bool:
     """Return True if rel_path is inside scope_prefix (empty or '.' matches 100% of repo)."""
-    norm = scope_prefix.strip().replace("\\", "/").strip("/")
-    if not norm or norm == ".":
+    norm = _normalize_scope_prefix(scope_prefix)
+    if not norm:
         return True
     return rel_path == norm or rel_path.startswith(f"{norm}/")
 
@@ -1092,9 +1098,28 @@ def _audit_pyproject_and_ci(repo_root: Path) -> List[str]:
     return gaps
 
 
-def audit_repo_surfaces(repo_root: Path) -> List[str]:
-    """Generatively scan 100% of repo files and cross-tree surfaces for defects."""
+def _audit_single_surface_file(
+    fpath: Path,
+    rel: str,
+    repo_loaded: Set[str],
+) -> List[str]:
+    """Audit one Python, JS/TS, or Markdown file for surface defects."""
+    if fpath.suffix == ".py":
+        return _audit_single_py_file(fpath, rel, extra_loaded=repo_loaded)
+    if fpath.suffix in {".js", ".ts", ".jsx", ".tsx"}:
+        return _audit_single_js_file(fpath, rel)
+    if fpath.suffix == ".md":
+        return _audit_single_md_file(fpath, rel)
+    return []
+
+
+def audit_repo_surfaces(
+    repo_root: Path,
+    scope_prefix: str = "",
+) -> List[str]:
+    """Generatively scan repo or scoped subpath files and cross-tree surfaces."""
     resolved_root = repo_root.resolve()
+    norm_scope = _normalize_scope_prefix(scope_prefix)
     repo_loaded = _collect_repo_loaded_names(resolved_root)
     gaps: List[str] = []
     for dirpath, dirnames, filenames in os.walk(resolved_root):
@@ -1106,17 +1131,12 @@ def audit_repo_surfaces(repo_root: Path) -> List[str]:
         for fname in sorted(filenames):
             fpath = Path(dirpath) / fname
             rel = str(fpath.relative_to(resolved_root)).replace("\\", "/")
-            if fpath.suffix == ".py":
-                gaps.extend(
-                    _audit_single_py_file(fpath, rel, extra_loaded=repo_loaded)
-                )
-            elif fpath.suffix in {".js", ".ts", ".jsx", ".tsx"}:
-                gaps.extend(_audit_single_js_file(fpath, rel))
-            elif fpath.suffix == ".md":
-                gaps.extend(_audit_single_md_file(fpath, rel))
-    gaps.extend(_audit_cross_tree_skill_parity(resolved_root))
-    gaps.extend(_legacy_hook_and_ci_gaps(resolved_root))
-    gaps.extend(_audit_pyproject_and_ci(resolved_root))
+            if _matches_scope(rel, norm_scope):
+                gaps.extend(_audit_single_surface_file(fpath, rel, repo_loaded))
+    if not norm_scope:
+        gaps.extend(_audit_cross_tree_skill_parity(resolved_root))
+        gaps.extend(_legacy_hook_and_ci_gaps(resolved_root))
+        gaps.extend(_audit_pyproject_and_ci(resolved_root))
     return gaps
 
 
@@ -1579,7 +1599,15 @@ def evaluate_bake_inputs(
     scope_prefix: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Evaluate AST audit, Z3 proof, exhaustiveness manifest, and findings."""
-    surface_gap_details = audit_repo_surfaces(repo_root)
+    raw_items, manifest, req_manifest = _extract_raw_findings_and_manifest(
+        ast_data, findings_payload
+    )
+    eff_scope = (
+        str(manifest.get("scope_prefix") or "")
+        if scope_prefix is None and isinstance(manifest, Mapping)
+        else str(scope_prefix or "")
+    )
+    surface_gap_details = audit_repo_surfaces(repo_root, scope_prefix=eff_scope)
     raw_contract_gaps = max(
         _non_negative_count(ast_data.get("contract_gaps", 0)),
         _count_non_test_high_complexity(ast_data),
@@ -1591,10 +1619,6 @@ def evaluate_bake_inputs(
     )
     z3_status = str(z3_data.get("status", "SAT")).strip().upper()
     z3_unconstrained_count = _count_unconstrained_vars(z3_data)
-
-    raw_items, manifest, req_manifest = _extract_raw_findings_and_manifest(
-        ast_data, findings_payload
-    )
     verified, rejected, by_category = _partition_findings(raw_items, repo_root)
     verified_ids = {str(f["id"]) for f in verified}
     base_exh = _check_exhaustiveness_manifest(

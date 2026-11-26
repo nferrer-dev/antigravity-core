@@ -110,7 +110,9 @@ MCP_URL_SECRET_RE = re.compile(
 )
 MCP_USER_PATH_RE = re.compile(r"(?i)(?:[A-Z]:\\Users\\|/Users/|/home/)")
 
-_RB5_PKG_RUNNERS = frozenset({"npx", "npx.cmd", "uvx", "uvx.exe", "pipx", "pipx.exe"})
+_RB5_PKG_RUNNERS = frozenset(
+    {"npx", "npx.cmd", "uvx", "uvx.exe", "pipx", "pipx.exe", "bunx", "bunx.exe", "bunx.cmd"}
+)
 _RB5_SHELL_WRAPPERS = frozenset(
     {"cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe", "sh", "bash", "env"}
 )

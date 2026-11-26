@@ -50,6 +50,7 @@ _TAMPER_DIR_PAT = (
     r"(?i)(?:(?:^|[\\/])harness_core[\\/]|"
     r"(?:^|[\\/])\.(?:agents|claude|codex)[\\/](?:agents[\\/][^\\/]+\.(?:md|toml)|"
     r"skills[\\/][^\\/]+[\\/]scripts[\\/][^\\/]+\.py|"
+    r"scripts[\\/][^\\/]+\.py|rules[\\/][^\\/]+\.md|"
     r"hooks[\\/][^\\/]+\.(?:py|ps1)|output-styles[\\/][^\\/]+\.md)$)"
 )
 _LINTER_TAMPER_PREFILTER_PAT = (
@@ -105,16 +106,20 @@ _SHELL_TAMPER_OP_PAT = (
     r"[^\r\n]*?(?:hooks\.json|settings\.json|brc-guard\.ps1|telemetry-append\.ps1|ag_guard\.py|"
     r"telemetry_append\.py|validate_(?:core|tree)\.py|turn_style_hook\.py|plain-direct\.md|"
     r"\.pre-commit-config\.yaml|mcp_config\.json|\.mcp\.json|plugin\.json|AGENTS\.md|CLAUDE\.md|"
-    r"CODEX\.md|config\.toml|antigravity\.rules|agentic_telemetry\.md|harness_core[/\\])"
+    r"CODEX\.md|config\.toml|antigravity\.rules|agentic_telemetry\.md|harness_core[/\\]|"
+    r"\.(?:agents|claude|codex)[\\/](?:scripts[\\/][^\\/]+\.py|rules[\\/][^\\/]+\.md))"
 )
 _EGRESS_PAT = (
     r"(?i)(?:\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|nc|ncat|ssh|scp|rsync)\b|"
     r"\bpython(?:\d+(?:\.\d+)?)?\b[^\n]*(?:urllib|requests|httpx|socket))"
 )
 _SHELL_SECRET_READ_PAT = (
-    r"(?i)(?:\b(?:cat|Get-Content|gc|type|head|tail|more|less|open)\b[^\n]*?"
+    r"(?i)(?:\b(?:cat|Get-Content|gc|type|head|tail|more|less|open|"
+    r"python(?:\d+(?:\.\d+)?)?(?:\.exe)?(?:\s+-[A-Za-z]+)*\s+-[A-Za-z]*c|"
+    r"(?:node|ruby|perl)(?:\.exe)?(?:\s+-[A-Za-z]+)*(?:\s+-[A-Za-z]*e|\s+--eval))\b[^\n]*?"
     r"(?:\.env(?!(?:\.(?:example|sample|template)\b))(?:\.[a-z0-9_.-]+)?\b|"
-    r"\.aws[/\\](?:credentials|config)|\.kube[/\\]config|\.ssh[/\\]id_|\.git-credentials|\.netrc|\.npmrc|\.pypirc))"
+    r"\.aws[/\\](?:credentials|config)|\.kube[/\\]config|\.ssh[/\\]id_|"
+    r"\.git-credentials|\.netrc|\.npmrc|\.pypirc))"
 )
 _V4A_HEADER_PAT = r"(?m)^\*\*\*\s+(?:Add|Update|Delete)\s+File:\s*(.+)$|^\*\*\*\s+Move\s+to:\s*(.+)$"
 
@@ -161,6 +166,7 @@ _PARTIAL_EDIT_TOOLS = frozenset({
     "edit_file", "replace_file_content", "multi_replace_file_content",
     "Edit", "MultiEdit", "apply_patch",
 })
+_FULL_WRITE_TOOLS = frozenset({"Write", "write_file", "write_to_file"})
 _SECTION_HEADER_PAT = r"\A(?:[ \t]*(?:#[^\r\n]*)?\r?\n)*[ \t]*\["
 _PROTECTED_PUSH_REF_PAT = r"(?:^|[:/])(?:main|master)$"
 
@@ -200,10 +206,18 @@ def _parse_v4a_patch(patch_text: str) -> tuple[list[str], str]:
     return [p for p in paths if p], "\n".join(added)
 
 
-def _extract_chunk_texts(args: dict) -> list[str]:
+_NEW_CHUNK_KEYS = (("ReplacementChunks", "ReplacementContent"), ("edits", "new_string"))
+_PKG_OLD_TEXT_KEYS = ("old_string", "Target", "TargetContent")
+_PKG_OLD_CHUNK_KEYS = (("ReplacementChunks", "TargetContent"), ("edits", "old_string"))
+
+
+def _extract_chunk_texts(
+    args: dict,
+    pairs: tuple[tuple[str, str], ...] = _NEW_CHUNK_KEYS,
+) -> list[str]:
     """Collect multi-chunk replacement strings from ReplacementChunks/edits lists."""
     out: list[str] = []
-    for ch_key, sub_key in (("ReplacementChunks", "ReplacementContent"), ("edits", "new_string")):
+    for ch_key, sub_key in pairs:
         items = args.get(ch_key)
         if not isinstance(items, list):
             continue
@@ -518,12 +532,41 @@ def _v4a_pkg_removed_text(patch_raw: str, norm: str) -> str:
     return "\n".join(removed)
 
 
-def _pkg_tamper_blob(ctx: dict, norm: str, joined_text: str) -> str:
-    """Combine added and V4A-removed manifest lines for linter-section tamper scanning."""
-    if not ctx["has_v4a"]:
-        return joined_text
+def _extract_pkg_old_text(ctx: dict) -> str:
+    """Extract replaced old text from partial-edit args for package manifest checks."""
+    args = ctx.get("args")
+    if not isinstance(args, dict):
+        return ""
+    parts = _collect_str_args(args, _PKG_OLD_TEXT_KEYS, strip_vals=False)
+    parts.extend(_extract_chunk_texts(args, _PKG_OLD_CHUNK_KEYS))
+    return "\n".join(parts)
+
+
+def _pkg_old_blobs(ctx: dict) -> list[str]:
+    """Collect combined and per-chunk replaced text from package manifest args."""
+    old_joined = _extract_pkg_old_text(ctx)
+    out = [old_joined] if old_joined else []
+    args = ctx.get("args")
+    if isinstance(args, dict):
+        out.extend(_extract_chunk_texts(args, _PKG_OLD_CHUNK_KEYS))
+    return out
+
+
+def _v4a_removed_blob(ctx: dict, norm: str) -> list[str]:
+    """Return singleton list with V4A-removed pkg manifest lines when present."""
+    if not ctx.get("has_v4a"):
+        return []
     v4a_del = _v4a_pkg_removed_text(_v4a_raw_patch(ctx), norm)
-    return f"{joined_text}\n{v4a_del}" if v4a_del else joined_text
+    return [v4a_del] if v4a_del else []
+
+
+def _iter_pkg_tamper_blobs(ctx: dict, norm: str, joined_text: str) -> list[str]:
+    """Return separate new, replaced, and V4A-removed manifest payloads for scanning."""
+    blobs = [t for t in (joined_text, *(ctx.get("texts") or ())) if t]
+    if _rx_search(_PKG_MANIFEST_PAT, norm):
+        blobs.extend(_pkg_old_blobs(ctx))
+        blobs.extend(_v4a_removed_blob(ctx, norm))
+    return list(dict.fromkeys(blobs))
 
 
 def _texts_lack_leading_header(texts: list[str]) -> bool:
@@ -546,17 +589,74 @@ def _is_partial_pkg_manifest_edit(ctx: dict, norm: str) -> bool:
     return _texts_lack_leading_header(ctx["texts"])
 
 
+def _candidate_pkg_paths(raw: str, ctx: dict) -> list:
+    """Resolve candidate on-disk paths for an existing package manifest."""
+    from pathlib import Path
+
+    cand_path = Path(raw)
+    if cand_path.is_absolute():
+        return [cand_path]
+    roots = (
+        ctx.get("cwd") or "",
+        os.environ.get("CLAUDE_PROJECT_DIR", ""),
+        os.environ.get("CODEX_PROJECT_DIR", ""),
+        os.getcwd() if ctx.get("harness") else "",
+    )
+    return [Path(base) / cand_path for base in roots if base]
+
+
+def _read_existing_pkg_manifest(raw: str, ctx: dict) -> str:
+    """Read up to 131072 bytes of an existing package manifest on disk."""
+    for path in _candidate_pkg_paths(raw, ctx):
+        try:
+            if path.is_file():
+                with open(path, "rb") as fh:
+                    return fh.read(131072).decode("utf-8", errors="replace")
+        except OSError:
+            continue
+    return ""
+
+
+def _check_pkg_overwrite_tamper(
+    pis, ctx: dict, raw: str, norm: str
+) -> tuple[str, str, str] | None:
+    """Deny full-file overwrites that drop an existing on-disk linter/test section."""
+    if ctx.get("tool") not in _FULL_WRITE_TOOLS or not _rx_search(_PKG_MANIFEST_PAT, norm):
+        return None
+    existing_text = _read_existing_pkg_manifest(raw, ctx)
+    if existing_text:
+        tamper = pis.check_config_tamper(raw, existing_text)
+        if tamper.get("blocked"):
+            return ("deny", "harness-config-self-tampering", tamper["reason"])
+    return None
+
+
+def _scan_pkg_tamper_blobs(
+    pis, ctx: dict, raw: str, norm: str, joined_text: str
+) -> tuple[str, str, str] | None:
+    """Scan each manifest payload independently so valid TOML blocks stay parseable."""
+    blobs = _iter_pkg_tamper_blobs(ctx, norm, joined_text)
+    for blob in blobs or [""]:
+        tamper = pis.check_config_tamper(raw, blob)
+        if tamper.get("blocked"):
+            return ("deny", "harness-config-self-tampering", tamper["reason"])
+    return None
+
+
 def _check_linter_or_pkg_tamper(
     ctx: dict, raw: str, norm: str, joined_text: str
 ) -> tuple[str, str, str] | None:
-    """Check linter configs and partial-edit package manifests for section/config tampering."""
+    """Check linter configs and partial/overwrite package manifests for tampering."""
     if not _rx_search(_LINTER_TAMPER_PREFILTER_PAT, norm):
         return None
     pis = _load_prompt_injection_scan()
     if pis is not None:
-        tamper = pis.check_config_tamper(raw, _pkg_tamper_blob(ctx, norm, joined_text))
-        if tamper.get("blocked"):
-            return ("deny", "harness-config-self-tampering", tamper["reason"])
+        blob_hit = _scan_pkg_tamper_blobs(pis, ctx, raw, norm, joined_text)
+        if blob_hit is not None:
+            return blob_hit
+        overwrite_hit = _check_pkg_overwrite_tamper(pis, ctx, raw, norm)
+        if overwrite_hit is not None:
+            return overwrite_hit
     if _is_partial_pkg_manifest_edit(ctx, norm):
         return ("force_ask", "harness-config-self-tampering", f"Partial edit to {raw} lacks explicit section header")
     return None
@@ -598,18 +698,36 @@ def _stage_search_dirs(ctx: dict) -> list:
     return list(dict.fromkeys(dirs))
 
 
-def _is_valid_stage_json(raw: str, stage_prefix: str) -> bool:
-    """Verify JSON stage artifact is not UNSAT/REFUTED and holds SAT/graph/rubric proof."""
-    if re.search(r'"status"\s*:\s*"(?:UNSAT|REFUTED|VACUOUS|INVALID)"', raw):
+def _is_valid_stage3_json(raw: str) -> bool:
+    """Verify stage3 JSON artifact passes rubric_grade_gate at stage == 3 with APPROVE or PROCEED."""
+    from harness_core import rubric_grade_gate
+
+    res = rubric_grade_gate.evaluate_rubric_text(raw, repo_root=None, require_witness=False)
+    if res.get("status") != "VALID" or res.get("verdict") not in ("APPROVE", "PROCEED"):
         return False
-    if stage_prefix != "stage0*":
-        return True
+    blocks = rubric_grade_gate.extract_all_rubric_json_strs(raw)
+    return bool(blocks) and all(json.loads(b).get("stage") == 3 for b in blocks)
+
+
+def _is_valid_stage0_json(raw: str) -> bool:
+    """Verify stage0 JSON artifact holds SAT solver, graph, or valid rubric proof."""
     has_sat = bool(re.search(r'"status"\s*:\s*"SAT"', raw) and re.search(
         r'"engine"\s*:\s*"(?:z3-solver|stdlib-finite-domain|crosshair|quint)"', raw
     ))
     has_graph = bool(re.search(r'"nodes"\s*:', raw) and re.search(r'"edges"\s*:', raw))
     has_rubric = "<RUBRIC_SCORE>" in raw.upper() and _validate_rubric_str(raw) is None
     return has_sat or has_graph or has_rubric
+
+
+def _is_valid_stage_json(raw: str, stage_prefix: str) -> bool:
+    """Verify JSON stage artifact is not UNSAT/REFUTED and holds SAT/graph/rubric proof."""
+    if re.search(r'"status"\s*:\s*"(?:UNSAT|REFUTED|VACUOUS|INVALID)"', raw):
+        return False
+    if stage_prefix == "stage3*":
+        return _is_valid_stage3_json(raw)
+    if stage_prefix != "stage0*":
+        return True
+    return _is_valid_stage0_json(raw)
 
 
 def _is_valid_stage_file(fobj, stage_prefix: str) -> bool:
@@ -688,11 +806,40 @@ def _check_stage_gates(ctx: dict) -> tuple[str, str, str] | None:
     return None
 
 
+def _is_stage0_graph_or_z3(obj: dict) -> bool:
+    """Return True if dict is a Stage 0 structural graph or Z3 solver proof payload."""
+    is_graph = "nodes" in obj and "edges" in obj
+    is_z3 = "engine" in obj and "status" in obj
+    return is_graph or is_z3
+
+
+def _parse_bare_json_dict(text: str) -> dict | None:
+    """Parse text as a bare JSON object dict, or return None."""
+    stripped = text.strip()
+    if stripped[:1] != "{" or stripped[-1:] != "}":
+        return None
+    try:
+        obj = json.loads(stripped)
+    except ValueError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _is_bare_rubric_json(text: str) -> bool:
+    """Return True if text is a bare JSON object resembling a rubric payload."""
+    obj = _parse_bare_json_dict(text)
+    if obj is None or _is_stage0_graph_or_z3(obj):
+        return False
+    return "criteria" in obj or {"stage", "verdict"}.issubset(obj)
+
+
 def _validate_rubric_str(text: str) -> str | None:
-    """Validate <RUBRIC_SCORE> blocks via canonical rubric_grade_gate; return error reason or None."""
+    """Validate <RUBRIC_SCORE> blocks or bare rubric JSON via rubric_grade_gate."""
     has_tag = "<RUBRIC_SCORE>" in text.upper()
-    has_pos_verdict = bool(re.search(r"(?i)\[(?:GLOBAL\s+)?VERDICT:\s*(?:APPROVE|PROCEED_FIX|PROCEED|AIRTIGHT_HALT)\]", text))
-    if not has_tag and not has_pos_verdict:
+    has_pos_verdict = bool(
+        re.search(r"(?i)\[(?:GLOBAL\s+)?VERDICT:\s*(?:APPROVE|PROCEED_FIX|PROCEED|AIRTIGHT_HALT)\]", text)
+    )
+    if not (has_tag or has_pos_verdict or _is_bare_rubric_json(text)):
         return None
     from harness_core import rubric_grade_gate
 

@@ -164,13 +164,24 @@ def _run_sealed_metrics(
     return tm
 
 
+def _baseline_collection_failed(pm: dict, allow_broken_build: bool) -> bool:
+    bad_build = pm["build_exit"] != 0 and not allow_broken_build
+    return bad_build or bool(pm["lint_broken"]) or bool(pm["collection_error"])
+
+
 def _capture_base_if_needed(
-    st: dict, pf: dict, bundle: dict[str, list[dict]], repo_root: str, scratch_dir: str, allow_empty: bool
+    st: dict,
+    pf: dict,
+    bundle: dict[str, list[dict]],
+    repo_root: str,
+    scratch_dir: str,
+    allow_empty: bool,
+    allow_broken_build: bool = False,
 ) -> None:
     if st.get("baseline") is not None and int(st["run"]["phase"]) >= 2:
         return
     pm = _run_sealed_metrics(bundle, repo_root, scratch_dir, "base", allow_empty)
-    if pm["build_exit"] != 0 or pm["lint_broken"] or pm["collection_error"]:
+    if _baseline_collection_failed(pm, allow_broken_build):
         raise RuntimeError("baseline build/lint/test collection failed")
     _cli(
         "capture-baseline", "--db", DB_PATH, "--run-id", RUN_ID,
@@ -193,6 +204,7 @@ def _prewave_setup() -> tuple[str, str, dict[str, list[dict]], str, bool]:
     if not bundle["test"] and not policy.get("allow_empty_tests"):
         raise RuntimeError("sealed policy test command required unless allow_empty_tests=1")
     allow_empty = bool(policy.get("allow_empty_tests"))
+    allow_broken_build = bool(policy.get("allow_broken_baseline_build"))
     prof_md = str(Path(scratch_dir) / "repo_profile.md")
     subprocess.run(
         [sys.executable, PROFILER_CLI, "--repo-root", repo_root, "--out", prof_md, "--json"],
@@ -202,7 +214,9 @@ def _prewave_setup() -> tuple[str, str, dict[str, list[dict]], str, bool]:
         "preflight-repo", "--db", DB_PATH, "--run-id", RUN_ID,
         "--repo-root", repo_root, "--scratch-dir", scratch_dir,
     )
-    _capture_base_if_needed(st, pf, bundle, repo_root, scratch_dir, allow_empty)
+    _capture_base_if_needed(
+        st, pf, bundle, repo_root, scratch_dir, allow_empty, allow_broken_build
+    )
     return repo_root, scratch_dir, bundle, prof_md, allow_empty
 
 
@@ -342,10 +356,16 @@ async def _run_wave_l8_audit(batch: list[dict], wave_idx: int, repo_root: str, s
         )
 
 
+def _rebase_apply_dir(repo_root: str) -> Path:
+    raw = _git(repo_root, ["rev-parse", "--git-path", "rebase-apply"], check=False)
+    cand = Path(raw) if raw else Path(".git/rebase-apply")
+    return cand if cand.is_absolute() else Path(repo_root) / cand
+
+
 def _rollback_and_fail(
     batch: list[dict], culprits: list[str], wave_idx: int, wave_base: str, repo_root: str, err: Exception
 ) -> None:
-    if (Path(repo_root) / ".git" / "rebase-apply").exists():
+    if _rebase_apply_dir(repo_root).exists():
         _git(repo_root, ["am", "--abort"], check=False)
     _git(repo_root, ["reset", "--hard", wave_base], check=True)
     _cli("rollback-wave", "--db", DB_PATH, "--run-id", RUN_ID, "--wave-idx", str(wave_idx), "--reason", str(err)[:200])
