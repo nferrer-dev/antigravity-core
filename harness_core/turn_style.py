@@ -4,8 +4,6 @@ Pure Python 3.11+ stdlib (`python -S` compatible, zero third-party or argparse
 imports on the hot path for <30ms startup). Supports Antigravity PreInvocation
 and Claude Code UserPromptSubmit lifecycle hooks.
 """
-from __future__ import annotations
-
 import hashlib
 import json
 import os
@@ -130,16 +128,25 @@ def _write_state_atomic(path_str: str, state: dict[str, str]) -> bool:
         return False
 
 
-def _should_inject_antigravity(payload: dict, state: dict, input_hash: str) -> tuple[bool, dict[str, str]]:
-    """Apply PreInvocation per-turn dedup across initialNumSteps, invocationNum, and hash."""
-    init_steps = payload.get("initialNumSteps")
+def _fallback_turn_match(init_steps: object, state: dict, input_hash: str) -> tuple[bool, dict[str, str]]:
+    """Deduplicate by (initialNumSteps, input_hash) or input_hash when invocationNum is absent."""
     if _is_int(init_steps):
         turn_key = f"s:{init_steps}:h:{input_hash}"
         return state.get("turn_key") != turn_key, {"turn_key": turn_key, "input_hash": input_hash}
-    inv_num = payload.get("invocationNum")
-    if _is_int(inv_num) and inv_num == 1:
-        return True, {"turn_key": "", "input_hash": input_hash}
     return state.get("input_hash") != input_hash, {"turn_key": "", "input_hash": input_hash}
+
+
+def _should_inject_antigravity(payload: dict, state: dict, input_hash: str) -> tuple[bool, dict[str, str]]:
+    """Apply PreInvocation per-turn dedup checking invocationNum before initialNumSteps."""
+    init_steps = payload.get("initialNumSteps")
+    inv_num = payload.get("invocationNum")
+    if _is_int(inv_num):
+        if inv_num == 1:
+            turn_key = f"s:{init_steps}:h:{input_hash}" if _is_int(init_steps) else ""
+            should = not turn_key or state.get("turn_key") != turn_key
+            return should, {"turn_key": turn_key, "input_hash": input_hash}
+        return state.get("input_hash") != input_hash, {"turn_key": "", "input_hash": input_hash}
+    return _fallback_turn_match(init_steps, state, input_hash)
 
 
 def _make_output(harness: str) -> dict:
@@ -218,6 +225,8 @@ def _check_self_steps_mode(art_dir: str) -> str | None:
         return "initialNumSteps first turn did not inject"
     if evaluate_payload(dict(p1, invocationNum=2), "antigravity") != {}:
         return "mid-turn loop with unchanged initialNumSteps did not deduplicate"
+    if evaluate_payload(dict(p1, initialNumSteps=13, invocationNum=2), "antigravity") != {}:
+        return "mid-turn loop with advancing initialNumSteps did not deduplicate"
     out2 = evaluate_payload(dict(p1, initialNumSteps=8, invocationNum=1), "antigravity")
     if "injectSteps" not in out2:
         return "repeated identical user prompt on new turn did not inject"

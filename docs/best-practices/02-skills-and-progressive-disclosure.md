@@ -45,23 +45,29 @@ three-part formula:
 
 ### 2.2 Separating User Slash Workflows from Internal Subagent Rubrics
 
-Out of the 23 skills in `antigravity-core`, interactive orchestration
-workflows include `comprehend-problem`, `brainstorm-solutions`,
+Out of the 23 skills in `antigravity-core`, the **14 interactive, authoring, and
+utility skills** are `comprehend-problem`, `brainstorm-solutions`,
 `technical-debate`, `debate`, `design-validate`, `iterative-implement`,
-`coherence-bake`, `autonomous-factory`, `harness-scaffold`,
-`reverse-engineer-anything`, and `restart-phone-ui`, while **9
-are internal specialist rubrics** (`style-python`, `style-cpp`, `style-go`,
-`style-java`, `style-js`, `style-rust`, `markdown-style-expert`,
-`security-auditor`, `skill-evolve`).
+`coherence-bake`, `autonomous-factory`, `skill-creator`, `plain-writing`,
+`iso-24495`, `harness-scaffold`, `reverse-engineer-anything`, and
+`restart-phone-ui`, while **9 are internal specialist rubrics** (`style-python`,
+`style-cpp`, `style-go`, `style-java`, `style-js`, `style-rust`,
+`markdown-style-expert`, `security-auditor`, `skill-evolve`).
 
 To prevent internal subagent rubrics from cluttering the user's `/` slash menu
 while keeping them 100% discoverable in the agent's skill catalog:
 - **Google Antigravity (`.agents/skills/*/SKILL.md`)**: Set
-  `disable-slash-command: true` in YAML frontmatter.
-- **Claude Code (`.claude/skills/*/SKILL.md`)**: Set `user-invocable: false` in
-  YAML frontmatter.
-- **OpenAI Codex (`.codex/skills/*/agents/openai.yaml`)**: Set
-  `policy.allow_implicit_invocation: false` so internal committee rubrics are not triggered implicitly on user prompts.
+  `disable-slash-command: true` in YAML frontmatter (`allow_optional=True` in
+  [`validate_core.py`](../../harness_core/validate_core.py)).
+- **Claude Code (`.claude/skills/*/SKILL.md`)**: Kept strictly to
+  `{name, description}` frontmatter (`allow_optional=False` in
+  [`validate_core.py`](../../harness_core/validate_core.py), lines `384` to
+  `388`), avoiding extra optional keys so tri-harness validation stays strict.
+- **OpenAI Codex (`.codex/skills/*/SKILL.md` + `agents/openai.yaml`)**: Kept
+  strictly to `{name, description}` in `SKILL.md` (`allow_optional=False`),
+  while setting `policy.allow_implicit_invocation: false` inside
+  `agents/openai.yaml` so internal committee rubrics are not triggered
+  implicitly on user prompts.
 
 ```yaml
 ---

@@ -14,9 +14,9 @@ Operational playbook for transforming a large multi-module project into a sealed
 
 ## Stage 2 Web-Taint Isolation
 
-1. Whenever external documentation verification is needed during Stage 2, delegate `read_url_content` / `WebFetch` exclusively to an isolated read-only `research` subagent with its own scratch path.
+1. Whenever external documentation verification is needed during Stage 2, delegate `read_url_content` exclusively to an isolated read-only `research` subagent with its own scratch path.
 2. Parent `scratch/` must never accumulate `.untrusted_web_taint.json`; `factory_state.py next-batch`, `claim-task`, and `verify-patch` fail closed if either parent `scratch/` or `worker_scratch` contains `.untrusted_web_taint.json`.
-3. Never grant `read_url_content` or `WebFetch` instructions inside worker prompts generated for execution waves.
+3. Never grant `read_url_content` instructions inside worker prompts generated for execution waves.
 
 ## Single Upfront Contract Schema
 

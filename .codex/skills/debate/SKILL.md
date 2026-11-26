@@ -24,7 +24,7 @@ OpenAI Codex subagents spawned via `spawn_agent` do not nest Sub-Orchestrators i
 The parent MUST NEVER "guess" the semantic domains of a proposition.
 
 1. **Semantic Explorers:** Spawn parallel, read-only explorer subagents via `spawn_agent` (`agent_type="explorer"`, `fork_context=false`) against the current checkout and await them via `wait_agent`.
-2. **Empirical Parsing Constraint:** Explorers are forbidden from relying solely on Grep. They MUST map dependency structure — imports, module boundaries, AST regions — to identify all deeply impacted sub-systems, and return a dependency cluster report.
+2. **Empirical Parsing Constraint:** Explorers are forbidden from relying solely on text search (`rg -n`). They MUST map dependency structure — imports, module boundaries, AST regions — to identify all deeply impacted sub-systems, and return a dependency cluster report.
 3. **Dynamic Sharding:** Map the debate domains (Shards) 1:1 against the empirical dependency clusters returned by the Explorers. Merge trivially small clusters into a neighbor; never invent a shard no explorer evidenced.
 
 ### Phase 2: Concurrent Map-Reduce Debate (Domain Isolation)

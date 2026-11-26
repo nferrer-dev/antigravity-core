@@ -29,7 +29,7 @@ To prevent catastrophic log bloat, you are strictly forbidden from logging routi
 
 To prevent race conditions between parallel subagents, and to ensure telemetry survives ephemeral sandbox destruction (a discarded git worktree takes its copy of the file with it):
 
-- Subagents are strictly forbidden from writing to the telemetry file. A Task subagent MUST include any causal traces, already formatted as trace lines, in its final report to the parent.
+- Subagents are strictly forbidden from writing to the telemetry file. A subagent MUST include any causal traces, already formatted as trace lines, in its final report to the parent.
 - ONLY the parent session appends to `.codex\telemetry\agentic_telemetry.md`, sequentially, extracting subagent traces from their reports as they return.
 - The file is UTF-8 without BOM and append-only; never rewrite or reorder existing lines.
 

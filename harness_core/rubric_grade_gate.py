@@ -82,12 +82,6 @@ def extract_all_rubric_json_strs(raw_text: str) -> List[str]:
     return []
 
 
-def extract_rubric_json_str(raw_text: str) -> Optional[str]:
-    """Extract JSON string from the first <RUBRIC_SCORE> block or raw JSON."""
-    blocks = extract_all_rubric_json_strs(raw_text)
-    return blocks[0] if blocks else None
-
-
 def check_lexical_evidence_precedence(raw_json: str) -> Tuple[bool, str]:
     """Verify 'evidence' precedes 'score' inside every nested JSON object."""
     errors: List[str] = []
@@ -846,35 +840,6 @@ def classify_stage0_prompt_features(
         modifies_security_or_deps=sec_deps,
         architectural_ambiguity=ambig,
     )
-
-
-def _claim_rank_tuple(res: Mapping[str, Any]) -> Tuple[int, int]:
-    """Return (is_valid_flag, total_score) for comparative claim ranking."""
-    is_valid = (
-        1
-        if res.get("status") == "VALID" and res.get("min_score", 0) >= 2
-        else 0
-    )
-    return is_valid, int(res.get("total_score", 0))
-
-
-def evaluate_comparative_claims(
-    claim_a: Mapping[str, Any],
-    claim_b: Mapping[str, Any],
-    repo_root: Optional[Path] = None,
-) -> Dict[str, Any]:
-    """Compare two Stage 2 debate claims deterministically without bias."""
-    res_a = evaluate_rubric_payload(claim_a, repo_root=repo_root)
-    res_b = evaluate_rubric_payload(claim_b, repo_root=repo_root)
-    rank_a = _claim_rank_tuple(res_a)
-    rank_b = _claim_rank_tuple(res_b)
-    if rank_a[0] == 0 and rank_b[0] == 0:
-        winner = "NONE"
-    elif rank_a >= rank_b:
-        winner = "Claim_A"
-    else:
-        winner = "Claim_B"
-    return {"winner": winner, "claim_a": res_a, "claim_b": res_b}
 
 
 def _run_negative_self_tests(repo_root: Path) -> Optional[str]:

@@ -19,7 +19,7 @@ For complex business logic, features, or complex bug fixes, enter this workflow 
 
 ## 3. Bounded Pre-Flight Gate (Tests/Linters)
 
-- You MUST actively search for and run standard linters or unit tests on the modified files exactly ONCE via `exec_command`/`Bash` (PowerShell syntax on Windows). Do not enter an unmanaged "test-and-fix" loop.
+- You MUST actively search for and run standard linters or unit tests on the modified files exactly ONCE via `exec_command` (PowerShell syntax on Windows). Do not enter an unmanaged "test-and-fix" loop.
 - If the test/linter output is extremely large (over ~200 lines), dump it to a file in the session scratchpad directory and pass the absolute path to the reviewers (MVC Protocol). Otherwise, inject it directly into the prompt.
 
 ## 4. The Context-Dependent Roster

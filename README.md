@@ -141,8 +141,11 @@ flowchart TD
    mutations without emitting a `<BLAST_RADIUS>` XML assessment and yielding for
    explicit human authorization.
 6. **Causal Telemetry**: Logs structured decision traces to
-   `agentic_telemetry.md` via `PostToolUse` hooks when critical autonomous
-   verdicts occur.
+   `agentic_telemetry.md` via `Stop` (`telemetry_append.py`) hooks in
+   Antigravity (`Stop` and `SubagentStop` in Claude Code and OpenAI Codex)
+   when critical autonomous verdicts occur, while `PreToolUse` and
+   `PostToolUse` hooks (`ag_guard.py`) enforce runtime guards and web-taint
+   tracking.
 
 ---
 
@@ -190,8 +193,15 @@ Antigravity executes these protocols via the 23 dynamic skills in
 - **`code-graph-context` (Optional AST Graph Engine)**: When the `cgc` CLI is unavailable, Stage 0 (`comprehend-problem`) automatically falls back to its bundled zero-dependency Python AST polyfill (`structural_graph_polyfill.py`). Any opt-in persistent memory MCP servers added locally remain guarded by `ag_guard.py` (`harness_core/guard.py`) via `mcp-memory-poisoning-guard` and `untrusted-web-memory-taint`.
 - `skill-evolve`: Universal self-evolution hook that patches systemic edge-case failures into companion `*-edge-cases.md` skill references and durable local Markdown notes.
 
-### Tooling & Reverse Engineering
+### Skill Authoring, Plain Language & Tooling
 
+- `skill-creator`: Designs, scaffolds, compiles domain corpora for, and
+  validates Type-1 and Type-2 Progressive Disclosure agent skills across the
+  tri-harness tree (`skill_creator_gate.py`).
+- `plain-writing`: Writes and edits prose in a plain, direct style using
+  everyday words, complete sentences, no dashes, and no jargon.
+- `iso-24495`: Applies ISO 24495-1:2023 plain-language standards across English
+  and Traditional Chinese reports, documentation, and UI text.
 - `reverse-engineer-anything`: Multi-surface static and runtime reverse
   engineering across native, managed, Electron/JS, mobile, and firmware targets.
 - `harness-scaffold`: Bootstraps an unmanaged repository with testing

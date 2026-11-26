@@ -98,9 +98,6 @@ _REL_MD_LINK_RE = re.compile(
 _JS_EXEC_INTERP_RE = re.compile(
     r"\bexec(?:Sync)?\s*\(\s*(?:`[^`]*\$\{|['\"][^'\"]*['\"]\s*\+)"
 )
-_RUBRIC_BLOCK_RE = re.compile(
-    r"<RUBRIC_SCORE>\s*(\{[\s\S]*?\})\s*</RUBRIC_SCORE>"
-)
 
 
 def contains_smuggled_content(text: str) -> bool:
@@ -270,19 +267,40 @@ def _is_valid_bars_int(val: Any) -> TypeGuard[int]:
     return not isinstance(val, bool) and isinstance(val, int) and 0 <= val <= 3
 
 
+def _passes_cobb_douglas(scores: Sequence[int]) -> bool:
+    """Return True if rounded geometric-mean Cobb-Douglas score meets >= 0.75."""
+    count = len(scores)
+    if count <= 0:
+        return False
+    product = 1.0
+    for val in scores:
+        product *= (float(val) / 3.0) ** (1.0 / float(count))
+    return round(product, 4) >= 0.75
+
+
+def _passes_rubric_math(scores: Sequence[int]) -> bool:
+    """Return True if min >= 2, sum >= ceil(0.75*3*n), and Cobb-Douglas >= 0.75."""
+    min_req = int(math.ceil(0.75 * 3.0 * len(scores)))
+    return min(scores) >= 2 and sum(scores) >= min_req and _passes_cobb_douglas(scores)
+
+
+def _extract_valid_bars_scores(rubric: Any) -> Optional[List[int]]:
+    """Return integer BARS scores if rubric has >= 3 valid entries, else None."""
+    if not isinstance(rubric, Mapping) or len(rubric) < 3:
+        return None
+    values = list(rubric.values())
+    if not all(_is_valid_bars_int(val) for val in values):
+        return None
+    return [int(val) for val in values]
+
+
 def _check_rubric_scores(normalized: Mapping[str, Any]) -> Optional[str]:
     """Validate optional BARS rubric_scores on a candidate finding."""
     rubric = normalized.get("rubric_scores")
     if rubric is None:
         return None
-    if not isinstance(rubric, Mapping) or len(rubric) < 3:
-        return "finding_rubric_below_threshold"
-    values = list(rubric.values())
-    if not all(_is_valid_bars_int(val) for val in values):
-        return "finding_rubric_below_threshold"
-    scores = [int(val) for val in values]
-    min_req = int(math.ceil(0.75 * 3.0 * len(scores)))
-    if min(scores) < 2 or sum(scores) < min_req:
+    scores = _extract_valid_bars_scores(rubric)
+    if scores is None or not _passes_rubric_math(scores):
         return "finding_rubric_below_threshold"
     return None
 
@@ -1134,7 +1152,10 @@ def _check_redteam_rubric(redteam_rubric: Any) -> bool:
         if not _is_valid_bars_int(val) or int(val) < 2:
             return False
         scores.append(int(val))
-    return sum(scores) >= int(math.ceil(0.75 * 3.0 * len(scores)))
+    return (
+        sum(scores) >= int(math.ceil(0.75 * 3.0 * len(scores)))
+        and _passes_cobb_douglas(scores)
+    )
 
 
 def _has_valid_manifest_flags(manifest: Mapping[str, Any]) -> bool:
@@ -1224,24 +1245,57 @@ def _matches_receipt_repo(obj: Mapping[str, Any], repo_root: Path) -> bool:
     return not (repo_root.resolve() / ".git").exists()
 
 
+def _load_rubric_grade_gate() -> Any:
+    """Import sibling rubric_grade_gate without mutating sys.path."""
+    try:
+        from harness_core import rubric_grade_gate
+
+        return rubric_grade_gate
+    except ImportError:
+        import importlib.util
+
+        rgg_path = Path(__file__).resolve().with_name("rubric_grade_gate.py")
+        spec = importlib.util.spec_from_file_location(
+            "_cbg_rubric_grade_gate", rgg_path
+        )
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Cannot load rubric_grade_gate from {rgg_path}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+
+def _parse_receipt_blocks(text: str, rgg: Any) -> Optional[List[Mapping[str, Any]]]:
+    """Extract and parse rubric JSON blocks from a red-team receipt file."""
+    raw_blocks = rgg.extract_all_rubric_json_strs(text)
+    if not raw_blocks:
+        return None
+    objs: List[Mapping[str, Any]] = []
+    for raw in raw_blocks:
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            return None
+        if not isinstance(obj, Mapping):
+            return None
+        objs.append(obj)
+    return objs
+
+
 def _check_redteam_receipt_file(raw_path: Any, repo_root: Path) -> bool:
-    """Verify on-disk Phase 5 red-team receipt contains Stage 5 AIRTIGHT_HALT rubric."""
+    """Verify on-disk Phase 5 red-team receipt passes rubric_grade_gate at Stage 5."""
     target = _resolve_proof_path(raw_path, repo_root)
     if target is None:
         return False
     text = target.read_text(encoding="utf-8", errors="replace")
-    match = _RUBRIC_BLOCK_RE.search(text)
-    if not match:
+    rgg = _load_rubric_grade_gate()
+    res = rgg.evaluate_rubric_text(text, repo_root=None, require_witness=False)
+    if res.get("status") != "VALID" or res.get("verdict") != "AIRTIGHT_HALT":
         return False
-    try:
-        obj = json.loads(match.group(1))
-    except ValueError:
-        return False
-    return (
-        isinstance(obj, Mapping)
-        and obj.get("stage") == 5
-        and obj.get("verdict") == "AIRTIGHT_HALT"
-        and _matches_receipt_repo(obj, repo_root)
+    objs = _parse_receipt_blocks(text, rgg)
+    return bool(objs) and all(
+        obj.get("stage") == 5 and _matches_receipt_repo(obj, repo_root)
+        for obj in objs
     )
 
 
@@ -1274,9 +1328,14 @@ def _check_disk_closure_proofs(
     manifest: Mapping[str, Any],
     repo_root: Path,
     verified_ids: Set[str],
+    scope_prefix: Optional[str] = None,
 ) -> bool:
     """Enforce mandatory on-disk file coverage ledger and closure proofs."""
-    scope_str = str(manifest.get("scope_prefix", ""))
+    scope_str = (
+        str(manifest.get("scope_prefix", ""))
+        if scope_prefix is None
+        else scope_prefix
+    )
     if not _check_file_coverage_ledger(
         manifest.get("file_coverage_ledger"), repo_root, verified_ids, scope_str
     ):
@@ -1318,12 +1377,15 @@ def _needs_disk_closure_fail(
     require_manifest: bool,
     repo_root: Optional[Path],
     verified_ids: Optional[Set[str]],
+    scope_prefix: Optional[str] = None,
 ) -> bool:
     """Return True if disk closure proofs are required and fail validation."""
     if repo_root is None or not require_manifest:
         return False
     v_ids = set() if verified_ids is None else verified_ids
-    return not _check_disk_closure_proofs(manifest, repo_root, v_ids)
+    return not _check_disk_closure_proofs(
+        manifest, repo_root, v_ids, scope_prefix=scope_prefix
+    )
 
 
 def _check_exhaustiveness_manifest(
@@ -1331,6 +1393,7 @@ def _check_exhaustiveness_manifest(
     require_manifest: bool = False,
     repo_root: Optional[Path] = None,
     verified_ids: Optional[Set[str]] = None,
+    scope_prefix: Optional[str] = None,
 ) -> str:
     """Validate exhaustiveness_manifest dict for 4-surface and disk-grounded closure."""
     if manifest is None:
@@ -1338,7 +1401,11 @@ def _check_exhaustiveness_manifest(
     if not _is_valid_manifest_dict(manifest):
         return "incomplete_exhaustiveness_manifest"
     if _needs_disk_closure_fail(
-        manifest, require_manifest, repo_root, verified_ids
+        manifest,
+        require_manifest,
+        repo_root,
+        verified_ids,
+        scope_prefix=scope_prefix,
     ):
         return "incomplete_exhaustiveness_manifest"
     return "ok"
@@ -1509,6 +1576,7 @@ def evaluate_bake_inputs(
     z3_data: Mapping[str, Any],
     findings_payload: Any,
     repo_root: Path,
+    scope_prefix: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Evaluate AST audit, Z3 proof, exhaustiveness manifest, and findings."""
     surface_gap_details = audit_repo_surfaces(repo_root)
@@ -1534,6 +1602,7 @@ def evaluate_bake_inputs(
         require_manifest=req_manifest,
         repo_root=repo_root,
         verified_ids=verified_ids,
+        scope_prefix=scope_prefix,
     )
     exhaustiveness_status = _finalize_exhaustiveness_status(
         base_exh, req_manifest, verified, surface_gap_details, repo_root=repo_root
@@ -1731,8 +1800,23 @@ def _verify_manifest_self_test(repo_root: Path, anchor: str) -> Optional[str]:
         return f"Expected INCOMPLETE_AUDIT_RETRY, got {res_inc['status']}"
 
     rt_receipt = repo_root / "rt_receipt.md"
+    tag = "RUBRIC_" + "SCORE"
+    rt_payload = {
+        "stage": 5,
+        "role": "Red-Team Independent Reviewer",
+        "verdict": "AIRTIGHT_HALT",
+        "criteria": [
+            {"id": "c1", "evidence": "rt_transcript.jsonl:1", "score": 3},
+            {"id": "c2", "evidence": "surfaces audited", "score": 3},
+            {"id": "c3", "evidence": "zero gaps", "score": 3},
+            {"id": "c4", "evidence": "coverage verified", "score": 3},
+        ],
+        "min_score": 3,
+        "total_score": 12,
+        "threshold": 9,
+    }
     rt_receipt.write_text(
-        '<RUBRIC_SCORE>\n{"stage": 5, "verdict": "AIRTIGHT_HALT"}\n</RUBRIC_SCORE>\n',
+        f"<{tag}>\n{json.dumps(rt_payload)}\n</{tag}>\n",
         encoding="utf-8",
     )
     rt_trans = repo_root / "rt_transcript.jsonl"
@@ -1990,9 +2074,12 @@ def _normalize_cli_findings_payload(
         payload = {"findings": findings_data}
     else:
         payload = {"findings": []}
-    if scope_prefix and isinstance(payload.get("exhaustiveness_manifest"), Mapping):
+    if isinstance(payload.get("exhaustiveness_manifest"), Mapping):
         manifest = dict(payload["exhaustiveness_manifest"])
-        manifest.setdefault("scope_prefix", scope_prefix)
+        if scope_prefix:
+            manifest["scope_prefix"] = scope_prefix
+        else:
+            manifest.pop("scope_prefix", None)
         payload["exhaustiveness_manifest"] = manifest
     return payload
 
@@ -2011,6 +2098,7 @@ def _execute_cli_gate(args: argparse.Namespace) -> int:
             z3_data=z3_data if isinstance(z3_data, Mapping) else {},
             findings_payload=findings_data,
             repo_root=Path(args.repo_root),
+            scope_prefix=str(args.scope or ""),
         )
         _write_json_file(Path(args.output_json), result)
     except (OSError, ValueError, KeyError) as exc:

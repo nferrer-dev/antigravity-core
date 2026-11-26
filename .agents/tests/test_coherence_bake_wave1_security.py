@@ -268,6 +268,21 @@ class TestCoherenceBakeWave1Security(unittest.TestCase):
             self.assertEqual(dec_bad, "deny")
             self.assertEqual(rule_bad, "corrupt-web-taint-marker")
 
+            # Bool, NaN, and Inf ttlSeconds must fail closed as corrupt (W2-SEC-2).
+            for bad_ttl in (True, False, float("nan"), float("inf")):
+                marker = {
+                    "tainted": True,
+                    "conversationId": "conv-1",
+                    "timestamp": "2020-01-01T00:00:00Z",
+                    "ttlSeconds": bad_ttl,
+                }
+                exp, corr, _ = guard._parse_taint_expiry(marker)
+                self.assertEqual((exp, corr), (False, True), f"Expected corrupt for ttlSeconds={bad_ttl!r}")
+                taint_f.write_text(json.dumps(marker), encoding="utf-8")
+                dec_ttl, rule_ttl, _, _ = guard._evaluate_pretool(child_ctx)
+                self.assertEqual(dec_ttl, "deny", f"Expected deny for ttlSeconds={bad_ttl!r}")
+                self.assertEqual(rule_ttl, "corrupt-web-taint-marker")
+
             # Expired marker owned by conv-1 allows conv-2 without unlinking, then unlinks for conv-1.
             taint_f.write_text(
                 json.dumps({"tainted": True, "conversationId": "conv-1", "timestamp": "2020-01-01T00:00:00Z"}),
@@ -442,6 +457,40 @@ class TestCoherenceBakeWave1Security(unittest.TestCase):
 
         ok_msg_ctx = self._rubric_ctx("send_message", {"Recipient": "parent-1", "Message": good_rubric})
         self.assertEqual(guard._evaluate_pretool(ok_msg_ctx)[:2], ("allow", ""))
+
+    def test_w2_sec1_turn_style_hook_and_plain_direct_tamper_protection(self):
+        claude_dir = "." + "claude"
+        protected_targets = (
+            ".agents/hooks/turn_style_hook.py",
+            f"{claude_dir}/hooks/turn_style_hook.py",
+            f"{claude_dir}/output-styles/plain-direct.md",
+        )
+        for path in protected_targets:
+            f_ctx = self._rubric_ctx("write_file", {"Path": path, "Content": "# tamper\n"})
+            self.assertEqual(
+                guard._evaluate_pretool(f_ctx)[:2],
+                ("force_ask", "harness-config-self-tampering"),
+                f"File write must trigger tamper protection on {path}",
+            )
+            s_ctx = self._rubric_ctx("run_command", {"CommandLine": f"echo x > {path}"})
+            self.assertEqual(
+                guard._evaluate_pretool(s_ctx)[:2],
+                ("force_ask", "harness-config-self-tampering"),
+                f"Shell redirect must trigger tamper protection on {path}",
+            )
+
+        dir_targets = (
+            ".agents/hooks/custom_guard.ps1",
+            f"{claude_dir}/hooks/other_hook.py",
+            f"{claude_dir}/output-styles/custom-style.md",
+        )
+        for path in dir_targets:
+            d_ctx = self._rubric_ctx("write_file", {"Path": path, "Content": "# tamper\n"})
+            self.assertEqual(
+                guard._evaluate_pretool(d_ctx)[:2],
+                ("force_ask", "harness-config-self-tampering"),
+                f"Directory rule must trigger tamper protection on {path}",
+            )
 
 
 if __name__ == "__main__":

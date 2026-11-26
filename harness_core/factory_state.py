@@ -1381,10 +1381,20 @@ def _check_single_stack(name: str, bv: dict[str, Any], curr: Any, allow_ref: int
     return errs
 
 
+def _has_build_regression(base: sqlite3.Row, build_exit: int, allow_broken_build: bool) -> bool:
+    if build_exit < 0 or build_exit > base["build_exit"]:
+        return True
+    return build_exit != 0 and not allow_broken_build
+
+
 def _collect_build_and_stack_regressions(
-    base: sqlite3.Row, build_exit: int, stack_metrics: dict[str, Any] | None, allow_ref: int
+    base: sqlite3.Row,
+    build_exit: int,
+    stack_metrics: dict[str, Any] | None,
+    allow_ref: int,
+    allow_broken_build: bool = False,
 ) -> list[str]:
-    reasons = ["build_exit_regression"] if (build_exit != 0 or build_exit > base["build_exit"]) else []
+    reasons = ["build_exit_regression"] if _has_build_regression(base, build_exit, allow_broken_build) else []
     base_stacks = json.loads(base["stack_metrics_json"])
     if not base_stacks:
         return reasons
@@ -1453,13 +1463,16 @@ def eval_baseline(
         base = conn.execute("SELECT * FROM baselines WHERE run_id=?", (run_id,)).fetchone()
         if base is None:
             raise RuntimeError("cannot evaluate baseline before capture_baseline")
+        allow_broken = bool(_get_contract_policy(conn, run_id).get("allow_broken_baseline_build"))
         reasons = _collect_test_regressions(base, test_exit, failing_tests, total_tests, passed_tests)
         reasons.extend(
             _collect_lint_and_fail_regressions(
                 base, lint_exit, failing_tests, total_tests, lint_warnings, allow_test_refactor
             )
         )
-        reasons.extend(_collect_build_and_stack_regressions(base, build_exit, stack_metrics, allow_test_refactor))
+        reasons.extend(
+            _collect_build_and_stack_regressions(base, build_exit, stack_metrics, allow_test_refactor, allow_broken)
+        )
         passed = len(reasons) == 0
         conn.execute("UPDATE baselines SET eval_passed=? WHERE run_id=?", (1 if passed else 0, run_id))
         _append_event(conn, run_id, None, "BASELINE_EVALUATED", {"passed": passed, "reasons": reasons})
@@ -2174,6 +2187,7 @@ def complete_task(
     """Transition a task to PASSED only if patch_sha256, QC layers, and baseline eval passed."""
 
     def _op(conn: sqlite3.Connection) -> dict[str, Any]:
+        _enforce_run_guards(conn, run_id, None)
         task = conn.execute("SELECT * FROM tasks WHERE run_id=? AND task_id=?", (run_id, task_id)).fetchone()
         if task is None or not task["patch_sha256"]:
             raise RuntimeError("cannot complete task without verified patch_sha256")

@@ -343,6 +343,12 @@ class TestWave1Batch3Parity(unittest.TestCase):
         self.assertIn("logical_z3_polyfill.py", readme)
         self.assertIn("Tri-Harness", readme)
         self.assertIn("Codex", readme)
+        for skill in ("skill-creator", "plain-writing", "iso-24495"):
+            self.assertIn(skill, readme)
+            doc02 = (REPO_ROOT / "docs" / "best-practices" / "02-skills-and-progressive-disclosure.md").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn(skill, doc02)
 
         bp_dir = REPO_ROOT / "docs" / "best-practices"
         doc01 = (bp_dir / "01-rules-and-instructions.md").read_text(encoding="utf-8")

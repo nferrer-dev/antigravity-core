@@ -162,6 +162,13 @@ class TestTurnStyleLayer(unittest.TestCase):
             r2 = _run_py_s(AG_HOOK_PY, ("--harness", "antigravity"), json.dumps(turn1_inv2), cwd=cwd_dir)
             self.assertEqual(json.loads(r2.stdout), {})
 
+            turn1_step_adv = dict(turn1_inv1, initialNumSteps=13, invocationNum=2)
+            r2_adv = _run_py_s(AG_HOOK_PY, ("--harness", "antigravity"), json.dumps(turn1_step_adv), cwd=cwd_dir)
+            self.assertEqual(json.loads(r2_adv.stdout), {})
+
+            r_retry = _run_py_s(AG_HOOK_PY, ("--harness", "antigravity"), json.dumps(turn1_inv1), cwd=cwd_dir)
+            self.assertEqual(json.loads(r_retry.stdout), {})
+
             turn2_repeat = dict(turn1_inv1, initialNumSteps=9, invocationNum=1)
             r3 = _run_py_s(AG_HOOK_PY, ("--harness", "antigravity"), json.dumps(turn2_repeat), cwd=cwd_dir)
             self.assertEqual(
@@ -410,6 +417,7 @@ class TestTurnStyleLayer(unittest.TestCase):
         self.assertEqual(ag_hooks["brc-and-secret-guard"]["PostToolUse"][0]["hooks"][0]["timeout"], 3)
 
         cl_settings = json.loads((CL_DIR / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(cl_settings.get("outputStyle"), "Plain Direct")
         ups = cl_settings["hooks"]["UserPromptSubmit"]
         self.assertEqual(ups[0]["hooks"][0]["timeout"], 2)
         ups_cmd = ups[0]["hooks"][0]["command"]
@@ -418,7 +426,7 @@ class TestTurnStyleLayer(unittest.TestCase):
 
         cx_raw = CX_CFG_TOML.read_text(encoding="utf-8")
         parsed_cx = tomllib.loads(cx_raw)
-        self.assertEqual(parsed_cx.get("personality"), "pragmatic")
+        self.assertEqual(parsed_cx.get("personality"), "none")
         self.assertEqual(parsed_cx.get("model_verbosity"), "low")
         self.assertLess(cx_raw.index("personality"), cx_raw.index("[features]"))
         self.assertLess(cx_raw.index("model_verbosity"), cx_raw.index("[features]"))
@@ -433,6 +441,28 @@ class TestTurnStyleLayer(unittest.TestCase):
             (fake_global / "mcp_config.json").write_bytes(
                 (REPO_ROOT / ".agents" / "mcp_config.json").read_bytes()
             )
+            fake_cl_default = tp / "cl_default"
+            fake_cl_default.mkdir(parents=True)
+            (fake_cl_default / "settings.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+            cl_errs, cl_msgs = sgc.verify_or_sync_claude(
+                REPO_ROOT, fake_global, fake_cl_default, apply_changes=True
+            )
+            self.assertEqual(cl_errs, [], cl_msgs)
+            synced_cl = json.loads((fake_cl_default / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(synced_cl.get("outputStyle"), "Plain Direct")
+
+            fake_cl_custom = tp / "cl_custom"
+            fake_cl_custom.mkdir(parents=True)
+            (fake_cl_custom / "settings.json").write_text(
+                '{"outputStyle": "Explanatory", "hooks": {}}\n', encoding="utf-8"
+            )
+            cl_c_errs, cl_c_msgs = sgc.verify_or_sync_claude(
+                REPO_ROOT, fake_global, fake_cl_custom, apply_changes=True
+            )
+            self.assertEqual(cl_c_errs, [], cl_c_msgs)
+            kept_cl = json.loads((fake_cl_custom / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(kept_cl.get("outputStyle"), "Explanatory")
+
             fake_cx = tp / "codex"
             fake_cx.mkdir(parents=True)
             (fake_cx / "config.toml").write_text(
@@ -489,8 +519,11 @@ class TestTurnStyleLayer(unittest.TestCase):
             "turn_style.py",
             "turn_style_hook.py",
             "plain-direct.md",
+            "outputStyle",
+            "Plain Direct",
             "personality",
             "model_verbosity",
+            "codex-cli 0.115.0",
         ):
             self.assertIn(tok, doc03, f"Guide 03 missing {tok!r}")
 

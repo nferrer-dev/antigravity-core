@@ -99,8 +99,22 @@ class TestCoherenceBakeWave1Gates(unittest.TestCase):
     def _valid_manifest_for(self, cbg, repo_root: Path) -> dict:
         rt_receipt = repo_root / "rt_receipt.md"
         tag = "RUBRIC_" + "SCORE"
+        rt_payload = {
+            "stage": 5,
+            "role": "Red-Team Independent Reviewer",
+            "verdict": "AIRTIGHT_HALT",
+            "criteria": [
+                {"id": "c1", "evidence": "rt_transcript.jsonl:1", "score": 3},
+                {"id": "c2", "evidence": "harness_core audited", "score": 3},
+                {"id": "c3", "evidence": "tests verified", "score": 3},
+                {"id": "c4", "evidence": "security clean", "score": 3},
+            ],
+            "min_score": 3,
+            "total_score": 12,
+            "threshold": 9,
+        }
         rt_receipt.write_text(
-            f'<{tag}>\n{{"stage": 5, "verdict": "AIRTIGHT_HALT"}}\n</{tag}>\n',
+            f"<{tag}>\n{json.dumps(rt_payload)}\n</{tag}>\n",
             encoding="utf-8",
         )
         rt_trans = repo_root / "rt_transcript.jsonl"
@@ -541,6 +555,165 @@ class TestCoherenceBakeWave1Gates(unittest.TestCase):
                 res_evil = scg.run_skill_oss_adapters(evil, harness="agents")
             tools = {a["tool"]: a for a in res_evil["adapters"]}
             self.assertEqual(tools["skills-ref"]["engine"], "skills-ref")
+
+    def test_w2_coh2_cobb_douglas_receipt_and_cli_scope(self):
+        cbg = _load_mod("w2_cbg", REPO_ROOT / "harness_core" / "coherence_bake_gate.py")
+        self.assertEqual(
+            cbg._check_rubric_scores({"rubric_scores": {"c1": 2, "c2": 2, "c3": 2, "c4": 3}}),
+            "finding_rubric_below_threshold",
+        )
+        self.assertIsNone(
+            cbg._check_rubric_scores({"rubric_scores": {"c1": 2, "c2": 2, "c3": 3, "c4": 3}})
+        )
+        surfaces = cbg.REQUIRED_AUDIT_SURFACES
+        self.assertFalse(cbg._check_redteam_rubric({surfaces[0]: 2, surfaces[1]: 2, surfaces[2]: 2, surfaces[3]: 3}))
+        self.assertTrue(cbg._check_redteam_rubric({surfaces[0]: 2, surfaces[1]: 2, surfaces[2]: 3, surfaces[3]: 3}))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            tag = "RUBRIC_" + "SCORE"
+            bad_rt = td / "bad_rt.md"
+            bad_rt.write_text(f'<{tag}>\n{{"stage": 5, "verdict": "AIRTIGHT_HALT"}}\n</{tag}>\n', encoding="utf-8")
+            self.assertFalse(cbg._check_redteam_receipt_file("bad_rt.md", td))
+
+            weak_rt = td / "weak_rt.md"
+            weak_payload = {
+                "stage": 5,
+                "role": "Red-Team Independent Reviewer",
+                "verdict": "AIRTIGHT_HALT",
+                "criteria": [
+                    {"id": "c1", "evidence": "a", "score": 2},
+                    {"id": "c2", "evidence": "b", "score": 2},
+                    {"id": "c3", "evidence": "c", "score": 2},
+                    {"id": "c4", "evidence": "d", "score": 3},
+                ],
+            }
+            weak_rt.write_text(f"<{tag}>\n{json.dumps(weak_payload)}\n</{tag}>\n", encoding="utf-8")
+            self.assertFalse(cbg._check_redteam_receipt_file("weak_rt.md", td))
+
+            (td / "src").mkdir()
+            (td / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+            (td / "docs").mkdir()
+            (td / "docs" / "b.md").write_text("# doc\n", encoding="utf-8")
+            manifest = self._valid_manifest_for(cbg, td)
+            manifest["scope_prefix"] = "docs"
+            manifest["file_coverage_ledger"] = cbg.build_file_coverage_ledger(td, scope_prefix="docs")
+
+            norm_scoped = cbg._normalize_cli_findings_payload(
+                {"findings": [], "exhaustiveness_manifest": dict(manifest)}, "src"
+            )
+            self.assertEqual(norm_scoped["exhaustiveness_manifest"]["scope_prefix"], "src")
+            norm_unscoped = cbg._normalize_cli_findings_payload(
+                {"findings": [], "exhaustiveness_manifest": dict(manifest)}, ""
+            )
+            self.assertNotIn("scope_prefix", norm_unscoped["exhaustiveness_manifest"])
+
+            spoof_res = cbg.evaluate_bake_inputs(
+                {"contract_gaps": 0, "unindexed_hot_paths": 0},
+                {"status": "SAT", "unconstrained_variables": []},
+                {"findings": [], "exhaustiveness_manifest": manifest},
+                td,
+                scope_prefix="",
+            )
+            self.assertEqual(spoof_res["exhaustiveness_status"], "incomplete_exhaustiveness_manifest")
+
+    def test_w2_coh3_broken_baseline_build_and_complete_task_guards(self):
+        fs = _load_mod("w2_fs", REPO_ROOT / "harness_core" / "factory_state.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            db = str(td / "st.sqlite")
+            plan = td / "implementation_plan.md"
+            s3 = td / "stage3.md"
+            plan.write_text("# Plan\n", encoding="utf-8")
+            tag = "RUBRIC_" + "SCORE"
+            rub = {
+                "stage": 3,
+                "role": "Adjudicator",
+                "verdict": "PROCEED",
+                "criteria": [
+                    {"id": "a", "evidence": "src/app.py:1", "score": 3},
+                    {"id": "b", "evidence": "src/app.py:2", "score": 3},
+                    {"id": "c", "evidence": "src/app.py:3", "score": 3},
+                ],
+            }
+            s3.write_text(f"<{tag}>{json.dumps(rub)}</{tag}>\n[GLOBAL VERDICT: PROCEED]\n", encoding="utf-8")
+
+            fs.init_run(db, "r-w2", str(td), max_total_invocations=2)
+            fs.register_contract(
+                db, "r-w2", str(plan), str(s3), ["src/**"], [],
+                policy={"require_baseline": 1, "allow_broken_baseline_build": 1},
+            )
+            fs.add_wave(db, "r-w2", 0)
+            fs.add_task(db, "r-w2", "t1", 0, "Build", ["src/app.py"], [])
+            fs.capture_baseline(db, "r-w2", "factory/r-w2", "abc", 1, 0, 0, [], 1, 1, 0, build_exit=1)
+            fs.start_wave(db, "r-w2", 0, "abc")
+            fs.claim_task(db, "r-w2", "t1", "worker-1")
+
+            self.assertFalse(fs.eval_baseline(db, "r-w2", 0, 0, [], 1, 1, 0, build_exit=2)["passed"])
+            self.assertFalse(fs.eval_baseline(db, "r-w2", 0, 0, [], 1, 1, 0, build_exit=-9)["passed"])
+            self.assertTrue(fs.eval_baseline(db, "r-w2", 0, 0, [], 1, 1, 0, build_exit=1)["passed"])
+
+            patch_f = td / "t1.patch"
+            patch_f.write_text(
+                "diff --git a/src/app.py b/src/app.py\n"
+                "--- a/src/app.py\n+++ b/src/app.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n",
+                encoding="utf-8",
+            )
+            vp = fs.verify_patch(db, "r-w2", "t1", str(patch_f))
+            for layer in (
+                "L1_brc_taint", "L2_patch_firewall", "L3_static_lint",
+                "L4_tdd_integrity", "L7_wave_integration", "L8_stage4_audit",
+            ):
+                fs.record_qc(db, "r-w2", "t1", 0, layer, "PASS", 0, "ok")
+
+            fs.record_invocation(db, "r-w2", "L8_audit")
+            with self.assertRaisesRegex(RuntimeError, "ceiling|halted"):
+                fs.complete_task(db, "r-w2", "t1", patch_sha256=vp["patch_sha256"])
+
+    def test_w2_coh4_multi_terminal_deadlock_and_adapter_failure(self):
+        lz3 = _load_mod("w2_lz3", REPO_ROOT / "harness_core" / "logical_z3_polyfill.py")
+        sm_multi = lz3.solve_spec(
+            {
+                "variables": {"state": [0, 1, 2], "next_state": [0, 1, 2]},
+                "constraints": ["state == 0 and (next_state == 1 or next_state == 2)"],
+                "state_machine": {
+                    "state_vars": ["state"],
+                    "init": ["state == 0"],
+                    "invariants": ["state >= 0 and state <= 2"],
+                    "terminal": ["state == 1", "state == 2"],
+                },
+            }
+        )
+        self.assertEqual(sm_multi.get("status"), "SAT", sm_multi)
+        self.assertTrue(sm_multi.get("temporal_verified"))
+
+        sm_bad = lz3.solve_spec(
+            {
+                "variables": {"state": [0, 1, 2, 3], "next_state": [0, 1, 2, 3]},
+                "constraints": ["state == 0 and (next_state == 1 or next_state == 3)"],
+                "state_machine": {
+                    "state_vars": ["state"],
+                    "init": ["state == 0"],
+                    "invariants": ["state >= 0 and state <= 3"],
+                    "terminal": ["state == 1", "state == 2"],
+                },
+            }
+        )
+        self.assertEqual(sm_bad.get("status"), "REFUTED", sm_bad)
+        self.assertEqual(sm_bad.get("temporal_violation"), "DEADLOCK")
+
+        with mock.patch.object(
+            lz3,
+            "_probe_formal_cli",
+            side_effect=lambda tool, _args: {
+                "tool": tool,
+                "status": "FAIL" if tool == "crosshair" else "PASS",
+                "engine": tool,
+                "detail": "counterexample found",
+            },
+        ):
+            fail_res = lz3.solve_spec({"variables": {"x": [1, 2]}, "constraints": ["x == 1"]})
+        self.assertEqual(fail_res.get("status"), "REFUTED", fail_res)
 
 
 if __name__ == "__main__":

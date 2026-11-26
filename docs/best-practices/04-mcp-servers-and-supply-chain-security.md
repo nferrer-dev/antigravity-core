@@ -90,10 +90,10 @@ MCP attack vectors:
    version pin (e.g., requiring `some-mcp-server@1.2.3`).
 2. **Cross-Harness Catalog Parity (`.agents/mcp_config.json`, `.mcp.json`, `~/.claude.json`, `~/.codex/config.toml`)**:
    `INV-2` and [`sync_global_config.py`](../../.agents/scripts/sync_global_config.py)
-   (`check_or_sync_claude_mcp` and `verify_or_sync_codex`, `Addendum 8`) verify that the core servers
-   (`code-graph-context`, `rea`) remain synchronized across Google
+   (`check_or_sync_claude_mcp` and `verify_or_sync_codex`, `Addendum 8`) verify that the core server
+   (`code-graph-context`) remains synchronized across Google
    Antigravity, Claude Code, and OpenAI Codex without clobbering user-specific
-   third-party servers in `~/.claude.json` or `~/.codex/config.toml`.
+   or optional machine-local servers (such as `rea`) in `~/.claude.json` or `~/.codex/config.toml`.
 
 ---
 

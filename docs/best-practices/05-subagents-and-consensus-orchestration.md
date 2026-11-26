@@ -41,14 +41,13 @@ for interactive user approval until the 3-minute `schedule` timer expires.
 
 `antigravity-core` eliminates this failure mode at the declarative manifest layer:
 - **Google Antigravity ([`.agents/agents/stage3-design-reviewer.md`](../../.agents/agents/stage3-design-reviewer.md) & [`stage4-code-auditor.md`](../../.agents/agents/stage4-code-auditor.md))**:
-  Declares `commandExecutionPolicy: off` and `artifactReviewPolicy: auto`,
-  restricting committee subagents to pure read-only inspection (`view_file`,
-  `grep_search`, `find_by_name`).
+  Declares `model: inherit`, read-only `tools: [view_file, send_message, grep_search, find_by_name]`,
+  and `commandExecutionPolicy: off`, restricting committee subagents to pure read-only inspection.
 - **Claude Code ([`.claude/agents/*.md`](../../.claude/agents/))**:
   Both auditor/reviewer manifests
   ([`stage3-design-reviewer.md`](../../.claude/agents/stage3-design-reviewer.md)
   and [`stage4-code-auditor.md`](../../.claude/agents/stage4-code-auditor.md))
-  declare `tools: Read, Grep, Glob` and `disallowedTools: Write, Edit, MultiEdit, Bash, NotebookEdit`, while write-capable coding subagents execute in isolated git worktrees (`isolation: worktree`).
+  declare `tools: Read, Grep, Glob` (omitting `Write`, `Edit`, `MultiEdit`, and `Bash` from their tool allowlist).
 
 ### 2.2 Subagent Mandatory Access Control (`SEAgent` & `MiniScope`, `RB-9` & `RB-18`)
 

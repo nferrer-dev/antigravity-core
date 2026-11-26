@@ -15,7 +15,7 @@ OpenAI Codex sessions operating on non-Codex tasks MUST treat other harness dire
 ## No Guessing Protocol
 
 1. **Deduction vs. Guessing**: Use fact-based deductive reasoning from repository files, AST symbols, test outputs, or primary documentation. Any assumption that cannot cite a concrete file path, line number, API output, or official specification is a blind guess and is strictly forbidden.
-2. **Proactive Ambiguity Resolution**: Conduct a bounded search first (`rg -n`, `git grep -n`, or `Select-String` via `exec_command`/`Bash`). Do not enter unbounded search loops. If ambiguity remains or requires a subjective product/design choice, trigger the Standardized Failure State.
+2. **Proactive Ambiguity Resolution**: Conduct a bounded search first (`rg -n`, `git grep -n`, or `Select-String` via `exec_command`). Do not enter unbounded search loops. If ambiguity remains or requires a subjective product/design choice, trigger the Standardized Failure State.
 3. **Standardized Failure State**: Immediately halt execution and report:
    - What you **DO** know with certainty.
    - What you **DO NOT** know.

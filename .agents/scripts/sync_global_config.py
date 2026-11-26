@@ -1030,8 +1030,34 @@ def _reconcile_required_hooks(data, required_hooks, json_path, apply_changes):
     return modified, errors
 
 
+def _is_valid_top_str(val):
+    """Return True if val is a non-empty non-whitespace string."""
+    return isinstance(val, str) and bool(val.strip())
+
+
+def _reconcile_default_top_keys(data, default_top_keys, json_path, apply_changes):
+    """Insert missing default top-level keys without clobbering existing user values."""
+    modified, errors = False, []
+    for key, default_val in (default_top_keys or {}).items():
+        if key not in data:
+            if apply_changes:
+                data.setdefault(key, default_val)
+                modified = True
+            else:
+                errors.append("Global %s missing %s" % (json_path, key))
+        elif isinstance(default_val, str) and not _is_valid_top_str(data.get(key)):
+            errors.append("Global %s key %s must be a non-empty string" % (json_path, key))
+    return modified, errors
+
+
 def _sync_hooks_container_file(
-    json_path, required_hooks, label, backup_subdir, apply_changes, backup_dir
+    json_path,
+    required_hooks,
+    label,
+    backup_subdir,
+    apply_changes,
+    backup_dir,
+    default_top_keys=None,
 ):
     """Non-destructively upsert required_hooks into settings.json or hooks.json."""
     data, errors = _load_hooks_container_json(json_path, apply_changes)
@@ -1041,7 +1067,12 @@ def _sync_hooks_container_file(
     modified, h_errs = _reconcile_required_hooks(
         data, required_hooks, json_path, apply_changes
     )
+    k_mod, k_errs = _reconcile_default_top_keys(
+        data, default_top_keys, json_path, apply_changes
+    )
+    modified = modified or k_mod
     errors.extend(h_errs)
+    errors.extend(k_errs)
     if apply_changes and (modified or not json_path.is_file()):
         b_path = (
             Path(backup_dir) / backup_subdir / (json_path.name + ".bak")
@@ -1129,7 +1160,13 @@ def verify_or_sync_claude(
         .read_text(encoding="utf-8")
         .replace(CLAUDE_HOOKS_VAR, hooks_dir_posix)
     )
-    required_hooks = json.loads(canon_settings_raw).get("hooks", {})
+    canon_settings = json.loads(canon_settings_raw)
+    required_hooks = canon_settings.get("hooks", {})
+    default_top = (
+        {"outputStyle": canon_settings["outputStyle"]}
+        if "outputStyle" in canon_settings
+        else None
+    )
     h_errs, h_msgs = _sync_hooks_container_file(
         claude_dir / "settings.json",
         required_hooks,
@@ -1137,6 +1174,7 @@ def verify_or_sync_claude(
         "claude",
         apply_changes,
         backup_dir,
+        default_top_keys=default_top,
     )
     errors.extend(h_errs)
     messages.extend(h_msgs)
@@ -1160,7 +1198,7 @@ _CODEX_FORCED_ROOT_KEYS = (
     ("project_doc_max_bytes", "project_doc_max_bytes = 65536"),
 )
 _CODEX_DEFAULT_ROOT_KEYS = (
-    ("personality", 'personality = "pragmatic"'),
+    ("personality", 'personality = "none"'),
     ("model_verbosity", 'model_verbosity = "low"'),
 )
 
@@ -1711,6 +1749,8 @@ def _verify_claude_hooks_and_styles(fake_claude, merged_settings):
         return ["Self-test failed: plain-direct output style was not synced"]
     if not (fake_claude / "hooks" / "turn_style_hook.py").is_file():
         return ["Self-test failed: Claude turn_style_hook.py was not synced"]
+    if merged_settings.get("outputStyle") != "Plain Direct":
+        return ["Self-test failed: default outputStyle was not synced"]
     ups_entries = merged_settings.get("hooks", {}).get("UserPromptSubmit", [])
     if not any("turn_style_hook.py" in _item_commands_string(e) for e in ups_entries):
         return ["Self-test failed: UserPromptSubmit hook was not synced"]
@@ -1776,7 +1816,7 @@ def _self_test_check_codex_toml_clean(fake_codex):
         parsed_x.get("model_verbosity"),
         win_tbl.get("sandbox") if isinstance(win_tbl, dict) else None,
     )
-    if expected_root != (["CODEX.md"], 65536, "gpt-5.4", "pragmatic", "low", "elevated"):
+    if expected_root != (["CODEX.md"], 65536, "gpt-5.4", "none", "low", "elevated"):
         return ["Self-test failed: Codex TOML clean merge incorrect"]
     if {"ida-pro-mcp", "code-graph-context"} - set(mcp_srvs) or ("cor" + "tex") in mcp_srvs:
         return ["Self-test failed: Codex TOML clean merge incorrect"]

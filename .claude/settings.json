@@ -1,4 +1,5 @@
 {
+  "outputStyle": "Plain Direct",
   "hooks": {
     "PreToolUse": [
       {

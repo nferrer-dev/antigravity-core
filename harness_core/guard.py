@@ -42,14 +42,15 @@ _SECRET_PATH_PAT = (
 )
 _TAMPER_FILE_PAT = (
     r"(?i)(?:^|[\\/])(?:hooks\.json|settings\.json|brc-guard\.ps1|telemetry-append\.ps1|"
-    r"ag_guard\.py|telemetry_append\.py|validate_tree\.py|validate_core\.py|"
-    r"\.pre-commit-config\.yaml|mcp_config\.json|\.mcp\.json|plugin\.json|"
+    r"ag_guard\.py|telemetry_append\.py|validate_tree\.py|validate_core\.py|turn_style_hook\.py|"
+    r"plain-direct\.md|\.pre-commit-config\.yaml|mcp_config\.json|\.mcp\.json|plugin\.json|"
     r"AGENTS\.md|CLAUDE\.md|CODEX\.md|config\.toml|antigravity\.rules|agentic_telemetry\.md)$"
 )
 _TAMPER_DIR_PAT = (
     r"(?i)(?:(?:^|[\\/])harness_core[\\/]|"
     r"(?:^|[\\/])\.(?:agents|claude|codex)[\\/](?:agents[\\/][^\\/]+\.(?:md|toml)|"
-    r"skills[\\/][^\\/]+[\\/]scripts[\\/][^\\/]+\.py)$)"
+    r"skills[\\/][^\\/]+[\\/]scripts[\\/][^\\/]+\.py|"
+    r"hooks[\\/][^\\/]+\.(?:py|ps1)|output-styles[\\/][^\\/]+\.md)$)"
 )
 _LINTER_TAMPER_PREFILTER_PAT = (
     r"(?i)(?:^|[\\/])(?:"
@@ -102,9 +103,9 @@ _SHELL_TAMPER_OP_PAT = (
     r"(?i)(?:>>?|Out-File|Set-Content|Add-Content|Copy-Item|Move-Item|Remove-Item|"
     r"\b(?:cp|mv|rm|del|tee)\b|WriteAllText|WriteAllLines|AppendAllText|sed\s+-i)"
     r"[^\r\n]*?(?:hooks\.json|settings\.json|brc-guard\.ps1|telemetry-append\.ps1|ag_guard\.py|"
-    r"telemetry_append\.py|validate_(?:core|tree)\.py|\.pre-commit-config\.yaml|mcp_config\.json|"
-    r"\.mcp\.json|plugin\.json|AGENTS\.md|CLAUDE\.md|CODEX\.md|config\.toml|antigravity\.rules|"
-    r"agentic_telemetry\.md|harness_core[/\\])"
+    r"telemetry_append\.py|validate_(?:core|tree)\.py|turn_style_hook\.py|plain-direct\.md|"
+    r"\.pre-commit-config\.yaml|mcp_config\.json|\.mcp\.json|plugin\.json|AGENTS\.md|CLAUDE\.md|"
+    r"CODEX\.md|config\.toml|antigravity\.rules|agentic_telemetry\.md|harness_core[/\\])"
 )
 _EGRESS_PAT = (
     r"(?i)(?:\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|nc|ncat|ssh|scp|rsync)\b|"
@@ -309,13 +310,22 @@ def _candidate_taint_paths(ctx: dict) -> list[str]:
     return list(dict.fromkeys(raw_cands))
 
 
+def _is_valid_taint_ttl(ttl: object) -> bool:
+    """Return True if ttl is a finite positive non-bool number."""
+    import math
+
+    if isinstance(ttl, bool) or not isinstance(ttl, (int, float)):
+        return False
+    return math.isfinite(ttl) and ttl > 0
+
+
 def _parse_taint_expiry(data: dict) -> tuple[bool, bool, str]:
     """Parse taint timestamp & TTL; return (is_expired, is_corrupt, reason)."""
     import datetime
 
     ts_raw = data.get("timestamp")
     ttl = data.get("ttlSeconds", 3600)
-    if not isinstance(ts_raw, str) or not isinstance(ttl, (int, float)) or ttl <= 0:
+    if not isinstance(ts_raw, str) or not _is_valid_taint_ttl(ttl):
         return False, True, "invalid timestamp/ttlSeconds in taint marker"
     try:
         dt = datetime.datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))

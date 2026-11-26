@@ -543,12 +543,13 @@ def _check_sm_safety(reachable, parent, state_vars, sm_invariants):
 
 
 def _check_sm_deadlock(reachable, adj, parent, state_vars, terminal_expr):
-    """Verify every 0-outdegree reachable state satisfies terminal_expr."""
+    """Verify every 0-outdegree reachable state satisfies at least one terminal predicate."""
+    terms = _normalize_str_list(terminal_expr)
     for s in reachable:
         if adj.get(s):
             continue
         env = dict(zip(state_vars, s))
-        if not terminal_expr or not _eval_expr(terminal_expr, env):
+        if not terms or not any(_eval_expr(t, env) for t in terms):
             return _reconstruct_trace(parent, s, state_vars)
     return None
 
@@ -649,9 +650,7 @@ def _verify_temporal_pillars(
             trace,
         )
     term_list = _normalize_str_list(sm.get("terminal"))
-    dl_trace = _check_sm_deadlock(
-        reachable, adj, parent, state_vars, term_list[0] if term_list else ""
-    )
+    dl_trace = _check_sm_deadlock(reachable, adj, parent, state_vars, term_list)
     if dl_trace is not None:
         return _build_temporal_refuted(
             engine_name,
@@ -1447,6 +1446,26 @@ def _try_import_z3():
         return None
 
 
+def _failed_formal_adapter(adapters):
+    """Return the first failed CrossHair or Quint adapter record, if any."""
+    for rec in adapters:
+        if rec.get("tool") in ("crosshair", "quint") and rec.get("status") == "FAIL":
+            return rec
+    return None
+
+
+def _apply_adapter_failure(res, adapters):
+    """Force REFUTED when an external formal adapter (CrossHair/Quint) reports FAIL."""
+    failed = _failed_formal_adapter(adapters)
+    if failed is not None and res.get("status") not in ("REFUTED", "UNSAT", "VACUOUS"):
+        out = dict(res)
+        out["status"] = "REFUTED"
+        out["refuted_invariant"] = str(failed.get("detail") or failed.get("tool"))
+        out["failed_adapter"] = failed.get("tool")
+        return out
+    return res
+
+
 def _build_strict_unavailable_res(z3_mod, adapters, require_z3, strict_tools):
     """Return tool_unavailable receipt when require_z3 or strict_tools blocks fallback."""
     if require_z3 and z3_mod is None:
@@ -1458,7 +1477,7 @@ def _build_strict_unavailable_res(z3_mod, adapters, require_z3, strict_tools):
             "adapters": adapters,
         }
     any_unavail = any(a["status"] == "TOOL_UNAVAILABLE" for a in adapters)
-    if strict_tools and any_unavail:
+    if strict_tools and any_unavail and _failed_formal_adapter(adapters) is None:
         return {
             "status": "tool_unavailable",
             "z3_status": "ok" if z3_mod is not None else "tool_unavailable",
@@ -1480,14 +1499,10 @@ def solve_spec(spec, require_z3=False, strict_tools=False):
     blocked = _build_strict_unavailable_res(z3_mod, adapters, require_z3, strict_tools)
     if blocked is not None:
         return _attach_program_target_metadata(blocked, compiled)
-    if z3_res is not None:
-        z3_res.setdefault("z3_status", "ok")
-        z3_res["adapters"] = adapters
-        return _attach_program_target_metadata(z3_res, compiled)
-    res = solve_finite_domain(compiled)
-    res.setdefault("z3_status", "tool_unavailable")
-    res["adapters"] = adapters
-    return _attach_program_target_metadata(res, compiled)
+    base_res = z3_res if z3_res is not None else solve_finite_domain(compiled)
+    base_res.setdefault("z3_status", "ok" if z3_res is not None else "tool_unavailable")
+    base_res["adapters"] = adapters
+    return _attach_program_target_metadata(_apply_adapter_failure(base_res, adapters), compiled)
 
 
 def _check_ast_sandbox_safety():

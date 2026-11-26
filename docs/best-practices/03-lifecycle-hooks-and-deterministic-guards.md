@@ -186,15 +186,20 @@ files, code output, or subagent machine tags:
 1. **Google Antigravity (`PreInvocation`)**: [`.agents/hooks.json`](../../.agents/hooks.json)
    registers the `"plain-direct-turn-style"` group (`"enabled": true`,
    `"timeout": 2`, lowering `PostToolUse` `"timeout"` to `3` so total hook
-   budget remains `5 + 3 + 5 + 2 = 15 s`). Using `initialNumSteps`,
-   `invocationNum`, and a 16-hex SHA-256 `input_hash` of `lastUserInput`, it
-   emits `injectSteps` once per user prompt (including repeated prompts like
-   `"yes"` when `initialNumSteps` advances) while returning `{}` on mid-turn
-   tool loops. State (~80 bytes via atomic temp-file + `os.replace`) lives under
+   budget remains `5 + 3 + 5 + 2 = 15 s`). Checking `invocationNum` first,
+   `invocationNum == 1` injects once per `(initialNumSteps, input_hash)` (so
+   repeated identical prompts like `"yes"` on a new user turn inject cleanly
+   while same-step retries deduplicate), whereas `invocationNum > 1` injects
+   only when `input_hash` changes (preventing repeated mid-turn tool-loop
+   injections even as `initialNumSteps` advances); absent `invocationNum` falls
+   back to `initialNumSteps` and `input_hash`. State (~80 bytes via atomic
+   temp-file + `os.replace`) lives under
    `<artifactDirectoryPath>/scratch/.turn_style_state_<conv_hash>.json` or OS
    tempdir — never under `<cwd>/scratch/`.
 2. **Claude Code (`UserPromptSubmit` & Output Style)**: [`.claude/settings.json`](../../.claude/settings.json)
-   runs `python -S "$CLAUDE_PROJECT_DIR/.claude/hooks/turn_style_hook.py" --harness claude`
+   sets `"outputStyle": "Plain Direct"` (preserved via non-clobbering
+   insert-if-absent sync in [`sync_global_config.py`](../../.agents/scripts/sync_global_config.py))
+   and runs `python -S "$CLAUDE_PROJECT_DIR/.claude/hooks/turn_style_hook.py" --harness claude`
    (`"timeout": 2`, total `22 s <= 30 s`) to inject
    `hookSpecificOutput.additionalContext`, paired with
    [`.claude/output-styles/plain-direct.md`](../../.claude/output-styles/plain-direct.md)
@@ -204,10 +209,15 @@ files, code output, or subagent machine tags:
    structural subagent dispatch markers match (while still injecting on human
    questions mentioning repo files such as `rubric_grade_gate` or `Stage 3`),
    and fails open with `{}` on malformed stdin or I/O errors.
-4. **OpenAI Codex (`personality` & `model_verbosity`)**: [`.codex/config.toml`](../../.codex/config.toml)
-   sets root-level `personality = "pragmatic"` and `model_verbosity = "low"`
-   before `[features]`, preserved non-destructively via insert-if-absent during
-   [`sync_global_config.py`](../../.agents/scripts/sync_global_config.py) runs.
+4. **OpenAI Codex (`personality`, `model_verbosity`, & `hooks.json` Compatibility)**:
+   [`.codex/config.toml`](../../.codex/config.toml) sets root-level
+   `personality = "none"` (replacing deprecated `"pragmatic"`) and
+   `model_verbosity = "low"` before `[features]`, preserved non-destructively
+   via insert-if-absent during [`sync_global_config.py`](../../.agents/scripts/sync_global_config.py)
+   runs. Standalone `codex-cli 0.115.0` does not yet ship `UserPromptSubmit`
+   (unlike newer Codex Desktop `hooks.json` rollouts), so
+   [`.codex/hooks.json`](../../.codex/hooks.json) restricts to `PreToolUse`,
+   `Stop`, and `SubagentStop`.
 
 ---
 

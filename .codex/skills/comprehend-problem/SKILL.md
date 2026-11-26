@@ -18,7 +18,7 @@ Execute the chosen path using the designated tooling:
 
 ### A. Structural (CodeGraphContext)
 1. If the `code-graph-context` MCP server is configured, call its tools directly (`mcp__code-graph-context__<tool>`) to perform an AST traversal (e.g., extracting a call graph or blast radius).
-2. **Graceful Degradation (Polyfill)**: If the server is unavailable or errors, you MUST fall back to the bundled pure-Python polyfill at `scripts/structural_graph_polyfill.py` inside this skill's directory. Run it via `exec_command`/`Bash` (using `~/.codex/skills/comprehend-problem/scripts/...` when operating outside `antigravity-core`):
+2. **Graceful Degradation (Polyfill)**: If the server is unavailable or errors, you MUST fall back to the bundled pure-Python polyfill at `scripts/structural_graph_polyfill.py` inside this skill's directory. Run it via `exec_command` (using `~/.codex/skills/comprehend-problem/scripts/...` when operating outside `antigravity-core`):
    `python .codex/skills/comprehend-problem/scripts/structural_graph_polyfill.py <target_directory> <output_json_path>` (or `python ~/.codex/skills/comprehend-problem/scripts/structural_graph_polyfill.py <target_directory> <output_json_path>`)
    Point `<output_json_path>` at the session scratchpad directory (see Section 3).
 3. Either engine yields a JSON graph.
@@ -26,7 +26,7 @@ Execute the chosen path using the designated tooling:
 ### B. Logical (Chiasmus / Z3 Polyfill)
 1. The `chiasmus` MCP server is **optional and absent by default**. Check whether `mcp__chiasmus__*` tools exist before routing here.
 2. If configured: translate the problem requirements into formal constraints, run Z3 SMT logic proofs via the server, and extract verifiable invariants.
-3. **Graceful Degradation (Polyfill)**: If not configured, fall back to the bundled Python Z3 polyfill at `scripts/logical_z3_polyfill.py` inside this skill's directory. Run it via `exec_command`/`Bash`:
+3. **Graceful Degradation (Polyfill)**: If not configured, fall back to the bundled Python Z3 polyfill at `scripts/logical_z3_polyfill.py` inside this skill's directory. Run it via `exec_command`:
    `python .codex/skills/comprehend-problem/scripts/logical_z3_polyfill.py <spec_json_path> <output_json_path>` (or `python ~/.codex/skills/comprehend-problem/scripts/logical_z3_polyfill.py <spec_json_path> <output_json_path>`)
 4. **VeriHarness 2.0–3.0 Formal Verification Capabilities (`logical_z3_polyfill.py`)**:
     - Single-step Python AST-to-SMT verification via `"program_target": {"file": "<repo_rel_path>", "function": "<func_name>", "result_var": "result", "preconditions": [...], "postconditions": [...]}` (computing `function_ast_sha256`).

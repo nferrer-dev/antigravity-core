@@ -12,7 +12,7 @@ Use this skill when spawned as the **Security Auditor** subagent in the Stage 4 
 To eliminate speculative false positives while catching concrete vulnerabilities, execute two sequential passes over the localized diff:
 
 ### Pass 1: Candidate Vulnerability Hunting
-Inspect the localized diff (and use `Grep` or `Read` to inspect immediate call sites when needed) across six deterministic threat categories:
+Inspect the localized diff (and inspect immediate call sites via `rg -n` and file reads when needed) across six deterministic threat categories:
 
 1. **Command & Shell Injection (CWE-78):**
    - Unsanitized string interpolation or concatenation into shell invocations (`subprocess` with `shell=True`, `os.system`, PowerShell dynamic script blocks, or unquoted variable expansion).
@@ -41,7 +41,7 @@ Inspect the localized diff (and use `Grep` or `Read` to inspect immediate call s
 For each candidate finding from Pass 1, verify:
 - **Diff Attribution (Bounded Quality Constraints):** Was the vulnerability introduced or exposed by the current diff? Do NOT block the consensus loop over pre-existing technical debt in untouched lines.
 - **Concrete Reachability:** Trace the data flow from input or caller to sink within the target file. Discard purely theoretical risks that are already mitigated by upstream validation or OS-level isolation.
-- **Edge-Case Check:** If `.codex/skills/security-auditor/security-auditor-edge-cases.md` exists, Read it and verify the diff against any project-specific security heuristics recorded there.
+- **Edge-Case Check:** If `.codex/skills/security-auditor/security-auditor-edge-cases.md` exists, read it and verify the diff against any project-specific security heuristics recorded there.
 
 ## 2. Output Contract (VeriHarness & BARS Rubric Gate)
 

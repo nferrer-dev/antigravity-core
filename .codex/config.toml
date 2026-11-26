@@ -2,7 +2,7 @@
 # Top-level keys MUST appear before any [section] header.
 project_doc_fallback_filenames = ["CODEX.md"]
 project_doc_max_bytes = 65536
-personality = "pragmatic"
+personality = "none"
 model_verbosity = "low"
 
 [features]

@@ -26,8 +26,9 @@ In Google Antigravity, plugin components (`rules/AGENTS.md`, `skills/*/SKILL.md`
 `agents/*.md`, `hooks.json`, `mcp_config.json`) are **auto-discovered by
 directory convention** relative to the plugin root. Both
 [`validate_tree.py`](../../.agents/tests/validate_tree.py) (`check_inv2_json_and_paths`,
-lines `158–168` and `922–960`) and
-[`package_plugin.py`](../../.agents/scripts/package_plugin.py) (`lines 21–31`)
+lines `245` to `248`, delegating to [`validate_core.py`](../../harness_core/validate_core.py)
+`ALLOWED_PLUGIN_FIELDS` lines `47` to `56` and `check_plugin_manifest` lines `1323` to `1340`) and
+[`package_plugin.py`](../../.agents/scripts/package_plugin.py) (lines `22` to `31`)
 enforce the exact **8-key `ALLOWED_PLUGIN_FIELDS` whitelist**:
 
 - `$schema` (must equal `"https://antigravity.google/schemas/v1/plugin.json"`)

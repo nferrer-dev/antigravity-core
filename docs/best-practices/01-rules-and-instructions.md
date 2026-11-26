@@ -129,9 +129,9 @@ focused modules under [`.claude/rules/`](../../.claude/rules/):
 - [`tdd.md`](../../.claude/rules/tdd.md)
 - [`telemetry.md`](../../.claude/rules/telemetry.md)
 
-Each file stays between `1.5 KB` and `9.0 KB`, eliminating serial-position
-middle-dip and allowing path-scoped loading via `paths:` frontmatter globs when
-applicable.
+Each file stays between `2.9 KB` (`telemetry.md`) and `9.5 KB`
+(`pipeline.md`), eliminating serial-position middle-dip and allowing path-scoped
+loading via `paths:` frontmatter globs when applicable.
 
 ---
 

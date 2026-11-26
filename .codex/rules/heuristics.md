@@ -27,7 +27,7 @@ Curated heuristics adopted from the Antigravity SOP audit. Binding unless a more
 - **Immediate Task Completion**: Mark todos as completed as soon as done. Do not batch.
 - **Tool Failure Adjustment**: If the user denies a tool call, reason about why and adjust instead of retrying the exact same call.
 - **No Time Estimates**: Never give time predictions for how long tasks will take.
-- **Dedicated Tool Preference**: Use Read/Write/Edit/Grep/Glob for file operations. Reserve Bash for actual system commands.
+- **Dedicated Tool Preference**: Use native file inspection, `apply_patch`, and bounded search (`rg -n`) for file operations; reserve `exec_command` shell invocations for tests, git, and build commands.
 - **Git Commit Safety**: Always create NEW commits rather than amending if pre-commit hooks fail.
 - **Thundering Herd Mitigation**: Jitter cron/scheduled tasks away from exact 0/30 minutes.
 - **Mandatory Schema Audits**: ALWAYS read the target tool's schema before a direct `mcp__<server>__<tool>` call (inspect the deferred schema or server definition first) to prevent blind parameter failures.
@@ -51,7 +51,7 @@ Curated heuristics adopted from the Antigravity SOP audit. Binding unless a more
 ## Agentic Workflow & Communication
 
 1. **"Show, Don't Tell" Ban**: NEVER explicitly explain compliance with user instructions (e.g., "Here is the concise version"). *Exception: this ban covers conversational filler only and DOES NOT suppress mandatory system signaling (e.g., `[VERDICT: APPROVE]`, `<BLAST_RADIUS>` XML, or blocked-state markers).*
-2. **Never Delegate Understanding (Bounded)**: Give subagents concrete, deterministic starting points (absolute paths, distilled objectives), but do NOT preemptively supply exact line numbers — MVC mandates that subagents retain the autonomy to pinpoint targets with Grep.
+2. **Never Delegate Understanding (Bounded)**: Give subagents concrete, deterministic starting points (absolute paths, distilled objectives), but do NOT preemptively supply exact line numbers — MVC mandates that subagents retain the autonomy to pinpoint targets with `rg -n` via `exec_command`.
 3. **Directives vs. Inquiries Discrimination**: Strictly limit "Inquiries" to research and proposal; do NOT mutate files until a corresponding "Directive" is given. *Exception: respects the Triviality Exemption — an exploratory subagent may immediately fix a non-functional typo or trivial formatting error it encounters.*
 
 ## Code & Memory Hygiene
