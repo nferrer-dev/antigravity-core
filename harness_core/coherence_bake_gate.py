@@ -1875,6 +1875,90 @@ def _verify_manifest_self_test(repo_root: Path, anchor: str) -> Optional[str]:
     cl_rel = ("." + "claude") + "/tests/validate_tree.py"
     if cl_rel not in build_file_coverage_ledger(repo_root):
         return "Expected peer harness tree in file_coverage_ledger"
+    return _verify_git_repo_closure_self_test()
+
+
+def _make_git_closure_manifest(ledger: Dict[str, Dict[str, str]]) -> Dict[str, Any]:
+    """Build a Stage 5 exhaustiveness manifest for git-repo closure self-tests."""
+    return {
+        "uncapped_discovery": True,
+        "full_suite_executed": True,
+        "closed_loop_reaudit": True,
+        "independent_redteam_reaudit": True,
+        "surfaces_audited": {k: True for k in REQUIRED_AUDIT_SURFACES},
+        "redteam_rubric_score": {k: 3 for k in REQUIRED_AUDIT_SURFACES},
+        "test_failures": 0,
+        "invariant_violations": 0,
+        "redteam_transcript_errors": 0,
+        "file_coverage_ledger": ledger,
+        "wave_history": [{"wave": 1, "findings_count": 0, "files_modified": 0}],
+        "redteam_receipt_path": "rt_receipt.md",
+        "redteam_transcript_path": "rt_transcript.jsonl",
+    }
+
+
+def _verify_git_repo_closure_self_test() -> Optional[str]:
+    """Verify git-repo Stage 5 receipt repo_name and transcript tool_calls gates."""
+    ast_ok = {"contract_gaps": 0, "unindexed_hot_paths": 0}
+    z3_ok = {"status": "SAT", "unconstrained_variables": []}
+    tag = "RUBRIC_" + "SCORE"
+    base_payload: Dict[str, Any] = {
+        "stage": 5,
+        "role": "Red-Team Independent Reviewer",
+        "verdict": "AIRTIGHT_HALT",
+        "criteria": [
+            {"id": "c1", "evidence": "rt_transcript.jsonl:1", "score": 3},
+            {"id": "c2", "evidence": "surfaces audited", "score": 3},
+            {"id": "c3", "evidence": "zero gaps", "score": 3},
+            {"id": "c4", "evidence": "coverage verified", "score": 3},
+        ],
+        "min_score": 3,
+        "total_score": 12,
+        "threshold": 9,
+    }
+    compliant_trans = (
+        '{"step": 1, "tool_calls": ["read_file"], "status": "DONE"}\n'
+        '{"step": 2, "status": "DONE"}\n'
+    )
+    with tempfile.TemporaryDirectory() as tmp_str:
+        git_root = Path(tmp_str)
+        (git_root / ".git").mkdir()
+        (git_root / "ok.py").write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
+        rt_receipt = git_root / "rt_receipt.md"
+        rt_trans = git_root / "rt_transcript.jsonl"
+
+        rt_receipt.write_text(f"<{tag}>\n{json.dumps(base_payload)}\n</{tag}>\n", encoding="utf-8")
+        rt_trans.write_text(compliant_trans, encoding="utf-8")
+        res1 = evaluate_bake_inputs(
+            ast_ok,
+            z3_ok,
+            {"findings": [], "exhaustiveness_manifest": _make_git_closure_manifest(build_file_coverage_ledger(git_root))},
+            git_root,
+        )
+        if res1["status"] != "INCOMPLETE_AUDIT_RETRY":
+            return f"Expected INCOMPLETE_AUDIT_RETRY for missing repo_name, got {res1}"
+
+        named_payload = dict(base_payload, repo_name=git_root.resolve().name)
+        rt_receipt.write_text(f"<{tag}>\n{json.dumps(named_payload)}\n</{tag}>\n", encoding="utf-8")
+        rt_trans.write_text('{"step": 1, "status": "DONE"}\n', encoding="utf-8")
+        res2 = evaluate_bake_inputs(
+            ast_ok,
+            z3_ok,
+            {"findings": [], "exhaustiveness_manifest": _make_git_closure_manifest(build_file_coverage_ledger(git_root))},
+            git_root,
+        )
+        if res2["status"] != "INCOMPLETE_AUDIT_RETRY":
+            return f"Expected INCOMPLETE_AUDIT_RETRY for short transcript, got {res2}"
+
+        rt_trans.write_text(compliant_trans, encoding="utf-8")
+        res3 = evaluate_bake_inputs(
+            ast_ok,
+            z3_ok,
+            {"findings": [], "exhaustiveness_manifest": _make_git_closure_manifest(build_file_coverage_ledger(git_root))},
+            git_root,
+        )
+        if res3["status"] != "AIRTIGHT_HALT":
+            return f"Expected AIRTIGHT_HALT for compliant git closure, got {res3}"
     return None
 
 

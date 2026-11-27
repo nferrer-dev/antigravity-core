@@ -1842,5 +1842,98 @@ class Wave10ConvergenceTest(unittest.TestCase):
                 self.assertEqual(resolve_fn(rel_tool), str(ws_tool))
 
 
+class Wave11ConvergenceTest(unittest.TestCase):
+    def _build_git_manifest(self, git_root: Path) -> dict[str, object]:
+        return {
+            "uncapped_discovery": True,
+            "full_suite_executed": True,
+            "closed_loop_reaudit": True,
+            "independent_redteam_reaudit": True,
+            "surfaces_audited": {k: True for k in coherence_bake_gate.REQUIRED_AUDIT_SURFACES},
+            "redteam_rubric_score": {k: 3 for k in coherence_bake_gate.REQUIRED_AUDIT_SURFACES},
+            "test_failures": 0,
+            "invariant_violations": 0,
+            "redteam_transcript_errors": 0,
+            "file_coverage_ledger": coherence_bake_gate.build_file_coverage_ledger(git_root),
+            "wave_history": [{"wave": 1, "findings_count": 0, "files_modified": 0}],
+            "redteam_receipt_path": "rt_receipt.md",
+            "redteam_transcript_path": "rt_transcript.jsonl",
+        }
+
+    def test_w11_coh_1_skill_and_edge_cases_document_git_closure_schema(self) -> None:
+        trees = (".agents", CL_DIR_NAME, CX_DIR_NAME)
+        for tree in trees:
+            skill_dir = REPO_ROOT / tree / "skills" / "coherence-bake"
+            for fname in ("SKILL.md", "coherence-bake-edge-cases.md"):
+                raw_bytes = (skill_dir / fname).read_bytes()
+                self.assertFalse(raw_bytes.startswith(b"\xef\xbb\xbf"), f"BOM in {tree}/{fname}")
+                self.assertNotIn(b"\r\n", raw_bytes, f"CRLF in {tree}/{fname}")
+                text = raw_bytes.decode("utf-8")
+                self.assertIn("repo_name", text, f"Missing repo_name in {tree}/{fname}")
+                self.assertIn("tool_calls", text, f"Missing tool_calls in {tree}/{fname}")
+            edge_lines = (skill_dir / "coherence-bake-edge-cases.md").read_text(encoding="utf-8").splitlines()
+            bullets = [ln for ln in edge_lines[1:] if ln.startswith("- ")]
+            self.assertLessEqual(len(bullets), 10, f"Exceeded bullet cap in {tree}")
+
+    def test_w11_coh_1_git_repo_redteam_closure_gate(self) -> None:
+        ast_ok = {"contract_gaps": 0, "unindexed_hot_paths": 0}
+        z3_ok = {"status": "SAT", "unconstrained_variables": []}
+        tag = "RUBRIC_" + "SCORE"
+        base_payload = {
+            "stage": 5,
+            "role": "Red-Team Independent Reviewer",
+            "verdict": "AIRTIGHT_HALT",
+            "criteria": [
+                {"id": "c1", "evidence": "rt_transcript.jsonl:1", "score": 3},
+                {"id": "c2", "evidence": "surfaces audited", "score": 3},
+                {"id": "c3", "evidence": "zero gaps", "score": 3},
+                {"id": "c4", "evidence": "coverage verified", "score": 3},
+            ],
+            "min_score": 3,
+            "total_score": 12,
+            "threshold": 9,
+        }
+        compliant_trans = (
+            '{"step": 1, "tool_calls": ["read_file"], "status": "DONE"}\n'
+            '{"step": 2, "status": "DONE"}\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            git_root = Path(tmp)
+            (git_root / ".git").mkdir()
+            (git_root / "ok.py").write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
+            rt_receipt = git_root / "rt_receipt.md"
+            rt_trans = git_root / "rt_transcript.jsonl"
+
+            rt_receipt.write_text(f"<{tag}>\n{json.dumps(base_payload)}\n</{tag}>\n", encoding="utf-8")
+            rt_trans.write_text(compliant_trans, encoding="utf-8")
+            res1 = coherence_bake_gate.evaluate_bake_inputs(
+                ast_ok,
+                z3_ok,
+                {"findings": [], "exhaustiveness_manifest": self._build_git_manifest(git_root)},
+                git_root,
+            )
+            self.assertEqual(res1["status"], "INCOMPLETE_AUDIT_RETRY")
+
+            named_payload = dict(base_payload, repo_name=git_root.resolve().name)
+            rt_receipt.write_text(f"<{tag}>\n{json.dumps(named_payload)}\n</{tag}>\n", encoding="utf-8")
+            rt_trans.write_text('{"step": 1, "status": "DONE"}\n', encoding="utf-8")
+            res2 = coherence_bake_gate.evaluate_bake_inputs(
+                ast_ok,
+                z3_ok,
+                {"findings": [], "exhaustiveness_manifest": self._build_git_manifest(git_root)},
+                git_root,
+            )
+            self.assertEqual(res2["status"], "INCOMPLETE_AUDIT_RETRY")
+
+            rt_trans.write_text(compliant_trans, encoding="utf-8")
+            res3 = coherence_bake_gate.evaluate_bake_inputs(
+                ast_ok,
+                z3_ok,
+                {"findings": [], "exhaustiveness_manifest": self._build_git_manifest(git_root)},
+                git_root,
+            )
+            self.assertEqual(res3["status"], "AIRTIGHT_HALT")
+
+
 if __name__ == "__main__":
     unittest.main()
