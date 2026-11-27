@@ -2170,7 +2170,7 @@ def _print_audit_repo_text(
 def _run_audit_repo_cli(args: argparse.Namespace) -> int:
     """Execute --audit-repo mode with tri-state OSS adapter receipts and --strict-tools/--allow-degraded."""
     repo_p = Path(args.audit_repo)
-    gaps = audit_repo_surfaces(repo_p)
+    gaps = audit_repo_surfaces(repo_p, scope_prefix=str(args.scope or ""))
     oss = run_oss_adapters(repo_p)
     adapters = oss["adapters"]
     status, unavail = _compute_audit_status(gaps, adapters, bool(args.strict_tools))

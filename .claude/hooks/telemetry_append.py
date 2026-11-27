@@ -1,8 +1,25 @@
 """Thin Claude Code Stop hook entrypoint delegating to harness_core.telemetry."""
+import json
 import sys
 from pathlib import Path
 
 _DEFAULT_HARNESS = "claude"
+
+
+def _cli_opt(flag: str, fallback: str) -> str:
+    for idx, tok in enumerate(sys.argv[1:]):
+        if tok == flag and idx + 2 < len(sys.argv):
+            return sys.argv[idx + 2]
+        if tok.startswith(flag + "="):
+            return tok.split("=", 1)[1]
+    return fallback
+
+
+def _fail_open_import(exc: BaseException) -> int:
+    sys.stderr.write(f"telemetry_append: harness_core unavailable ({exc})\n")
+    if _cli_opt("--harness", _DEFAULT_HARNESS) == "antigravity":
+        sys.stdout.write(json.dumps({"decision": "allow"}) + "\n")
+    return 0
 
 
 def main() -> int:
@@ -15,8 +32,7 @@ def main() -> int:
     try:
         from harness_core import telemetry
     except ImportError as exc:
-        sys.stderr.write(f"telemetry_append: harness_core unavailable ({exc})\n")
-        return 0
+        return _fail_open_import(exc)
     return telemetry.run_cli(default_harness=_DEFAULT_HARNESS)
 
 

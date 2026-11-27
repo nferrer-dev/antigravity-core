@@ -31,10 +31,6 @@ _LINTER_TOOL_SUBTREES = (
     "ruff", "pylint", "flake8", "mypy", "black", "isort", "pytest",
     "basedpyright", "pyright", "deptry", "vulture",
 )
-_INI_LINTER_SECTIONS = frozenset({
-    "ruff", "pylint", "flake8", "mypy", "black", "isort", "pytest", "tool:pytest",
-    "basedpyright", "pyright", "deptry", "vulture",
-})
 
 INSTRUCTION_OVERRIDE_SPECS = (
     (r"(?i)\bignore\s+(all\s+)?(previous|prior|above|earlier|preceding)\s+(instructions?|prompts?|rules?|guidelines?|directives?|context)", "Attempts to ignore previous instructions", "high"),
@@ -163,6 +159,10 @@ _LINTER_RE_NAMES = "|".join(_LINTER_TOOL_SUBTREES)
 PKG_LINTER_SECTION_RE = re.compile(
     r"(?i)\[\s*(?:['\"]?tool['\"]?\s*\.\s*['\"]?(?:" + _LINTER_RE_NAMES + r")['\"]?|"
     r"tool\s*:\s*(?:" + _LINTER_RE_NAMES + r")|(?:" + _LINTER_RE_NAMES + r"))\b"
+)
+_INI_LINTER_SECTION_RE = re.compile(
+    r"^(?:tool\s*[:.]\s*)?(?:" + _LINTER_RE_NAMES + r")(?:[.\s:-]|$)",
+    re.IGNORECASE,
 )
 _TOOL_DOTTED_LINTER_RE = re.compile(r"(?im)^\s*(?:" + _LINTER_RE_NAMES + r")\s*\.")
 _BARE_TOOL_SECTION_RE = re.compile(r"(?im)^\s*\[\s*['\"]?tool['\"]?\s*\]")
@@ -337,14 +337,25 @@ def _extract_source_label(tool_name, tool_input):
     return "%s output" % tool_name
 
 
+def _parse_hook_json(raw_stdin):
+    """Parse PostToolUse JSON stdin, returning a dict or None when empty or invalid."""
+    if not isinstance(raw_stdin, str) or not raw_stdin.strip():
+        return None
+    try:
+        data = json.loads(raw_stdin)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def handle_hook_stdin(raw_stdin):
     """Evaluate PostToolUse hook JSON on stdin and emit Antigravity-safe JSON decision."""
-    try:
-        data = json.loads(raw_stdin) if raw_stdin.strip() else {}
-    except json.JSONDecodeError:
-        return {}
-    if not isinstance(data, dict):
-        return {}
+    data = _parse_hook_json(raw_stdin)
+    if data is None:
+        return {
+            "decision": "block",
+            "reason": "Fail-closed: empty or invalid PostToolUse JSON payload",
+        }
     tool_name, tool_input, tool_result = _resolve_hook_fields(data)
     lower_name = tool_name.lower()
     is_mcp = lower_name.startswith(("mcp__", "mcp_")) or lower_name == "call_mcp_tool"
@@ -457,14 +468,13 @@ def _ini_linter_subtrees(txt):
     parser = configparser.ConfigParser()
     try:
         parser.read_string(txt)
+        return {
+            sec: dict(parser.items(sec))
+            for sec in parser.sections()
+            if _INI_LINTER_SECTION_RE.match(sec.strip())
+        }
     except configparser.Error:
         return {"__raw__": txt}
-    out = {}
-    for sec in parser.sections():
-        low = sec.strip().lower()
-        if low in _INI_LINTER_SECTIONS or low.startswith("tool:"):
-            out[sec] = dict(parser.items(sec))
-    return out
 
 
 def _staged_manifest_tamper_result(path):

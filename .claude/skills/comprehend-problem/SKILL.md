@@ -23,12 +23,11 @@ Execute the chosen path using the designated tooling:
    Point `<output_json_path>` at the session scratchpad directory (see Section 3).
 3. Either engine yields a JSON graph.
 
-### B. Logical (Chiasmus / Z3 Polyfill)
-1. The `chiasmus` MCP server is **optional and absent by default**. Check whether `mcp__chiasmus__*` tools exist before routing here.
-2. If configured: translate the problem requirements into formal constraints, run Z3 SMT logic proofs via the server, and extract verifiable invariants.
-3. **Graceful Degradation (Polyfill)**: If not configured, fall back to the bundled Python Z3 polyfill at `scripts/logical_z3_polyfill.py` inside this skill's directory. Run it via Bash:
+### B. Logical (Local Z3 Polyfill)
+1. Translate the problem requirements into formal constraints.
+2. Run the bundled Python Z3 polyfill at `scripts/logical_z3_polyfill.py` inside this skill's directory via Bash (using `z3-solver` when installed or its deterministic stdlib finite-domain fallback) to extract verifiable invariants:
    `python .claude/skills/comprehend-problem/scripts/logical_z3_polyfill.py <spec_json_path> <output_json_path>` (or `python ~/.claude/skills/comprehend-problem/scripts/logical_z3_polyfill.py <spec_json_path> <output_json_path>`)
-4. **VeriHarness 2.0–3.0 Formal Verification Capabilities (`logical_z3_polyfill.py`)**:
+3. **VeriHarness 2.0–3.0 Formal Verification Capabilities (`logical_z3_polyfill.py`)**:
     - Single-step Python AST-to-SMT verification via `"program_target": {"file": "<repo_rel_path>", "function": "<func_name>", "result_var": "result", "preconditions": [...], "postconditions": [...]}` (computing `function_ast_sha256`).
     - Multi-step TLA+-style temporal state-machine model checking via `"state_machine": {"state_vars": [...], "init": [...], "transitions": [...], "invariants": [...], "terminal": "...", "liveness": [...]}` (verifying Safety $\Box P$, Deadlock Freedom, and Liveness $\Diamond Q$ non-progress cycles).
     - Negative fault-mutation falsifiability via `"must_refute": [...]` and bidirectional clause equivalence via `"equivalence_constraints": [...]`.

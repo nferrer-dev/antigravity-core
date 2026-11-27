@@ -12,13 +12,21 @@ from typing import Any
 def _load_scanner():
     """Load the repo prompt-injection scanner without mutating sys.path permanently."""
     repo_root = Path(__file__).resolve().parent.parent
-    scanner_path = repo_root / ".agents" / "scripts" / "prompt_injection_scan.py"
-    spec = importlib.util.spec_from_file_location("prompt_injection_scan", scanner_path)
+    scanner_path = repo_root / "harness_core" / "prompt_injection_scan.py"
+    mod_name = "harness_core.prompt_injection_scan"
+    existing = sys.modules.get(mod_name)
+    if existing is not None:
+        return existing
+    spec = importlib.util.spec_from_file_location(mod_name, scanner_path)
     if spec is None or spec.loader is None:
         raise ImportError(f"Unable to load scanner from {scanner_path}")
     module = importlib.util.module_from_spec(spec)
-    sys.modules.setdefault("prompt_injection_scan", module)
-    spec.loader.exec_module(module)
+    orig_path = list(sys.path)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path[:] = orig_path
+    sys.modules[mod_name] = module
     return module
 
 

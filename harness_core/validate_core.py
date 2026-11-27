@@ -654,6 +654,26 @@ def _split_arg_segments(raw_tok):
     return [seg for seg in segments if seg]
 
 
+def _collect_wrapped_segments(args_val):
+    segments = [[]]
+    for raw_arg in args_val:
+        parts = _split_arg_segments(raw_arg)
+        if parts:
+            segments[-1].extend(parts[0])
+            segments.extend(parts[1:])
+    return segments
+
+
+def _segment_pkg_invocations(seg):
+    filtered = [t for t in seg if t.lower() not in _RB5_WRAPPER_FLAGS]
+    invocations = []
+    for idx, tok in enumerate(filtered):
+        tok_base = _cmd_basename(tok)
+        if tok_base in _RB5_PKG_RUNNERS:
+            invocations.append((tok_base, filtered[idx + 1 :]))
+    return invocations
+
+
 def _extract_wrapped_pkg_invocations(command, args_val):
     """Unwrap cmd/powershell/sh wrappers into npx/uvx/pipx invocations."""
     base = _cmd_basename(command)
@@ -661,20 +681,9 @@ def _extract_wrapped_pkg_invocations(command, args_val):
         return [(base, list(args_val))]
     if base not in _RB5_SHELL_WRAPPERS:
         return []
-    segments = [[]]
-    for raw_arg in args_val:
-        parts = _split_arg_segments(raw_arg)
-        if not parts:
-            continue
-        segments[-1].extend(parts[0])
-        segments.extend(parts[1:])
     invocations = []
-    for seg in segments:
-        filtered = [t for t in seg if t.lower() not in _RB5_WRAPPER_FLAGS]
-        for idx, tok in enumerate(filtered):
-            tok_base = _cmd_basename(tok)
-            if tok_base in _RB5_PKG_RUNNERS:
-                invocations.append((tok_base, filtered[idx + 1 :]))
+    for seg in _collect_wrapped_segments(args_val):
+        invocations.extend(_segment_pkg_invocations(seg))
     return invocations
 
 
@@ -1094,6 +1103,16 @@ def _check_swallowed_try(child, func_name, label):
     return []
 
 
+def _scan_test_child(child, func_name, label):
+    if isinstance(child, ast.Assert):
+        return 1, _check_tautological_assert(child, func_name, label)
+    if isinstance(child, ast.Call):
+        return _check_tautological_call(child, func_name, label)
+    if isinstance(child, ast.Try):
+        return 0, _check_swallowed_try(child, func_name, label)
+    return 0, []
+
+
 def _scan_test_method(node, label):
     violations = []
     for dec in node.decorator_list:
@@ -1101,15 +1120,9 @@ def _scan_test_method(node, label):
             violations.append("%s: %s uses forbidden skip decorator (reward-hacking guard)" % (label, node.name))
     assert_count = 0
     for child in ast.walk(node):
-        if isinstance(child, ast.Assert):
-            assert_count += 1
-            violations.extend(_check_tautological_assert(child, node.name, label))
-        elif isinstance(child, ast.Call):
-            delta, call_errs = _check_tautological_call(child, node.name, label)
-            assert_count += delta
-            violations.extend(call_errs)
-        elif isinstance(child, ast.Try):
-            violations.extend(_check_swallowed_try(child, node.name, label))
+        delta, errs = _scan_test_child(child, node.name, label)
+        assert_count += delta
+        violations.extend(errs)
     if assert_count == 0:
         violations.append("%s: %s contains zero assertions (reward-hacking guard)" % (label, node.name))
     return violations
@@ -1249,6 +1262,18 @@ DEFAULT_SKILL_AST_SCRIPTS = (
 )
 
 
+def _check_skill_line_cap_bytes(root, skill_file, raw_line_cap):
+    if raw_line_cap is None:
+        return []
+    raw = skill_file.read_bytes()
+    lines = raw.decode("utf-8", errors="replace").split("\n")
+    if len(lines) > raw_line_cap:
+        return [
+            "INV-1: %s: exceeds %d-line cap (%d lines)" % (rel(root, skill_file), raw_line_cap, len(lines))
+        ]
+    return []
+
+
 def check_inv1_skills_common(
     root,
     tree_rel,
@@ -1267,13 +1292,7 @@ def check_inv1_skills_common(
         if not (skills_root / exp_skill / "SKILL.md").is_file():
             violations.append("INV-1: %s/skills/%s/SKILL.md: missing expected skill" % (tree_rel, exp_skill))
     for skill_file in sorted(skills_root.glob("*/SKILL.md")):
-        if raw_line_cap is not None:
-            raw = skill_file.read_bytes()
-            lines = raw.decode("utf-8", errors="replace").split("\n")
-            if len(lines) > raw_line_cap:
-                violations.append(
-                    "INV-1: %s: exceeds %d-line cap (%d lines)" % (rel(root, skill_file), raw_line_cap, len(lines))
-                )
+        violations.extend(_check_skill_line_cap_bytes(root, skill_file, raw_line_cap))
         violations.extend(
             _check_skill_dir_entry(
                 root, skill_file, fm_parser, tree_rel, internal_committee_skills, check_disable_slash
@@ -1347,21 +1366,41 @@ def check_plugin_manifest(data, label, name_re):
     return violations
 
 
+def _check_one_md_links_and_paths(root, md_path, link_re, concrete_path_re):
+    violations = []
+    label = rel(root, md_path)
+    text = md_path.read_bytes().decode("utf-8", errors="replace")
+    if concrete_path_re is not None:
+        for ref_rel in extract_concrete_repo_paths(text, concrete_path_re):
+            if not (root / ref_rel).exists():
+                violations.append("INV-2: %s: referenced path %r does not exist" % (label, ref_rel))
+    for rel_link in extract_relative_md_links(text, link_re):
+        if not (md_path.parent / rel_link).resolve().exists():
+            violations.append("INV-2: %s: relative link %r does not exist" % (label, rel_link))
+    return violations
+
+
 def _check_md_links_and_paths(root, md_targets, link_re, concrete_path_re=None):
     violations = []
     for md_path in md_targets:
-        if not md_path.is_file():
-            continue
-        label = rel(root, md_path)
-        text = md_path.read_bytes().decode("utf-8", errors="replace")
-        if concrete_path_re is not None:
-            for ref_rel in extract_concrete_repo_paths(text, concrete_path_re):
-                if not (root / ref_rel).exists():
-                    violations.append("INV-2: %s: referenced path %r does not exist" % (label, ref_rel))
-        for rel_link in extract_relative_md_links(text, link_re):
-            if not (md_path.parent / rel_link).resolve().exists():
-                violations.append("INV-2: %s: relative link %r does not exist" % (label, rel_link))
+        if md_path.is_file():
+            violations.extend(_check_one_md_links_and_paths(root, md_path, link_re, concrete_path_re))
     return violations
+
+
+def _check_one_agents_json(root, path, name_re):
+    label = rel(root, path)
+    if not path.is_file():
+        return ["INV-2: %s: missing" % label]
+    try:
+        data = load_json(path)
+    except (ValueError, UnicodeDecodeError) as exc:
+        return ["INV-2: %s: %s" % (label, exc)]
+    if path.name == "mcp_config.json":
+        return validate_mcp_config(data, label, name_re, allow_user_paths=False)
+    if path.name == "plugin.json":
+        return check_plugin_manifest(data, label, name_re)
+    return []
 
 
 def _check_agents_json_files(root, name_re):
@@ -1378,18 +1417,7 @@ def _check_agents_json_files(root, name_re):
         root / _DOT_AG / "plugins" / "antigravity-core" / "plugin.json",
     )
     for path in required_json:
-        label = rel(root, path)
-        if not path.is_file():
-            violations.append("INV-2: %s: missing" % label)
-            continue
-        try:
-            data = load_json(path)
-            if path.name == "mcp_config.json":
-                violations.extend(validate_mcp_config(data, label, name_re, allow_user_paths=False))
-            elif path.name == "plugin.json":
-                violations.extend(check_plugin_manifest(data, label, name_re))
-        except (ValueError, UnicodeDecodeError) as exc:
-            violations.append("INV-2: %s: %s" % (label, exc))
+        violations.extend(_check_one_agents_json(root, path, name_re))
     return violations
 
 
@@ -1461,7 +1489,11 @@ def _check_claude_local_settings(root):
     return []
 
 
-def _check_claude_settings_and_mcp(root):
+_CLAUDE_MCP_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+
+
+def _check_claude_settings_and_mcp(root, name_re=None):
+    eff_name_re = _CLAUDE_MCP_NAME_RE if name_re is None else name_re
     violations = []
     for path in (root / _DOT_CL / "settings.json", root / ".mcp.json"):
         label = rel(root, path)
@@ -1474,15 +1506,13 @@ def _check_claude_settings_and_mcp(root):
             violations.append("INV-2: %s: %s" % (label, exc))
             continue
         if path.name == ".mcp.json":
-            servers = data.get("mcpServers") if isinstance(data, dict) else None
-            if not isinstance(servers, dict) or not servers:
-                violations.append("INV-2: %s: 'mcpServers' must be a non-empty object" % label)
+            violations.extend(validate_mcp_config(data, label, eff_name_re, allow_user_paths=False))
     return violations + _check_claude_local_settings(root)
 
 
-def check_inv2_claude(root, expected_agents, fm_line_re, link_re):
+def check_inv2_claude(root, expected_agents, fm_line_re, link_re, name_re=None):
     """Run INV-2 JSON, custom agent frontmatter, and relative link checks for Claude."""
-    violations = _check_claude_settings_and_mcp(root)
+    violations = _check_claude_settings_and_mcp(root, name_re=name_re)
     agents_dir = root / _DOT_CL / "agents"
     for stem in expected_agents:
         if not (agents_dir / ("%s.md" % stem)).is_file():
@@ -2046,6 +2076,20 @@ def check_inv5_rules_and_ps1(root, doc_filename, tree_rel, empty_ps1_error=True)
     return violations
 
 
+def _check_text_and_ps1_encoding(data, label, check_ps1_ascii, suffix):
+    violations = []
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        violations.append("INV-6: %s: not strict UTF-8 (%s)" % (label, exc))
+    if check_ps1_ascii and suffix == ".ps1":
+        try:
+            data.decode("ascii")
+        except UnicodeDecodeError:
+            violations.append("INV-6: %s: hook scripts declare ASCII-only and must stay pure ASCII" % label)
+    return violations
+
+
 def _check_one_file_encoding(root, path, check_ps1_ascii=False):
     label = rel(root, path)
     data = path.read_bytes()
@@ -2059,15 +2103,7 @@ def _check_one_file_encoding(root, path, check_ps1_ascii=False):
         violations.append("INV-6: %s: CRLF or bare CR byte present" % label)
     if has_forbidden_control_bytes(data):
         violations.append("INV-6: %s: forbidden ASCII control byte present" % label)
-    try:
-        data.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        violations.append("INV-6: %s: not strict UTF-8 (%s)" % (label, exc))
-    if check_ps1_ascii and path.suffix == ".ps1":
-        try:
-            data.decode("ascii")
-        except UnicodeDecodeError:
-            violations.append("INV-6: %s: hook scripts declare ASCII-only and must stay pure ASCII" % label)
+    violations.extend(_check_text_and_ps1_encoding(data, label, check_ps1_ascii, path.suffix))
     return violations
 
 
@@ -2207,26 +2243,38 @@ def _check_parity_hashes(root, tree_rel):
     return violations + _check_schema_parity(root, tree_rel)
 
 
+def _check_prod_mccabe(root, py_path, tree):
+    violations = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            comp = compute_func_mccabe(node)
+            if comp > 9:
+                violations.append(
+                    "INV-10: %s: function %s has McCabe complexity %d > 9"
+                    % (rel(root, py_path), node.name, comp)
+                )
+    return violations
+
+
+def _check_one_py_ast_limits(root, py_path, is_prod):
+    try:
+        tree = ast.parse(py_path.read_bytes().decode("utf-8", errors="replace"))
+    except SyntaxError:
+        return []
+    violations = [
+        "INV-10: %s: unused module-level constant %s" % (rel(root, py_path), unused_const)
+        for unused_const in find_unused_upper_constants(tree)
+    ]
+    if is_prod:
+        violations.extend(_check_prod_mccabe(root, py_path, tree))
+    return violations
+
+
 def _check_py_ast_limits(root, prod_py_files, all_py_files):
     violations = []
     for py_path in sorted(set(all_py_files)):
-        if not py_path.is_file():
-            continue
-        try:
-            tree = ast.parse(py_path.read_bytes().decode("utf-8", errors="replace"))
-        except SyntaxError:
-            continue
-        for unused_const in find_unused_upper_constants(tree):
-            violations.append("INV-10: %s: unused module-level constant %s" % (rel(root, py_path), unused_const))
-        if py_path in prod_py_files:
-            for node in ast.walk(tree):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    comp = compute_func_mccabe(node)
-                    if comp > 9:
-                        violations.append(
-                            "INV-10: %s: function %s has McCabe complexity %d > 9"
-                            % (rel(root, py_path), node.name, comp)
-                        )
+        if py_path.is_file():
+            violations.extend(_check_one_py_ast_limits(root, py_path, py_path in prod_py_files))
     return violations
 
 

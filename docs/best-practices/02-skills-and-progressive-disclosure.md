@@ -61,8 +61,8 @@ while keeping them 100% discoverable in the agent's skill catalog:
   [`validate_core.py`](../../harness_core/validate_core.py)).
 - **Claude Code (`.claude/skills/*/SKILL.md`)**: Kept strictly to
   `{name, description}` frontmatter (`allow_optional=False` in
-  [`validate_core.py`](../../harness_core/validate_core.py), lines `384` to
-  `388`), avoiding extra optional keys so tri-harness validation stays strict.
+  [`validate_core.py`](../../harness_core/validate_core.py), `_validate_skill_fm_fields`
+  lines `386` to `390`), avoiding extra optional keys so tri-harness validation stays strict.
 - **OpenAI Codex (`.codex/skills/*/SKILL.md` + `agents/openai.yaml`)**: Kept
   strictly to `{name, description}` in `SKILL.md` (`allow_optional=False`),
   while setting `policy.allow_implicit_invocation: false` inside

@@ -78,7 +78,11 @@ class TestPackagePlugin(unittest.TestCase):
             self.assertTrue(
                 (out_dir / "skills" / "security-auditor" / "SKILL.md").is_file()
             )
-            for script_name in ("secret_scan.py", "mcp_keyring_launcher.py"):
+            for script_name in (
+                "prompt_injection_scan.py",
+                "secret_scan.py",
+                "mcp_keyring_launcher.py",
+            ):
                 script_path = out_dir / "scripts" / script_name
                 self.assertTrue(
                     script_path.is_file(), f"Missing bundled script: {script_name}"

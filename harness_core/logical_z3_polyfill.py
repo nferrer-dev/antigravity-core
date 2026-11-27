@@ -1,9 +1,9 @@
 """Logical constraint solver polyfill (Stage 0 Epistemic Engine).
 
-Provides a deterministic CLI fallback when the optional `chiasmus` MCP server
-is unavailable. Uses `z3-solver` if installed in the active Python environment,
-and falls back to a deterministic stdlib finite-domain backtracking solver for
-ordering, boolean, and linear integer constraints.
+Stage 0 Z3 logical constraint verifier. Uses `z3-solver` if installed in the
+active Python environment, and falls back to a deterministic stdlib
+finite-domain backtracking solver for ordering, boolean, and linear integer
+constraints.
 
 Usage:
     python logical_z3_polyfill.py <spec_json_path> <output_json_path>

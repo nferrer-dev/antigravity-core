@@ -1,4 +1,5 @@
 """Thin Antigravity hook entrypoint delegating to harness_core.guard."""
+import json
 import os
 import sys
 
@@ -14,19 +15,13 @@ def _cli_opt(flag: str, fallback: str) -> str:
     return fallback
 
 
-def _fail_closed_import(exc: BaseException) -> int:
-    import json
+def _fail_closed_tamper(msg: str) -> int:
+    err = {"blocked": True, "rule": "prompt-injection-scanner-missing", "reason": msg}
+    print(json.dumps(err) if "--json" in sys.argv[1:] else msg)
+    return 2
 
-    harness = _cli_opt("--harness", _DEFAULT_HARNESS)
-    event = _cli_opt("--event", "PreToolUse")
-    msg = f"Fail-closed: harness_core unavailable ({exc})"
-    if event == "PostToolUse":
-        if harness == "codex":
-            sys.stderr.write(f"BLOCKED: {msg}\n")
-            return 2
-        sys.stderr.write(msg + "\n")
-        sys.stdout.write(json.dumps({"decision": "block", "reason": msg}) + "\n")
-        return 0
+
+def _fail_closed_pretool(harness: str, msg: str) -> int:
     if harness == "claude":
         sys.stdout.write(
             json.dumps(
@@ -46,6 +41,22 @@ def _fail_closed_import(exc: BaseException) -> int:
         return 2
     sys.stdout.write(json.dumps({"decision": "deny", "reason": msg}) + "\n")
     return 0
+
+
+def _fail_closed_import(exc: BaseException) -> int:
+    harness = _cli_opt("--harness", _DEFAULT_HARNESS)
+    event = _cli_opt("--event", "PreToolUse")
+    msg = f"Fail-closed: harness_core unavailable ({exc})"
+    if "--check-config-tamper" in sys.argv[1:]:
+        return _fail_closed_tamper(msg)
+    if event == "PostToolUse":
+        if harness == "codex":
+            sys.stderr.write(f"BLOCKED: {msg}\n")
+            return 2
+        sys.stderr.write(msg + "\n")
+        sys.stdout.write(json.dumps({"decision": "block", "reason": msg}) + "\n")
+        return 0
+    return _fail_closed_pretool(harness, msg)
 
 
 def main() -> int:

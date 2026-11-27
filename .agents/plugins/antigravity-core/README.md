@@ -8,7 +8,7 @@ Inside the `antigravity-core` source repository checkout, `.agents/` already pro
 
 ## Building a Standalone Distributable Bundle
 
-To materialize a complete, self-contained plugin directory (with `"disabled": false`, `harness_core/`, `rules/AGENTS.md`, `rules/*.md`, `agents/*.md`, `sidecars/`, `hooks.json`, `hooks/`, `mcp_config.json`, `skills/`, `scripts/secret_scan.py`, `scripts/mcp_keyring_launcher.py`, `skills/harness-scaffold/scripts/secret_scan.py`, and `integrity_manifest.json`) for installation under `~/.gemini/config/plugins/antigravity-core` or team distribution:
+To materialize a complete, self-contained plugin directory (with `"disabled": false`, `harness_core/`, `rules/AGENTS.md`, `rules/*.md`, `agents/*.md`, `sidecars/`, `hooks.json`, `hooks/`, `mcp_config.json`, `skills/`, `scripts/prompt_injection_scan.py`, `scripts/secret_scan.py`, `scripts/mcp_keyring_launcher.py`, `skills/harness-scaffold/scripts/secret_scan.py`, and `integrity_manifest.json`) for installation under `~/.gemini/config/plugins/antigravity-core` or team distribution:
 
 ```powershell
 python .agents/scripts/package_plugin.py --output-dir <target-dir> --enable

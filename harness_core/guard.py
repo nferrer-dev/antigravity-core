@@ -1137,9 +1137,11 @@ def _check_schedule_rule(ctx: dict) -> tuple[str, str, str] | None:
 _SUBAGENT_META_KEYS = ("Description", "description", "Role", "role", "Name", "name")
 
 
-def _extract_subagent_fields(args: dict) -> tuple[str, str, str]:
+def _extract_subagent_fields(args: dict, tool: str = "") -> tuple[str, str, str]:
     """Extract (prompt, role, agent_type) across Antigravity, Claude, and Codex subagent calls."""
     prompt = _first_exact_str(args, *_SUBAGENT_PROMPT_KEYS)
+    if not prompt and tool == "send_input":
+        prompt = _first_exact_str(args, "Input", "input")
     role = _first_str(args, "Role", "role", "Description", "description", "Name", "name", "agent_type")
     st_type = _first_str(args, "TypeName", "subagent_type", "agent_type")
     return prompt, role, st_type
@@ -1244,7 +1246,11 @@ def _check_entry_mvc_and_inj(
 
 
 def _check_one_subagent_entry(ctx: dict, entry: dict, is_tainted: bool) -> tuple[str, str, str] | None:
-    prompt, role, st_type = _extract_subagent_fields(entry)
+    prompt, role, st_type = _extract_subagent_fields(entry, ctx["tool"])
+    if ctx["tool"] == "send_input":
+        all_inputs = _collect_str_args(entry, (*_SUBAGENT_PROMPT_KEYS, "Input", "input"), strip_vals=False)
+        if len(all_inputs) > 1:
+            prompt = "\n".join(dict.fromkeys(all_inputs))
     best = _merge_hit(None, _check_entry_mvc_and_inj(ctx, entry, prompt))
     if _is_deny(best):
         return best

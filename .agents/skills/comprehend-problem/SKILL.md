@@ -21,11 +21,10 @@ Execute the chosen path using the designated tooling:
 2. **Graceful Degradation (Polyfill)**: If the `code-graph-context` server fails or is unavailable, you MUST fallback to executing the local pure-Python polyfill script located at `.agents/skills/comprehend-problem/scripts/structural_graph_polyfill.py` via the `run_command` tool.
 3. The output will be a JSON graph.
 
-### B. Logical (Chiasmus / Z3 Polyfill)
+### B. Logical (Local Z3 Polyfill)
 1. Translate the problem requirements into formal constraints.
-2. If the `chiasmus` MCP server is configured, use `call_mcp_tool` to run Z3 SMT logic proofs and extract verifiable invariants.
-3. **Graceful Degradation (Polyfill)**: If the `chiasmus` server is unavailable, you MUST fallback to executing the local Python Z3 polyfill script located at `.agents/skills/comprehend-problem/scripts/logical_z3_polyfill.py` via `run_command` (`python .agents/skills/comprehend-problem/scripts/logical_z3_polyfill.py <spec_json_path> <output_json_path>`).
-4. **VeriHarness 2.0–3.0 Formal Verification Capabilities (`logical_z3_polyfill.py`)**:
+2. Execute the local Python Z3 polyfill script located at `.agents/skills/comprehend-problem/scripts/logical_z3_polyfill.py` via `run_command` (`python .agents/skills/comprehend-problem/scripts/logical_z3_polyfill.py <spec_json_path> <output_json_path>`) to run Z3 SMT logic proofs (or its deterministic stdlib finite-domain fallback when `z3-solver` is absent) and extract verifiable invariants.
+3. **VeriHarness 2.0–3.0 Formal Verification Capabilities (`logical_z3_polyfill.py`)**:
     - Single-step Python AST-to-SMT verification via `"program_target": {"file": "<repo_rel_path>", "function": "<func_name>", "result_var": "result", "preconditions": [...], "postconditions": [...]}` (computing `function_ast_sha256`).
     - Multi-step TLA+-style temporal state-machine model checking via `"state_machine": {"state_vars": [...], "init": [...], "transitions": [...], "invariants": [...], "terminal": "...", "liveness": [...]}` (verifying Safety $\Box P$, Deadlock Freedom, and Liveness $\Diamond Q$ non-progress cycles).
     - Negative fault-mutation falsifiability via `"must_refute": [...]` and bidirectional clause equivalence via `"equivalence_constraints": [...]`.
