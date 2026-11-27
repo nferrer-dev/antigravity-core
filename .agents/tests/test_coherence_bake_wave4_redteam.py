@@ -1895,7 +1895,7 @@ class Wave11ConvergenceTest(unittest.TestCase):
         }
         compliant_trans = (
             '{"step": 1, "tool_calls": ["read_file"], "status": "DONE"}\n'
-            '{"step": 2, "status": "DONE"}\n'
+            '{"step": 2, "tool_calls": ["read_file"], "status": "DONE"}\n'
         )
         with tempfile.TemporaryDirectory() as tmp:
             git_root = Path(tmp)
@@ -1933,6 +1933,119 @@ class Wave11ConvergenceTest(unittest.TestCase):
                 git_root,
             )
             self.assertEqual(res3["status"], "AIRTIGHT_HALT")
+
+
+class Wave12ConvergenceTest(unittest.TestCase):
+    def _build_git_manifest(self, git_root: Path) -> dict[str, object]:
+        return {
+            "uncapped_discovery": True,
+            "full_suite_executed": True,
+            "closed_loop_reaudit": True,
+            "independent_redteam_reaudit": True,
+            "surfaces_audited": {k: True for k in coherence_bake_gate.REQUIRED_AUDIT_SURFACES},
+            "redteam_rubric_score": {k: 3 for k in coherence_bake_gate.REQUIRED_AUDIT_SURFACES},
+            "test_failures": 0,
+            "invariant_violations": 0,
+            "redteam_transcript_errors": 0,
+            "file_coverage_ledger": coherence_bake_gate.build_file_coverage_ledger(git_root),
+            "wave_history": [{"wave": 1, "findings_count": 0, "files_modified": 0}],
+            "redteam_receipt_path": "rt_receipt.md",
+            "redteam_transcript_path": "rt_transcript.jsonl",
+        }
+
+    def _write_named_receipt(self, git_root: Path) -> None:
+        tag = "RUBRIC_" + "SCORE"
+        payload = {
+            "stage": 5,
+            "role": "Red-Team Independent Reviewer",
+            "repo_name": git_root.resolve().name,
+            "verdict": "AIRTIGHT_HALT",
+            "criteria": [
+                {"id": "c1", "evidence": "rt_transcript.jsonl:1", "score": 3},
+                {"id": "c2", "evidence": "surfaces audited", "score": 3},
+                {"id": "c3", "evidence": "zero gaps", "score": 3},
+                {"id": "c4", "evidence": "coverage verified", "score": 3},
+            ],
+            "min_score": 3,
+            "total_score": 12,
+            "threshold": 9,
+        }
+        (git_root / "rt_receipt.md").write_text(
+            f"<{tag}>\n{json.dumps(payload)}\n</{tag}>\n", encoding="utf-8"
+        )
+
+    def test_w12_coh_1_transcript_brc_and_tool_calls_enforcement(self) -> None:
+        ast_ok = {"contract_gaps": 0, "unindexed_hot_paths": 0}
+        z3_ok = {"status": "SAT", "unconstrained_variables": []}
+        ok_1 = '{"step": 1, "tool_calls": ["read_file"], "status": "DONE"}'
+        ok_2 = '{"step": 2, "tool_calls": ["read_file"], "status": "DONE"}'
+        brc_out = json.dumps(
+            {"step": 1, "tool_calls": ["run_command"], "output": "BLOCKED by BRC", "status": "DONE"}
+        )
+        spoof_note = json.dumps(
+            {"step": 2, "note": 'literal "tool_calls" spoof', "status": "DONE"}
+        )
+        missing_tools = '{"step": 2, "status": "DONE"}'
+        read_showing = json.dumps(
+            {
+                "step": 2,
+                "tool_calls": ["read_file"],
+                "content": "Read OK\nShowing lines 1-5 of 5\n1: BLOCKED by BRC",
+                "status": "DONE",
+            }
+        )
+        planner_brc = json.dumps(
+            {
+                "step": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": ["run_command"],
+                "output": "BLOCKED by BRC",
+                "status": "DONE",
+            }
+        )
+        premarker_brc = json.dumps(
+            {
+                "step": 1,
+                "tool_calls": ["run_command"],
+                "content": "BLOCKED by BRC\nShowing lines 1-1 of 1",
+                "status": "DONE",
+            }
+        )
+        null_tools = '{"step": 1, "tool_calls": [null], "status": "DONE"}'
+        nested_brc = json.dumps(
+            {
+                "step": 2,
+                "tool_calls": [
+                    {"name": "run_command", "output": "BLOCKED by BRC", "status": "ERROR"}
+                ],
+                "status": "DONE",
+            }
+        )
+        cases = (
+            ("brc_output", f"{brc_out}\n{ok_2}\n", "INCOMPLETE_AUDIT_RETRY"),
+            ("spoof_note", f"{ok_1}\n{spoof_note}\n", "INCOMPLETE_AUDIT_RETRY"),
+            ("one_of_two_tools", f"{ok_1}\n{missing_tools}\n", "INCOMPLETE_AUDIT_RETRY"),
+            ("planner_type_brc", f"{planner_brc}\n{ok_2}\n", "INCOMPLETE_AUDIT_RETRY"),
+            ("premarker_showing_brc", f"{premarker_brc}\n{ok_2}\n", "INCOMPLETE_AUDIT_RETRY"),
+            ("null_and_nested_brc", f"{null_tools}\n{nested_brc}\n", "INCOMPLETE_AUDIT_RETRY"),
+            ("read_showing_lines", f"{ok_1}\n{read_showing}\n", "AIRTIGHT_HALT"),
+            ("compliant_two_tools", f"{ok_1}\n{ok_2}\n", "AIRTIGHT_HALT"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            git_root = Path(tmp)
+            (git_root / ".git").mkdir()
+            (git_root / "ok.py").write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
+            self._write_named_receipt(git_root)
+            rt_trans = git_root / "rt_transcript.jsonl"
+            for label, content, expected in cases:
+                rt_trans.write_text(content, encoding="utf-8")
+                res = coherence_bake_gate.evaluate_bake_inputs(
+                    ast_ok,
+                    z3_ok,
+                    {"findings": [], "exhaustiveness_manifest": self._build_git_manifest(git_root)},
+                    git_root,
+                )
+                self.assertEqual(res["status"], expected, f"Case {label} failed: {res}")
 
 
 if __name__ == "__main__":

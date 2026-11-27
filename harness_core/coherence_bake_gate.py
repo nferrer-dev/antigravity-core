@@ -1319,15 +1319,87 @@ def _check_redteam_receipt_file(raw_path: Any, repo_root: Path) -> bool:
     )
 
 
-def _is_clean_transcript_line(ln: str) -> bool:
-    """Return True if a JSONL transcript line is valid JSON with non-ERROR status."""
+def _tool_entry_name(item: Any) -> Optional[str]:
+    """Return normalized tool name from a string or Mapping tool_calls entry."""
+    if isinstance(item, str):
+        return item.strip().lower() or None
+    if isinstance(item, Mapping):
+        for key in ("name", "tool", "function"):
+            val = item.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip().lower()
+    return None
+
+
+def _has_safe_read_marker(content: str, obj: Mapping[str, Any]) -> bool:
+    """Return True only if content is a file-read output with BRC text after marker."""
+    positions = [
+        p
+        for p in (content.find("\nShowing lines "), content.find("\nPartial read (lines "))
+        if p >= 0
+    ]
+    if not positions or "blocked by brc" in content[: min(positions)].lower():
+        return False
+    raw = obj.get("tool_calls")
+    if not isinstance(raw, list):
+        return True
+    return any(
+        (n is not None) and ("read" in n or "view" in n)
+        for n in map(_tool_entry_name, raw)
+    )
+
+
+def _has_brc_tool_block(obj: Mapping[str, Any]) -> bool:
+    """Return True if a transcript tool entry records an unrecovered BRC block."""
+    if any("blocked by brc" in str(obj.get(k, "")).lower() for k in ("output", "stderr", "reason")):
+        return True
+    if str(obj.get("type", "GENERIC")).upper() in {"PLANNER_RESPONSE", "SYSTEM_MESSAGE"}:
+        return False
+    content = str(obj.get("content", ""))
+    if "blocked by brc" not in content.lower():
+        return False
+    return not _has_safe_read_marker(content, obj)
+
+
+def _has_blocked_tool_entry(obj: Mapping[str, Any]) -> bool:
+    """Return True if any Mapping item in tool_calls failed or hit a BRC block."""
+    raw = obj.get("tool_calls")
+    if not isinstance(raw, list):
+        return False
+    for item in raw:
+        if not isinstance(item, Mapping):
+            continue
+        if str(item.get("status", "DONE")).upper() in {"ERROR", "BLOCKED", "FAILED"}:
+            return True
+        if bool(item.get("error")) or _has_brc_tool_block(item):
+            return True
+    return False
+
+
+def _parse_clean_transcript_line(ln: str) -> Optional[Mapping[str, Any]]:
+    """Parse a JSONL transcript line if valid and free of error or BRC blocks."""
     try:
         obj = json.loads(ln)
     except ValueError:
-        return False
+        return None
     if not isinstance(obj, Mapping):
-        return False
-    return str(obj.get("status", "DONE")).upper() != "ERROR"
+        return None
+    if str(obj.get("status", "DONE")).upper() in {"ERROR", "BLOCKED", "FAILED"}:
+        return None
+    if bool(obj.get("error")) or _has_brc_tool_block(obj) or _has_blocked_tool_entry(obj):
+        return None
+    return obj
+
+
+def _is_clean_transcript_line(ln: str) -> bool:
+    """Return True if a JSONL transcript line is valid JSON with non-ERROR status."""
+    return _parse_clean_transcript_line(ln) is not None
+
+
+def _has_nonempty_tool_calls(obj: Mapping[str, Any]) -> bool:
+    """Return True if a parsed transcript object has >=1 non-empty tool_calls entry."""
+    raw = obj.get("tool_calls")
+    return isinstance(raw, list) and any(_tool_entry_name(item) is not None for item in raw)
 
 
 def _check_redteam_transcript_file(raw_path: Any, repo_root: Path) -> bool:
@@ -1336,11 +1408,15 @@ def _check_redteam_transcript_file(raw_path: Any, repo_root: Path) -> bool:
     if target is None:
         return False
     raw_txt = target.read_text(encoding="utf-8", errors="replace")
-    lines = [ln.strip() for ln in raw_txt.splitlines() if ln.strip()]
-    if not lines or not all(_is_clean_transcript_line(ln) for ln in lines):
+    lines = list(filter(None, map(str.strip, raw_txt.splitlines())))
+    parsed = list(map(_parse_clean_transcript_line, lines))
+    if not lines or None in parsed:
         return False
     if (repo_root.resolve() / ".git").exists():
-        return len(lines) >= 2 and '"tool_calls"' in raw_txt
+        tool_lines = sum(
+            1 for obj in parsed if obj is not None and _has_nonempty_tool_calls(obj)
+        )
+        return len(parsed) >= 2 and tool_lines >= 2
     return True
 
 
@@ -1918,7 +1994,7 @@ def _verify_git_repo_closure_self_test() -> Optional[str]:
     }
     compliant_trans = (
         '{"step": 1, "tool_calls": ["read_file"], "status": "DONE"}\n'
-        '{"step": 2, "status": "DONE"}\n'
+        '{"step": 2, "tool_calls": ["read_file"], "status": "DONE"}\n'
     )
     with tempfile.TemporaryDirectory() as tmp_str:
         git_root = Path(tmp_str)
@@ -1959,6 +2035,78 @@ def _verify_git_repo_closure_self_test() -> Optional[str]:
         )
         if res3["status"] != "AIRTIGHT_HALT":
             return f"Expected AIRTIGHT_HALT for compliant git closure, got {res3}"
+        return _verify_git_transcript_spoof_self_test(git_root, rt_trans, ast_ok, z3_ok)
+
+
+def _verify_git_transcript_spoof_self_test(
+    git_root: Path,
+    rt_trans: Path,
+    ast_ok: Mapping[str, Any],
+    z3_ok: Mapping[str, Any],
+) -> Optional[str]:
+    """Verify git-repo transcript rejects BRC blocks and tool_calls spoofing."""
+    brc_line = json.dumps(
+        {"step": 1, "tool_calls": ["run_command"], "output": "BLOCKED by BRC", "status": "DONE"}
+    )
+    ok_line_1 = '{"step": 1, "tool_calls": ["read_file"], "status": "DONE"}'
+    ok_line_2 = '{"step": 2, "tool_calls": ["read_file"], "status": "DONE"}'
+    spoof_line = json.dumps(
+        {"step": 2, "note": 'string-literal "tool_calls" spoof', "status": "DONE"}
+    )
+    one_tool_missing = '{"step": 2, "status": "DONE"}'
+    read_brc_line = json.dumps(
+        {
+            "step": 2,
+            "tool_calls": ["read_file"],
+            "content": "File read\nShowing lines 1-5 of 5\n1: BLOCKED by BRC",
+            "status": "DONE",
+        }
+    )
+    planner_brc = json.dumps(
+        {
+            "step": 1,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": ["run_command"],
+            "output": "BLOCKED by BRC",
+            "status": "DONE",
+        }
+    )
+    premarker_brc = json.dumps(
+        {
+            "step": 1,
+            "tool_calls": ["run_command"],
+            "content": "BLOCKED by BRC\nShowing lines 1-1 of 1",
+            "status": "DONE",
+        }
+    )
+    null_tools = '{"step": 1, "tool_calls": [null], "status": "DONE"}'
+    nested_brc = json.dumps(
+        {
+            "step": 2,
+            "tool_calls": [{"name": "run_command", "output": "BLOCKED by BRC", "status": "ERROR"}],
+            "status": "DONE",
+        }
+    )
+    cases = (
+        ("brc_output", f"{brc_line}\n{ok_line_2}\n", "INCOMPLETE_AUDIT_RETRY"),
+        ("spoof_note", f"{ok_line_1}\n{spoof_line}\n", "INCOMPLETE_AUDIT_RETRY"),
+        ("single_tool_line", f"{ok_line_1}\n{one_tool_missing}\n", "INCOMPLETE_AUDIT_RETRY"),
+        ("planner_type_brc", f"{planner_brc}\n{ok_line_2}\n", "INCOMPLETE_AUDIT_RETRY"),
+        ("premarker_showing_brc", f"{premarker_brc}\n{ok_line_2}\n", "INCOMPLETE_AUDIT_RETRY"),
+        ("null_and_nested_brc", f"{null_tools}\n{nested_brc}\n", "INCOMPLETE_AUDIT_RETRY"),
+        ("read_file_showing", f"{ok_line_1}\n{read_brc_line}\n", "AIRTIGHT_HALT"),
+    )
+    for label, text, expected in cases:
+        rt_trans.write_text(text, encoding="utf-8")
+        ledger = build_file_coverage_ledger(git_root)
+        res = evaluate_bake_inputs(
+            ast_ok,
+            z3_ok,
+            {"findings": [], "exhaustiveness_manifest": _make_git_closure_manifest(ledger)},
+            git_root,
+        )
+        if res["status"] != expected:
+            return f"Expected {expected} for {label}, got {res}"
     return None
 
 
