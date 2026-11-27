@@ -11,10 +11,18 @@ DB_PATH = __DB_PATH__
 
 
 def _resolve_tool(rel_path: str) -> str:
-    ws_path = Path(WORKSPACES[0]) / ".agents" / rel_path
-    if ws_path.is_file():
-        return str(ws_path)
-    return str(Path.home() / ".gemini" / "config" / rel_path)
+    home = Path.home()
+    roots = (
+        *([Path(WORKSPACES[0]) / ".agents"] if WORKSPACES else []),
+        home / ".gemini" / "config",
+        home / ".gemini" / "config" / "plugins" / "antigravity-core",
+        home / ".gemini" / "antigravity-cli" / "plugins" / "antigravity-core",
+    )
+    for root in roots:
+        cand = root / rel_path
+        if cand.is_file():
+            return str(cand)
+    return str(home / ".gemini" / "config" / rel_path)
 
 
 STATE_CLI = _resolve_tool("skills/autonomous-factory/scripts/factory_state.py")

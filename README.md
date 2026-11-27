@@ -230,7 +230,7 @@ Build a self-contained plugin bundle containing all rules, skills, declarative
 subagents, hooks, and MCP configurations:
 
 ```powershell
-python .agents/scripts/package_plugin.py --output-dir dist/antigravity-core-plugin
+python .agents/scripts/package_plugin.py --output-dir dist/antigravity-core-plugin --enable
 agy plugin install dist/antigravity-core-plugin
 ```
 

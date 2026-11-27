@@ -1061,8 +1061,8 @@ def _is_exempt_memory_server(srv: str) -> bool:
 
 
 def _is_sgl_mcp_memory_mut(tool: str) -> bool:
-    """Evaluate ambiguous mcp_<srv>_<op> splits fail-closed against read/exempt overrides."""
-    for cand_srv, cand_op in _iter_sgl_mcp_splits(tool):
+    """Evaluate ambiguous mcp_<srv>_<op> splits longest-server-first against read/exempt overrides."""
+    for cand_srv, cand_op in reversed(_iter_sgl_mcp_splits(tool)):
         if _is_exempt_memory_server(cand_srv) or cand_op.startswith(_MEMORY_READ_PREFIXES):
             return False
         if _matches_memory_mut_op(cand_op):
