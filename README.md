@@ -246,22 +246,24 @@ python .agents/scripts/sync_global_config.py --apply
 python .agents/scripts/sync_global_config.py --check
 ```
 
-### 3. Workspace Submodule Mode (`vendor/antigravity-core` -> `.agents`)
+### 3. Workspace Submodule Mode (`vendor/antigravity-core` -> `.agents/plugins/antigravity-core`)
 
 Mount the repository under a vendor path (never directly at `.agents`, which
-nests files under `.agents/.agents/`), then materialize a flat `.agents/`
-workspace installation:
+nests files under `.agents/.agents/`), then materialize an enabled Antigravity
+plugin bundle into `.agents/plugins/antigravity-core`:
 
 ```bash
 git submodule add https://github.com/nferrer-dev/antigravity-core.git vendor/antigravity-core
-python vendor/antigravity-core/.agents/scripts/package_plugin.py --output-dir .agents --enable
+python vendor/antigravity-core/.agents/scripts/package_plugin.py --output-dir .agents/plugins/antigravity-core --enable
 ```
 
-`package_plugin.py --output-dir .agents --enable` populates `.agents/` with
-`rules/AGENTS.md`, `.agents/rules/*.md`, `.agents/skills/`, `.agents/agents/`,
-`.agents/hooks.json`, `.agents/scripts/`, and `.agents/harness_core/` without
-nesting `.agents/.agents/`. Alternatively, copy `.agents/` and `harness_core/`
-directly into the target project root so Antigravity discovers
+This writes a complete enabled plugin bundle (`plugin.json`, `rules/AGENTS.md`,
+`rules/*.md`, `skills/`, `agents/`, `hooks.json`, `hooks/`, `mcp_config.json`,
+`scripts/`, and `harness_core/`) under `.agents/plugins/antigravity-core/`
+without nesting `.agents/.agents/`. Pre-existing workspace `.agents/AGENTS.md`
+and `.agents/rules/*.md` files stay untouched, avoiding `.agents/` overwrites
+and `INV-4` frontmatter or root violations. Alternatively, copy `.agents/` and
+`harness_core/` into the project root so Antigravity discovers
 `.agents/AGENTS.md`, `.agents/rules/`, `.agents/skills/`, `.agents/agents/`, and
 `.agents/hooks.json` directly.
 

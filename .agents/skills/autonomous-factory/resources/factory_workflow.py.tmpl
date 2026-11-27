@@ -14,6 +14,7 @@ def _resolve_tool(rel_path: str) -> str:
     home = Path.home()
     roots = (
         *([Path(WORKSPACES[0]) / ".agents"] if WORKSPACES else []),
+        *([Path(WORKSPACES[0]) / ".agents" / "plugins" / "antigravity-core"] if WORKSPACES else []),
         home / ".gemini" / "config",
         home / ".gemini" / "config" / "plugins" / "antigravity-core",
         home / ".gemini" / "antigravity-cli" / "plugins" / "antigravity-core",

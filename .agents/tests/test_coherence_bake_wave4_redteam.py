@@ -103,6 +103,17 @@ def _valid_rubric_dict(stage: int = 3, verdict: str = "APPROVE") -> dict:
     }
 
 
+def _compile_factory_resolve_tool(workspace: Path, fake_home: Path, tag: str) -> tuple[object, dict[str, object]]:
+    """Compile the factory workflow helper preamble for an isolated workspace."""
+    tmpl_src = FACTORY_TMPL.read_text(encoding="utf-8")
+    helper_src = tmpl_src.split('phase("Pre-Wave 0', 1)[0]
+    helper_src = helper_src.replace("__RUN_ID__", f'"{tag}-run"').replace("__DB_PATH__", '"db.sqlite"')
+    ns_wf: dict[str, object] = {"WORKSPACES": [str(workspace)]}
+    with mock.patch("pathlib.Path.home", return_value=fake_home):
+        exec(compile(helper_src, f"{tag}_factory_helpers", "exec"), ns_wf, ns_wf)
+    return ns_wf["_resolve_tool"], ns_wf
+
+
 class Wave4RedTeamTest(unittest.TestCase):
     def test_w4_sec_1_notebook_edit_hook_matchers(self):
         cl_cfg = json.loads((REPO_ROOT / CL_DIR_NAME / "settings.json").read_text(encoding="utf-8"))
@@ -922,11 +933,18 @@ class Wave6ConvergenceTest(unittest.TestCase):
         self.assertNotIn(b"\r", root_raw)
         root_text = root_raw.decode("utf-8")
         self.assertNotIn("git submodule add https://github.com/nferrer-dev/antigravity-core.git .agents", root_text)
+        self.assertNotIn("--output-dir .agents --enable", root_text)
+        sub_cmd = (
+            "python vendor/antigravity-core/.agents/scripts/package_plugin.py"
+            " --output-dir .agents/plugins/antigravity-core --enable"
+        )
         for expected in (
             "git submodule add https://github.com/nferrer-dev/antigravity-core.git vendor/antigravity-core",
-            "python vendor/antigravity-core/.agents/scripts/package_plugin.py --output-dir .agents --enable",
+            sub_cmd,
             "rules/AGENTS.md",
-            ".agents/harness_core/",
+            ".agents/plugins/antigravity-core/",
+            "harness_core/",
+            ".agents/AGENTS.md",
         ):
             self.assertIn(expected, root_text)
         sub_match = re.search(r"### 3\. Workspace Submodule Mode[\s\S]*?(?=\n---|\n## |\Z)", root_text)
@@ -1674,15 +1692,6 @@ class Wave9ConvergenceTest(unittest.TestCase):
             sec_match.group(1),
         )
 
-    def _compile_resolve_tool(self, workspace: Path, fake_home: Path) -> tuple[object, dict[str, object]]:
-        tmpl_src = FACTORY_TMPL.read_text(encoding="utf-8")
-        helper_src = tmpl_src.split('phase("Pre-Wave 0', 1)[0]
-        helper_src = helper_src.replace("__RUN_ID__", '"w9-run"').replace("__DB_PATH__", '"db.sqlite"')
-        ns_wf: dict[str, object] = {"WORKSPACES": [str(workspace)]}
-        with mock.patch("pathlib.Path.home", return_value=fake_home):
-            exec(compile(helper_src, "w9_factory_helpers", "exec"), ns_wf, ns_wf)
-        return ns_wf["_resolve_tool"], ns_wf
-
     def test_w9_coh_1_factory_workflow_mode_c_tool_resolution(self) -> None:
         rel_tool = "skills/autonomous-factory/scripts/factory_state.py"
         with tempfile.TemporaryDirectory() as tmp:
@@ -1695,7 +1704,7 @@ class Wave9ConvergenceTest(unittest.TestCase):
             cfg_plugin_tool.parent.mkdir(parents=True)
             cfg_plugin_tool.write_text("# cfg plugin\n", encoding="utf-8")
 
-            resolve_cfg, ns_cfg = self._compile_resolve_tool(ws_no_agents, home_cfg_plugin)
+            resolve_cfg, ns_cfg = _compile_factory_resolve_tool(ws_no_agents, home_cfg_plugin, tag="w9")
             assert callable(resolve_cfg)
             self.assertEqual(ns_cfg["STATE_CLI"], str(cfg_plugin_tool))
             with mock.patch("pathlib.Path.home", return_value=home_cfg_plugin):
@@ -1708,7 +1717,7 @@ class Wave9ConvergenceTest(unittest.TestCase):
             cli_plugin_tool.parent.mkdir(parents=True)
             cli_plugin_tool.write_text("# cli plugin\n", encoding="utf-8")
 
-            resolve_cli, ns_cli = self._compile_resolve_tool(ws_no_agents, home_cli_plugin)
+            resolve_cli, ns_cli = _compile_factory_resolve_tool(ws_no_agents, home_cli_plugin, tag="w9")
             assert callable(resolve_cli)
             self.assertEqual(ns_cli["STATE_CLI"], str(cli_plugin_tool))
             with mock.patch("pathlib.Path.home", return_value=home_cli_plugin):
@@ -1731,13 +1740,106 @@ class Wave9ConvergenceTest(unittest.TestCase):
             mode_b_tool = home_dir / ".gemini" / "config" / rel_tool
             mode_a_tool = ws / ".agents" / rel_tool
 
-            resolve_fn, _ = self._compile_resolve_tool(ws, home_dir)
+            resolve_fn, _ = _compile_factory_resolve_tool(ws, home_dir, tag="w9")
             assert callable(resolve_fn)
             with mock.patch("pathlib.Path.home", return_value=home_dir):
                 for tool_path in (cli_tool, cfg_tool, mode_b_tool, mode_a_tool):
                     tool_path.parent.mkdir(parents=True, exist_ok=True)
                     tool_path.write_text("# stub\n", encoding="utf-8")
                     self.assertEqual(resolve_fn(rel_tool), str(tool_path))
+
+
+class Wave10ConvergenceTest(unittest.TestCase):
+    def _seed_valid_workspace(self, ws: Path) -> tuple[bytes, bytes]:
+        agents_dir = ws / ".agents"
+        (agents_dir / "rules").mkdir(parents=True, exist_ok=True)
+        (agents_dir / "skills" / "custom-skill").mkdir(parents=True, exist_ok=True)
+
+        agents_bytes = b"# Workspace Agents\n\nUse `custom-skill` for local tasks.\n"
+        custom_rule_bytes = (
+            b"---\ntrigger: always_on\n---\n\n# Custom Rule\n\nKeep workspace rules intact.\n"
+        )
+        custom_skill_bytes = (
+            b"---\n"
+            b"name: custom-skill\n"
+            b"description: Workspace custom skill. Use when testing workspace preservation. "
+            b"Do not use outside tests.\n"
+            b"---\n\n# Custom Skill\n"
+        )
+        (agents_dir / "AGENTS.md").write_bytes(agents_bytes)
+        (agents_dir / "rules" / "custom.md").write_bytes(custom_rule_bytes)
+        (agents_dir / "skills" / "custom-skill" / "SKILL.md").write_bytes(custom_skill_bytes)
+        return agents_bytes, custom_rule_bytes
+
+    def test_w10_coh_1_submodule_plugin_materialization_preserves_workspace(self) -> None:
+        pp = _load_mod("w10_pp", REPO_ROOT / ".agents" / "scripts" / "package_plugin.py")
+        ag_vt = _load_mod("w10_ag_vt", REPO_ROOT / ".agents" / "tests" / "validate_tree.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "ws"
+            agents_bytes, custom_rule_bytes = self._seed_valid_workspace(ws)
+            self.assertEqual(validate_core.check_inv4_agents(ws, ("custom-skill",), ag_vt.FM_LINE_RE), [])
+
+            plugin_dir = ws / ".agents" / "plugins" / "antigravity-core"
+            pkg_script = REPO_ROOT / ".agents" / "scripts" / "package_plugin.py"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(pkg_script),
+                    "--output-dir",
+                    ".agents/plugins/antigravity-core",
+                    "--enable",
+                ],
+                cwd=str(ws),
+                capture_output=True,
+                text=True,
+                timeout=90,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual((ws / ".agents" / "AGENTS.md").read_bytes(), agents_bytes)
+            self.assertEqual((ws / ".agents" / "rules" / "custom.md").read_bytes(), custom_rule_bytes)
+            self.assertFalse((ws / ".agents" / ".agents").exists())
+            self.assertEqual(validate_core.check_inv4_agents(ws, ("custom-skill",), ag_vt.FM_LINE_RE), [])
+
+            bundled_agents = plugin_dir / "rules" / "AGENTS.md"
+            self.assertTrue(bundled_agents.is_file())
+            self.assertFalse(bundled_agents.read_bytes().startswith(b"---"))
+            manifest = json.loads((plugin_dir / "plugin.json").read_text(encoding="utf-8"))
+            self.assertIs(manifest.get("disabled"), False)
+            v_code, v_msgs = pp.verify_plugin_bundle(plugin_dir)
+            self.assertEqual(v_code, 0, v_msgs)
+
+    def test_w10_coh_1_factory_workflow_resolves_workspace_plugin_ahead_of_missing_home(self) -> None:
+        rel_tool = "skills/autonomous-factory/scripts/factory_state.py"
+        rel_prof = "skills/autonomous-factory/scripts/repo_profiler.py"
+        rel_rubric = "skills/comprehend-problem/scripts/rubric_grade_gate.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            ws = td / "ws"
+            plugin_dir = ws / ".agents" / "plugins" / "antigravity-core"
+            for rel_p in (rel_tool, rel_prof, rel_rubric):
+                target = plugin_dir / rel_p
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("# stub\n", encoding="utf-8")
+
+            missing_home = td / "missing_home"
+            resolve_fn, ns_wf = _compile_factory_resolve_tool(ws, missing_home, tag="w10")
+            assert callable(resolve_fn)
+            self.assertEqual(ns_wf["STATE_CLI"], str(plugin_dir / rel_tool))
+            self.assertEqual(ns_wf["PROFILER_CLI"], str(plugin_dir / rel_prof))
+            self.assertEqual(ns_wf["RUBRIC_CLI"], str(plugin_dir / rel_rubric))
+
+            with mock.patch("pathlib.Path.home", return_value=missing_home):
+                self.assertEqual(resolve_fn(rel_tool), str(plugin_dir / rel_tool))
+                home_tool = missing_home / ".gemini" / "config" / rel_tool
+                home_tool.parent.mkdir(parents=True, exist_ok=True)
+                home_tool.write_text("# home stub\n", encoding="utf-8")
+                self.assertEqual(resolve_fn(rel_tool), str(plugin_dir / rel_tool))
+
+                ws_tool = ws / ".agents" / rel_tool
+                ws_tool.parent.mkdir(parents=True, exist_ok=True)
+                ws_tool.write_text("# ws stub\n", encoding="utf-8")
+                self.assertEqual(resolve_fn(rel_tool), str(ws_tool))
 
 
 if __name__ == "__main__":
