@@ -21,7 +21,11 @@ def _fail_closed_import(exc: BaseException) -> int:
     event = _cli_opt("--event", "PreToolUse")
     msg = f"Fail-closed: harness_core unavailable ({exc})"
     if event == "PostToolUse":
+        if harness == "codex":
+            sys.stderr.write(f"BLOCKED: {msg}\n")
+            return 2
         sys.stderr.write(msg + "\n")
+        sys.stdout.write(json.dumps({"decision": "block", "reason": msg}) + "\n")
         return 0
     if harness == "claude":
         sys.stdout.write(

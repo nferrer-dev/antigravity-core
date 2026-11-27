@@ -170,6 +170,24 @@ _PARTIAL_EDIT_TOOLS = frozenset({
 _FULL_WRITE_TOOLS = frozenset({"Write", "write_file", "write_to_file"})
 _SECTION_HEADER_PAT = r"\A(?:[ \t]*(?:#[^\r\n]*)?\r?\n)*[ \t]*\["
 _PROTECTED_PUSH_REF_PAT = r"(?:^|[:/])(?:main|master)$"
+_DECISION_RANK = {"allow": 0, "force_ask": 1, "deny": 2}
+
+
+def _is_deny(hit: tuple[str, str, str] | None) -> bool:
+    """Return True if hit represents a deny decision."""
+    return hit is not None and hit[0] == "deny"
+
+
+def _merge_hit(
+    cur: tuple[str, str, str] | None,
+    cand: tuple[str, str, str] | None,
+) -> tuple[str, str, str] | None:
+    """Merge two guard hits under strict precedence deny > force_ask > allow."""
+    if cand is None:
+        return cur
+    if cur is None:
+        return cand
+    return cand if _DECISION_RANK.get(cand[0], 0) > _DECISION_RANK.get(cur[0], 0) else cur
 
 
 def _find_script_in_parents(rel_candidates: tuple[str, ...]):
@@ -185,19 +203,40 @@ def _find_script_in_parents(rel_candidates: tuple[str, ...]):
     return None
 
 
-def _load_prompt_injection_scan():
-    """Lazy-load prompt_injection_scan module from repo, bundle, or global layout."""
+def _is_valid_scanner_mod(mod) -> bool:
+    """Verify loaded scanner module exposes required callables."""
+    return all(callable(getattr(mod, fn, None)) for fn in ("handle_hook_stdin", "check_config_tamper", "main"))
+
+
+def _load_scanner_from_path(path):
+    """Execute script scanner path fail-closed, returning None on load or shape errors."""
     import importlib.util
 
-    path = _find_script_in_parents((".agents/scripts/prompt_injection_scan.py", "scripts/prompt_injection_scan.py"))
-    if path is None:
+    try:
+        spec = importlib.util.spec_from_file_location("_ag_prompt_injection_scan", str(path))
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod if _is_valid_scanner_mod(mod) else None
+    except Exception:
         return None
-    spec = importlib.util.spec_from_file_location("_ag_prompt_injection_scan", str(path))
-    if spec is None or spec.loader is None:
+
+
+def _load_prompt_injection_scan():
+    """Lazy-load prompt_injection_scan from harness_core first, falling back to script layout."""
+    try:
+        from harness_core import prompt_injection_scan as _pis
+
+        if _is_valid_scanner_mod(_pis):
+            return _pis
+    except Exception:
+        pass
+    try:
+        path = _find_script_in_parents((".agents/scripts/prompt_injection_scan.py", "scripts/prompt_injection_scan.py"))
+        return _load_scanner_from_path(path) if path is not None else None
+    except Exception:
         return None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 def _parse_v4a_patch(patch_text: str) -> tuple[list[str], str]:
@@ -651,15 +690,27 @@ def _check_linter_or_pkg_tamper(
     if not _rx_search(_LINTER_TAMPER_PREFILTER_PAT, norm):
         return None
     pis = _load_prompt_injection_scan()
-    if pis is not None:
-        blob_hit = _scan_pkg_tamper_blobs(pis, ctx, raw, norm, joined_text)
-        if blob_hit is not None:
-            return blob_hit
-        overwrite_hit = _check_pkg_overwrite_tamper(pis, ctx, raw, norm)
-        if overwrite_hit is not None:
-            return overwrite_hit
+    if pis is None:
+        return (
+            "deny",
+            "harness-config-self-tampering",
+            f"Fail-closed: prompt_injection_scan unavailable for {raw}",
+        )
+    blob_hit = _scan_pkg_tamper_blobs(pis, ctx, raw, norm, joined_text)
+    if blob_hit is not None:
+        return blob_hit
+    overwrite_hit = _check_pkg_overwrite_tamper(pis, ctx, raw, norm)
+    if overwrite_hit is not None:
+        return overwrite_hit
     if _is_partial_pkg_manifest_edit(ctx, norm):
         return ("force_ask", "harness-config-self-tampering", f"Partial edit to {raw} lacks explicit section header")
+    return None
+
+
+def _check_harness_path_tamper(raw: str, norm: str) -> tuple[str, str, str] | None:
+    """Return force_ask hit when raw targets a protected harness file or subtree."""
+    if _rx_search(_TAMPER_FILE_PAT, norm) or _rx_search(_TAMPER_DIR_PAT, norm):
+        return ("force_ask", "harness-config-self-tampering", f"Harness protection triggered on {raw}")
     return None
 
 
@@ -668,14 +719,14 @@ def _check_self_tampering(ctx: dict) -> tuple[str, str, str] | None:
     if not _is_mutating_file_tool(ctx):
         return None
     joined_text = "\n".join(ctx["texts"])
+    best: tuple[str, str, str] | None = None
     for raw in ctx["paths"]:
         norm = _norm_path(raw)
-        if _rx_search(_TAMPER_FILE_PAT, norm) or _rx_search(_TAMPER_DIR_PAT, norm):
-            return ("force_ask", "harness-config-self-tampering", f"Harness protection triggered on {raw}")
-        hit = _check_linter_or_pkg_tamper(ctx, raw, norm, joined_text)
-        if hit is not None:
-            return hit
-    return None
+        best = _merge_hit(best, _check_harness_path_tamper(raw, norm))
+        best = _merge_hit(best, _check_linter_or_pkg_tamper(ctx, raw, norm, joined_text))
+        if _is_deny(best):
+            return best
+    return best
 
 
 def _check_generated_write(ctx: dict) -> tuple[str, str, str] | None:
@@ -1164,15 +1215,17 @@ def _check_subagent_stage1_and_priv(
     is_write, taint_risk = _entry_write_flags(ctx["tool"], entry, ctx["args"], st_type)
     is_ro = _is_readonly_entry(ctx["tool"], entry, ctx["args"], role, st_type, prompt)
     if is_ro and (is_write or _rx_search(_MUTATE_INTENT_PAT, prompt)):
-        label = role if role else st_type
+        label = role or st_type
         return ("deny", "subagent-role-least-privilege", f"Read-only role ({label}) cannot mutate or hold write tools")
     if is_tainted and taint_risk:
         return ("force_ask", "subagent-taint-delegation-guard", "Write delegation requires confirmation in web-tainted session")
     return None
 
 
-def _check_one_subagent_entry(ctx: dict, entry: dict, is_tainted: bool) -> tuple[str, str, str] | None:
-    prompt, role, st_type = _extract_subagent_fields(entry)
+def _check_entry_mvc_and_inj(
+    ctx: dict, entry: dict, prompt: str
+) -> tuple[str, str, str] | None:
+    """Check MVC 200-line prompt cap and injection/secret rules for one subagent entry."""
     if len(prompt.splitlines()) > 200:
         return (
             "deny",
@@ -1187,7 +1240,15 @@ def _check_one_subagent_entry(ctx: dict, entry: dict, is_tainted: bool) -> tuple
             "subagent-message-injection-guard",
             "Blocked prompt injection or secret inside subagent/message payload",
         )
-    return _check_subagent_stage1_and_priv(ctx, entry, prompt, role, st_type, is_tainted)
+    return None
+
+
+def _check_one_subagent_entry(ctx: dict, entry: dict, is_tainted: bool) -> tuple[str, str, str] | None:
+    prompt, role, st_type = _extract_subagent_fields(entry)
+    best = _merge_hit(None, _check_entry_mvc_and_inj(ctx, entry, prompt))
+    if _is_deny(best):
+        return best
+    return _merge_hit(best, _check_subagent_stage1_and_priv(ctx, entry, prompt, role, st_type, is_tainted))
 
 
 def _check_subagent_and_schedule(ctx: dict, is_tainted: bool) -> tuple[str, str, str] | None:
@@ -1196,14 +1257,14 @@ def _check_subagent_and_schedule(ctx: dict, is_tainted: bool) -> tuple[str, str,
         return _check_schedule_rule(ctx)
     if ctx["tool"] not in (_SUBAGENT_TOOLS | _MSG_TOOLS):
         return None
-    wf_hit = _check_workflow_script_path(ctx)
-    if wf_hit is not None:
-        return wf_hit
+    best = _merge_hit(None, _check_workflow_script_path(ctx))
+    if _is_deny(best):
+        return best
     for entry in _iter_subagent_entries(ctx["args"]):
-        hit = _check_one_subagent_entry(ctx, entry, is_tainted)
-        if hit is not None:
-            return hit
-    return None
+        best = _merge_hit(best, _check_one_subagent_entry(ctx, entry, is_tainted))
+        if _is_deny(best):
+            return best
+    return best
 
 
 def _parse_ipv4_part(part: str) -> int | None:
@@ -2126,23 +2187,36 @@ def _check_git_tokens(tokens: list[tuple[str, str, bool]]) -> tuple[str, str, st
     return _check_git_subcmd(subcmd, args)
 
 
+def _match_shell_rules(
+    check_seg: str, best: tuple[str, str, str] | None
+) -> tuple[str, str, str] | None:
+    """Merge matching _SHELL_RULES hits on check_seg without short-circuiting on force_ask."""
+    if not _has_any(check_seg.lower(), _SHELL_RULE_HINTS):
+        return best
+    for decision, rule_id, pat, msg in _SHELL_RULES:
+        if _rx_search(pat, check_seg):
+            best = _merge_hit(best, (decision, rule_id, msg))
+            if _is_deny(best):
+                return best
+    return best
+
+
 def _check_shell_destructive_patterns(
     seg: str, tokens: list[tuple[str, str, bool]] | None = None
 ) -> tuple[str, str, str] | None:
     """Check one shell segment for secrets, tampering, rm -rf, destructive rules, and git guards."""
-    sec_hit = _check_secret_and_tamper_seg(seg)
-    if sec_hit is not None:
-        return sec_hit
+    best = _check_secret_and_tamper_seg(seg)
+    if _is_deny(best):
+        return best
     toks = _tokenize_segment(seg) if tokens is None else tokens
     check_seg = _mask_git_msg_literals(seg, toks)
-    rm_hit = _check_rm_force(check_seg)
-    if rm_hit is not None:
-        return rm_hit
-    if _has_any(check_seg.lower(), _SHELL_RULE_HINTS):
-        for decision, rule_id, pat, msg in _SHELL_RULES:
-            if _rx_search(pat, check_seg):
-                return (decision, rule_id, msg)
-    return _check_git_tokens(toks)
+    best = _merge_hit(best, _check_rm_force(check_seg))
+    if _is_deny(best):
+        return best
+    best = _match_shell_rules(check_seg, best)
+    if _is_deny(best):
+        return best
+    return _merge_hit(best, _check_git_tokens(toks))
 
 
 def _enc_command_deny(cmd: str) -> tuple[str, str, str]:
@@ -2366,11 +2440,18 @@ def _extract_wrapper_shell_cmd(tokens: list[tuple[str, str, bool]]) -> list[str]
 
 
 def _check_seg_taint_or_obf(eval_seg: str, changed: bool, is_tainted: bool) -> tuple[str, str, str] | None:
+    best: tuple[str, str, str] | None = None
     if is_tainted and _rx_search(_EGRESS_PAT, eval_seg):
-        return ("force_ask", "untrusted-web-egress-taint", "Network egress requires confirmation in tainted session")
+        best = _merge_hit(
+            best,
+            ("force_ask", "untrusted-web-egress-taint", "Network egress requires confirmation in tainted session"),
+        )
     if changed and re.search(r"(?i)\b(?:rm|git|del|Remove-Item|curl|wget|powershell|pwsh)\b", eval_seg):
-        return ("deny", "obfuscated-encoded-command", "Blocked shell quote/backtick obfuscation")
-    return None
+        best = _merge_hit(
+            best,
+            ("deny", "obfuscated-encoded-command", "Blocked shell quote/backtick obfuscation"),
+        )
+    return best
 
 
 def _collect_seg_inners(
@@ -2384,24 +2465,30 @@ def _collect_seg_inners(
     return inners
 
 
+def _destructive_seg_hit(
+    eval_seg: str, eval_tokens: list[tuple[str, str, bool]], changed: bool
+) -> tuple[str, str, str] | None:
+    hit = _check_shell_destructive_patterns(eval_seg, eval_tokens)
+    if hit is not None and changed:
+        return ("deny", "obfuscated-encoded-command", f"Obfuscated command blocked ({hit[1]}): {hit[2]}")
+    return hit
+
+
 def _eval_one_segment(raw_seg: str, is_tainted: bool) -> tuple[tuple[str, str, str] | None, list[str]]:
     """Evaluate one shell segment; return (hit_or_None, extracted_inner_commands)."""
     raw_tokens = _tokenize_segment(raw_seg)
     _, changed, eval_seg = _deobfuscate_shell(raw_seg, raw_tokens)
     eval_tokens = raw_tokens if eval_seg == raw_seg else _tokenize_segment(eval_seg)
-    hit = _check_encoded_flag_seg(raw_seg, eval_seg, eval_tokens)
-    if hit is not None:
-        return hit, []
-    hit = _check_shell_destructive_patterns(eval_seg, eval_tokens)
-    if hit is not None:
-        if changed:
-            reason = f"Obfuscated command blocked ({hit[1]}): {hit[2]}"
-            return ("deny", "obfuscated-encoded-command", reason), []
-        return hit, []
-    hit = _check_seg_taint_or_obf(eval_seg, changed, is_tainted)
-    if hit is not None:
-        return hit, []
-    return None, _collect_seg_inners(raw_seg, eval_seg, raw_tokens, eval_tokens)
+    best = _check_encoded_flag_seg(raw_seg, eval_seg, eval_tokens)
+    if _is_deny(best):
+        return best, []
+    best = _merge_hit(best, _destructive_seg_hit(eval_seg, eval_tokens, changed))
+    if _is_deny(best):
+        return best, []
+    best = _merge_hit(best, _check_seg_taint_or_obf(eval_seg, changed, is_tainted))
+    if _is_deny(best):
+        return best, []
+    return best, _collect_seg_inners(raw_seg, eval_seg, raw_tokens, eval_tokens)
 
 
 def _enqueue_inners(inners: list[str], queue: list[str], seen: set[str]) -> bool:
@@ -2421,15 +2508,17 @@ def _check_python_shell_rules(cmd: str, is_tainted: bool) -> tuple[str, str, str
     """Run quote-aware shell segmentation, recursive inner extraction, de-obfuscation, and rule checks."""
     queue: list[str] = [cmd]
     seen: set[str] = {cmd}
+    best: tuple[str, str, str] | None = None
     while queue:
         cur_cmd = queue.pop(0)
         for raw_seg in _split_shell_segments(cur_cmd):
             hit, inners = _eval_one_segment(raw_seg, is_tainted)
-            if hit is not None:
-                return hit
+            best = _merge_hit(best, hit)
+            if _is_deny(best):
+                return best
             if not _enqueue_inners(inners, queue, seen):
                 return ("deny", "shell-nesting-limit-exceeded", "Blocked shell command exceeding inner-command cap")
-    return None
+    return best
 
 
 def _check_shell_command(ctx: dict, is_tainted: bool) -> tuple[tuple[str, str, str] | None, str]:
@@ -2451,22 +2540,25 @@ def _evaluate_pretool(ctx: dict) -> tuple[str, str, str, str]:
     is_tainted, corrupt_deny = _inspect_taint_state(ctx)
     if corrupt_deny is not None:
         return (*corrupt_deny, "")
-    checks = (
-        _check_secret_access(ctx),
-        _check_self_tampering(ctx),
-        _check_generated_write(ctx),
-        _check_stage_gates(ctx),
-        _check_mcp_memory(ctx, is_tainted),
-        _check_subagent_and_schedule(ctx, is_tainted),
-        _check_rubric_and_exfil(ctx, is_tainted),
-        _check_url_fetch(ctx),
+    check_fns = (
+        lambda: _check_secret_access(ctx),
+        lambda: _check_self_tampering(ctx),
+        lambda: _check_generated_write(ctx),
+        lambda: _check_stage_gates(ctx),
+        lambda: _check_mcp_memory(ctx, is_tainted),
+        lambda: _check_subagent_and_schedule(ctx, is_tainted),
+        lambda: _check_rubric_and_exfil(ctx, is_tainted),
+        lambda: _check_url_fetch(ctx),
     )
-    for res in checks:
-        if res is not None:
-            return (*res, "")
+    best: tuple[str, str, str] | None = None
+    for check_fn in check_fns:
+        best = _merge_hit(best, check_fn())
+        if best is not None and best[0] == "deny":
+            return (*best, "")
     sh_res, dcg_status = _check_shell_command(ctx, is_tainted)
-    if sh_res is not None:
-        return (*sh_res, dcg_status)
+    best = _merge_hit(best, sh_res)
+    if best is not None:
+        return (*best, dcg_status)
     return ("allow", "", "", dcg_status)
 
 
@@ -2572,15 +2664,28 @@ def _emit_decision(
     return _emit_antigravity(decision, full_reason if reason else "", dcg_status, emit_json)
 
 
+def _posttool_fail_closed(harness: str, reason: str = "") -> int:
+    """Fail closed when prompt_injection_scan is unavailable or errors for PostToolUse."""
+    msg = reason or "Fail-closed: prompt_injection_scan unavailable for PostToolUse"
+    sys.stderr.write(f"ag_guard: {msg}\n")
+    if harness == "codex":
+        sys.stderr.write(f"BLOCKED: {msg}\n")
+        return 2
+    sys.stdout.write(json.dumps({"decision": "block", "reason": msg}) + "\n")
+    return 0
+
+
 def _handle_posttool(raw_stdin: str, harness: str) -> int:
-    """Dispatch PostToolUse payload to prompt_injection_scan.py."""
+    """Dispatch PostToolUse payload fail-closed to prompt_injection_scan.py."""
     pis = _load_prompt_injection_scan()
     if pis is None:
-        sys.stderr.write("ag_guard: prompt_injection_scan.py unavailable for PostToolUse\n")
-        if harness == "antigravity":
-            sys.stdout.write("{}\n")
-        return 0
-    res = pis.handle_hook_stdin(raw_stdin)
+        return _posttool_fail_closed(harness)
+    try:
+        res = pis.handle_hook_stdin(raw_stdin)
+    except Exception as exc:
+        return _posttool_fail_closed(harness, f"Fail-closed: prompt_injection_scan PostToolUse error ({exc})")
+    if not isinstance(res, dict):
+        return _posttool_fail_closed(harness, "Fail-closed: prompt_injection_scan invalid PostToolUse response")
     if harness == "codex":
         if res.get("decision") == "block":
             sys.stderr.write(res.get("reason", "Prompt injection detected in tool output") + "\n")
@@ -2590,19 +2695,35 @@ def _handle_posttool(raw_stdin: str, harness: str) -> int:
     return 0
 
 
+def _config_tamper_fail_closed(rule: str, reason: str, emit_json: bool) -> int:
+    """Emit fail-closed tamper check payload and return exit code 2."""
+    err = {"blocked": True, "rule": rule, "reason": reason}
+    print(json.dumps(err) if emit_json else reason)
+    return 2
+
+
 def _handle_config_tamper(paths: list[str], content: str, emit_json: bool) -> int:
-    """Dispatch --check-config-tamper directly to prompt_injection_scan.py."""
+    """Dispatch --check-config-tamper fail-closed to prompt_injection_scan.py."""
     pis = _load_prompt_injection_scan()
     if pis is None:
-        err = {"blocked": True, "rule": "prompt-injection-scanner-missing", "reason": "Fail-closed: prompt_injection_scan.py unavailable"}
-        print(json.dumps(err) if emit_json else err["reason"])
-        return 2
+        return _config_tamper_fail_closed(
+            "prompt-injection-scanner-missing",
+            "Fail-closed: prompt_injection_scan.py unavailable",
+            emit_json,
+        )
     argv = ["--check-config-tamper", *paths]
     if content:
         argv.extend(["--content", content])
     if emit_json:
         argv.append("--json")
-    return int(pis.main(argv))
+    try:
+        return int(pis.main(argv))
+    except Exception as exc:
+        return _config_tamper_fail_closed(
+            "prompt-injection-scanner-error",
+            f"Fail-closed: prompt_injection_scan error ({exc})",
+            emit_json,
+        )
 
 
 def _consume_tamper_paths(argv: list[str], start: int) -> tuple[list[str], int]:
