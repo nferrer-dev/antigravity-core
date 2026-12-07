@@ -117,7 +117,7 @@ Apply TDD to complex logic, features, and bug fixes via the `Bounded Pre-Flight 
 ---
 # Advanced Operational Heuristics
 
-- **Scoped UI Rules**: Load `.agents/rules/mobile-ui.md` (`antigravity-remote-control` Phone UI, `restart-phone-ui`, port `3000`) and `.agents/rules/generative-ui.md` (widgets/diagrams).
+- **Scoped UI Rules**: Load `.agents/rules/generative-ui.md` (widgets/diagrams).
 - **Deadlock & Orchestration**: Use `--no-pager`/`GIT_EDITOR=true`; enforce disjoint subagent write scopes, repo-root absolute paths, explicit skill paths, and bounded `schedule` loops.
 - **Autonomous Factory**: Run `autonomous-factory` post-Stage-3 contracts across disjoint waves without weakening `ag_guard.py`.
 - **Verifiability & Ground Truth**: Run read-only checks pre-completion; compute math/line/byte counts deterministically; edit source (never `/dist`/`/build`); scan logs for `Error|FAILED`; run `coherence-bake`/`coherence-loop` (100% or `--scope`, halting on `AIRTIGHT_HALT`); grade every qualitative judgment (Stages 0–5, architectural, trade-off, curation, UX) via `0..3` BARS `<RUBRIC_SCORE>` (`"evidence"` before `"score"`, `min_score >= 2`, `cobb_douglas >= 0.75`, Markdown tables for users, raw JSON in `scratch/`/subagents).

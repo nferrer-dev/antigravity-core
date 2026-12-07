@@ -45,12 +45,11 @@ three-part formula:
 
 ### 2.2 Separating User Slash Workflows from Internal Subagent Rubrics
 
-Out of the 24 skills in `antigravity-core`, the **15 interactive, authoring, and
+Out of the 23 skills in `antigravity-core`, the **14 interactive, authoring, and
 utility skills** are `comprehend-problem`, `brainstorm-solutions`,
 `technical-debate`, `debate`, `design-validate`, `iterative-implement`,
 `coherence-bake`, `coherence-loop`, `autonomous-factory`, `skill-creator`, `plain-writing`,
-`iso-24495`, `harness-scaffold`, `reverse-engineer-anything`, and
-`restart-phone-ui`, while **9 are internal specialist rubrics** (`style-python`,
+`iso-24495`, `harness-scaffold`, and `reverse-engineer-anything`, while **9 are internal specialist rubrics** (`style-python`,
 `style-cpp`, `style-go`, `style-java`, `style-js`, `style-rust`,
 `markdown-style-expert`, `security-auditor`, `skill-evolve`).
 

@@ -513,7 +513,7 @@ class TestWave3SupplyChainAndHardening(unittest.TestCase):
         doc07 = (
             REPO_ROOT / "docs" / "best-practices" / "07-sidecars-automations-and-generative-ui.md"
         ).read_text(encoding="utf-8")
-        for tok in ("rtk", "--no-default-features", "ccusage", "5000", "6006", "3000"):
+        for tok in ("rtk", "--no-default-features", "ccusage", "5000", "6006"):
             self.assertIn(tok, doc07, f"Guide 07 missing {tok!r}")
 
         claude_otel = REPO_ROOT / ".claude" / "settings.otel.example.json"

@@ -102,7 +102,6 @@ EXPECTED_AGENTS_SKILLS = (
     "markdown-style-expert",
     "harness-scaffold",
     "reverse-engineer-anything",
-    "restart-phone-ui",
     "coherence-bake",
     "coherence-loop",
     "skill-creator",

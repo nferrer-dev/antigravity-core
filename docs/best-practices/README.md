@@ -94,7 +94,7 @@ capability from the same repository and global machine sync
       `integrity_manifest.json` (`RB-14`), and non-destructive tri-harness
       global machine sync (`Addendum 8`).
 7. [**07 — Sidecars, Scheduled Automations, & Generative UI**](./07-sidecars-automations-and-generative-ui.md)
-    - Decoupled Phone UI sidecar isolation (`mobile-ui.md`), `CRON_TZ` scheduled
+    - Decoupled sidecar process isolation (`sidecar.json`), `CRON_TZ` scheduled
       automations with least-privilege `access_grants`, `TimerCondition="never"`
       patience timers, and `<agent-embed>` / WCAG 2.1 AA Generative UI rules.
 

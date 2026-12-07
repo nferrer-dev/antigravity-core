@@ -25,8 +25,8 @@ Google Antigravity enforces a strict per-file limit of **`24,000` bytes** on
 > [`validate_tree.py`](../../.agents/tests/validate_tree.py) (`AGENTS_MD_MAX_BYTES = 18000`)
 > and [`package_plugin.py`](../../.agents/scripts/package_plugin.py) fail closed
 > if [`.agents/AGENTS.md`](../../.agents/AGENTS.md) exceeds **`18,000` bytes**
-> (currently `17,200` bytes / `149` lines), preserving a concrete safety
-> margin (`800` bytes below the `INV-4` cap and `6,800` bytes below the
+> (currently `17,094` bytes / `149` lines), preserving a concrete safety
+> margin (`906` bytes below the `INV-4` cap and `6,906` bytes below the
 > `24,000`-byte platform truncation cliff).
 
 ### 1.2 Instruction Density Decay (`IFScale`) & Serial-Position Middle-Dip
@@ -105,8 +105,7 @@ across `138` real-world repositories (`AGENTBENCH`):
       when matching files are read or edited.
     - `trigger: model_decision` (with a clear `description`) — Loaded
       dynamically when the user's task matches the description, as demonstrated
-      in [`.agents/rules/generative-ui.md`](../../.agents/rules/generative-ui.md)
-      and [`.agents/rules/mobile-ui.md`](../../.agents/rules/mobile-ui.md):
+      in [`.agents/rules/generative-ui.md`](../../.agents/rules/generative-ui.md):
 
 ```yaml
 ---

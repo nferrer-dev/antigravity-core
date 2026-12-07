@@ -116,9 +116,9 @@ class PureParsers(unittest.TestCase):
     def test_rule_frontmatter_valid_and_invalid(self):
         valid_model = (
             b"---\ntrigger: model_decision\n"
-            b"description: Load when editing Phone UI.\n---\n# Rule\n"
+            b"description: Load when rendering Generative UI.\n---\n# Rule\n"
         )
-        fm, violations = vt.parse_rule_frontmatter(valid_model, ".agents/rules/mobile-ui.md")
+        fm, violations = vt.parse_rule_frontmatter(valid_model, ".agents/rules/generative-ui.md")
         self.assertEqual(violations, [])
         self.assertEqual(fm.get("trigger"), "model_decision")
 
@@ -392,7 +392,7 @@ class LiveTree(unittest.TestCase):
     def test_modular_rules_exist_and_valid(self):
         rules_dir = REPO_ROOT / ".agents" / "rules"
         self.assertTrue(rules_dir.is_dir(), ".agents/rules directory must exist")
-        for rule_name in ("mobile-ui.md", "generative-ui.md"):
+        for rule_name in ("generative-ui.md",):
             rule_path = rules_dir / rule_name
             self.assertTrue(rule_path.is_file(), "Missing modular rule %s" % rule_name)
             fm, violations = vt.parse_rule_frontmatter(rule_path.read_bytes(), rule_name)
@@ -411,7 +411,7 @@ class LiveTree(unittest.TestCase):
             "security-auditor",
             "skill-evolve",
         )
-        self.assertEqual(len(vt.EXPECTED_AGENTS_SKILLS), 24)
+        self.assertEqual(len(vt.EXPECTED_AGENTS_SKILLS), 23)
         self.assertEqual(len(vt.INTERNAL_COMMITTEE_SKILLS), 9)
         self.assertEqual(len(vt.EXPECTED_AGENTS_CUSTOM_AGENTS), 2)
         for skill_name in internal_skills:
@@ -1342,13 +1342,6 @@ class LiveTree(unittest.TestCase):
         agents_text = (REPO_ROOT / ".agents" / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn('TimerCondition="never"', agents_text)
 
-        restart_text = (
-            REPO_ROOT / ".agents" / "skills" / "restart-phone-ui" / "SKILL.md"
-        ).read_text(encoding="utf-8")
-        self.assertIn("sidecar.json", restart_text)
-        self.assertIn("restart_policy", restart_text)
-        self.assertIn("sidecar://antigravity-remote-control/", restart_text)
-
         gen_ui_text = (
             REPO_ROOT / ".agents" / "rules" / "generative-ui.md"
         ).read_text(encoding="utf-8")
@@ -1361,12 +1354,6 @@ class LiveTree(unittest.TestCase):
             "12px",
         ):
             self.assertIn(token, gen_ui_text, f"generative-ui.md missing {token}")
-
-        mobile_ui_text = (
-            REPO_ROOT / ".agents" / "rules" / "mobile-ui.md"
-        ).read_text(encoding="utf-8")
-        for token in ("4.5:1", "3:1", "sidecar://antigravity-remote-control/"):
-            self.assertIn(token, mobile_ui_text, f"mobile-ui.md missing {token}")
 
     def test_rb1_through_rb7_research_backed_suite(self):
         # RB-1: Safe AST evaluator & non-vacuous invariant refutation in logical_z3_polyfill.py

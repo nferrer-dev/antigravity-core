@@ -79,9 +79,11 @@ PROTECTED_USER_PREFIXES = (
 _RETIRED_MANAGED_FILES = (
     "agents/cortex-librarian.md",
     "agents/cortex-librarian.toml",
+    "rules/mobile-ui.md",
 )
 _RETIRED_MANAGED_DIRS = (
     "skills/cortex-librarian",
+    "skills/restart-phone-ui",
 )
 
 
@@ -1705,11 +1707,11 @@ def _self_test_backup_and_double_load(repo_root, fake_global, fake_backup):
         apply_changes=False,
         backup_dir=fake_backup,
     )
-    rel_dst = (fake_global / "rules" / "mobile-ui.md").relative_to(fake_global)
+    rel_dst = (fake_global / "rules" / "generative-ui.md").relative_to(fake_global)
     backup_target = fake_backup / rel_dst.with_name(rel_dst.name + ".bak")
     backup_target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(fake_global / "rules" / "mobile-ui.md", backup_target)
-    if not (fake_backup / "rules" / "mobile-ui.md.bak").is_file():
+    shutil.copy2(fake_global / "rules" / "generative-ui.md", backup_target)
+    if not (fake_backup / "rules" / "generative-ui.md.bak").is_file():
         return ["Self-test failed: relative backup path not preserved"]
 
     if check_plugin_double_load(fake_global) != []:
@@ -2133,7 +2135,7 @@ def run_self_test(repo_root):
         )
         (fake_global / "AGENTS.md").write_text("old content\n", encoding="utf-8")
         (fake_global / "rules").mkdir(parents=True, exist_ok=True)
-        (fake_global / "rules" / "mobile-ui.md").write_text("old rule\n", encoding="utf-8")
+        (fake_global / "rules" / "generative-ui.md").write_text("old rule\n", encoding="utf-8")
 
         for step in (
             lambda: _self_test_backup_and_double_load(repo_root, fake_global, fake_backup),

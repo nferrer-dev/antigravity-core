@@ -209,17 +209,14 @@ Antigravity executes these protocols via the 24 dynamic skills in
   engineering across native, managed, Electron/JS, mobile, and firmware targets.
 - `harness-scaffold`: Bootstraps an unmanaged repository with testing
   infrastructure, pre-commit secret scanning, and Git isolation sandboxing.
-- `restart-phone-ui`: Safely restarts the decoupled
-  `antigravity-remote-control` Phone UI sidecar server on port `3000`.
 
 ---
 
 ## 🧩 Decoupled Sidecars
 
-External interfaces (such as the Phone UI) are strictly decoupled into
-standalone sidecar processes governed by [`.agents/rules/mobile-ui.md`](.agents/rules/mobile-ui.md). The
-`antigravity-remote-control` server operates on port `3000` and is controlled
-across process boundaries via `restart-phone-ui`.
+External companion servers and web interfaces are decoupled into standalone
+processes managed via `sidecar.json` boundaries rather than coupled into the
+core governance repository.
 
 ---
 

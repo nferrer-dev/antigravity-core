@@ -14,7 +14,6 @@ args = ["mcp", "start"]
 startup_timeout_sec = 20
 
 # Optional: opt-in OpenTelemetry export targeting Arize Phoenix (:6006) or MLflow (:5000).
-# Port 3000 is reserved for the antigravity-remote-control sidecar.
 # [otel]
 # environment = "dev"
 # log_user_prompt = false
@@ -51,10 +50,6 @@ enabled = false
 
 [[skills.config]]
 path = ".agents/skills/markdown-style-expert/SKILL.md"
-enabled = false
-
-[[skills.config]]
-path = ".agents/skills/restart-phone-ui/SKILL.md"
 enabled = false
 
 [[skills.config]]

@@ -156,7 +156,7 @@ class Wave4RedTeamTest(unittest.TestCase):
             ".agents/scripts/secret_scan.py",
             f"{CL_DIR_NAME}/scripts/helper.py",
             f"{CX_DIR_NAME}/scripts/helper.py",
-            ".agents/rules/mobile-ui.md",
+            ".agents/rules/generative-ui.md",
             f"{CL_DIR_NAME}/rules/consensus.md",
             f"{CX_DIR_NAME}/rules/blast-radius.md",
             ".agents/hooks/custom_hook.py",
@@ -755,7 +755,7 @@ class Wave4RedTeamTest(unittest.TestCase):
             self.assertEqual((wt_dir / "a.txt").read_text(encoding="utf-8"), "wt_line\n")
 
     def test_w4_coh_4_factory_state_protects_rules_dirs(self):
-        for rel in (".agents/rules/mobile-ui.md", f"{CL_DIR_NAME}/rules/consensus.md", f"{CX_DIR_NAME}/rules/tdd.md"):
+        for rel in (".agents/rules/generative-ui.md", f"{CL_DIR_NAME}/rules/consensus.md", f"{CX_DIR_NAME}/rules/tdd.md"):
             self.assertTrue(factory_state._is_protected_path(rel), rel)
         self.assertFalse(factory_state._is_protected_path("src/rules/demo.md"))
 
@@ -1631,12 +1631,6 @@ class Wave8ConvergenceTest(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("`hooks.json`, `ag_guard.py`, `telemetry_append.py`, `config.toml`, `antigravity.rules`", cx_sec)
         self.assertNotIn("settings.json", cx_sec)
-
-        phone_skill = (
-            REPO_ROOT / ".agents" / "skills" / "restart-phone-ui" / "SKILL.md"
-        ).read_text(encoding="utf-8")
-        self.assertIn("(?i)(antigravity|remote-control|phone)", phone_skill)
-        self.assertIn("-DryRun", phone_skill)
 
         doc02 = (REPO_ROOT / "docs" / "best-practices" / "02-skills-and-progressive-disclosure.md").read_text(
             encoding="utf-8"

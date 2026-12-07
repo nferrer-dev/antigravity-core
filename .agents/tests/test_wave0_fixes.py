@@ -2,11 +2,9 @@
 import importlib.util
 import json
 import os
-import socket
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -446,50 +444,6 @@ class TestWave0Fixes(unittest.TestCase):
         )
         self.assertEqual(res_reset.returncode, 0)
         self.assertEqual(json.loads(res_reset.stdout.strip())["decision"], "deny")
-
-        sock = socket.socket()
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-        sock.close()
-        srv_code = (
-            f"import socket, time; s=socket.socket(); s.bind(('127.0.0.1', {port})); "
-            "s.listen(1); time.sleep(10)"
-        )
-        non_sidecar = subprocess.Popen([sys.executable, "-c", srv_code])
-        try:
-            ps_script = REPO_ROOT / ".agents" / "skills" / "restart-phone-ui" / "scripts" / "restart_phone_ui.ps1"
-            for _ in range(20):
-                probe = socket.socket()
-                if probe.connect_ex(("127.0.0.1", port)) == 0:
-                    probe.close()
-                    break
-                probe.close()
-                time.sleep(0.05)
-            dry_res = subprocess.run(
-                [
-                    "powershell",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    str(ps_script),
-                    "-DryRun",
-                    "-Port",
-                    str(port),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            self.assertEqual(dry_res.returncode, 0, dry_res.stdout + dry_res.stderr)
-            self.assertIn("listener_pids=", dry_res.stdout)
-            self.assertIn(f"skipped_pids={non_sidecar.pid}", dry_res.stdout)
-            self.assertNotIn(f"listener_pids={non_sidecar.pid}", dry_res.stdout)
-            self.assertIn("/health", ps_script.read_text(encoding="utf-8"))
-        finally:
-            non_sidecar.terminate()
-            non_sidecar.wait(timeout=5)
 
         pyproj_txt = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
         self.assertIn("dependencies = []", pyproj_txt)
