@@ -798,7 +798,7 @@ class LiveTree(unittest.TestCase):
             self.assertIn("VERDICT:PROCEED_FIX", tel_file.read_text(encoding="utf-8"))
 
     def test_coherence_bake_r7_f_agy_r7_01_to_04_codex(self):
-        self.assertEqual(len(vt.EXPECTED_CODEX_SKILLS), 21)
+        self.assertEqual(len(vt.EXPECTED_CODEX_SKILLS), 22)
         self.assertEqual(len(vt.INTERNAL_COMMITTEE_SKILLS), 9)
         self.assertEqual(
             vt.EXPECTED_CODEX_AGENTS,

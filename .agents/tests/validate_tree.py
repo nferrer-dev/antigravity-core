@@ -104,6 +104,7 @@ EXPECTED_AGENTS_SKILLS = (
     "reverse-engineer-anything",
     "restart-phone-ui",
     "coherence-bake",
+    "coherence-loop",
     "skill-creator",
     "plain-writing",
     "iso-24495",

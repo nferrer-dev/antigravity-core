@@ -102,6 +102,10 @@ path = ".agents/skills/coherence-bake/SKILL.md"
 enabled = false
 
 [[skills.config]]
+path = ".agents/skills/coherence-loop/SKILL.md"
+enabled = false
+
+[[skills.config]]
 path = ".agents/skills/skill-creator/SKILL.md"
 enabled = false
 

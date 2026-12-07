@@ -15,6 +15,7 @@ TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parents[1]
 HARNESS_CORE_MODULES = (
     "coherence_bake_gate",
+    "coherence_loop",
     "structural_graph_polyfill",
     "rubric_grade_gate",
     "logical_z3_polyfill",
@@ -25,6 +26,7 @@ HARNESS_CORE_MODULES = (
 )
 SKILL_SCRIPT_RELPATHS = (
     "skills/coherence-bake/scripts/coherence_bake_gate.py",
+    "skills/coherence-loop/scripts/coherence_loop.py",
     "skills/comprehend-problem/scripts/structural_graph_polyfill.py",
     "skills/comprehend-problem/scripts/rubric_grade_gate.py",
     "skills/comprehend-problem/scripts/logical_z3_polyfill.py",
@@ -233,7 +235,7 @@ class TestWave1Consolidation(unittest.TestCase):
         for vf in val_files:
             self._assert_readonly_mccabe(vf, max_mccabe=9)
 
-        for strict_name in ("factory_state.py", "repo_profiler.py", "factory_control_plane.py"):
+        for strict_name in ("coherence_loop.py", "factory_state.py", "repo_profiler.py", "factory_control_plane.py"):
             strict_path = REPO_ROOT / "harness_core" / strict_name
             for idx, ln in enumerate(strict_path.read_text(encoding="utf-8").splitlines(), start=1):
                 self.assertLessEqual(len(ln), 120, f"harness_core/{strict_name}:{idx} > 120")

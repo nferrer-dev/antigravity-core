@@ -202,6 +202,9 @@ jobs:
       - name: Run Stage 5 coherence bake gate self-test
         run: python .agents/skills/coherence-bake/scripts/coherence_bake_gate.py --self-test
 
+      - name: Run coherence-loop fixed-point controller self-test
+        run: python .agents/skills/coherence-loop/scripts/coherence_loop.py --self-test
+
       - name: Run Stage 5 coherence bake whole-repo strict audit
         run: python .agents/skills/coherence-bake/scripts/coherence_bake_gate.py --audit-repo . --strict-tools
 

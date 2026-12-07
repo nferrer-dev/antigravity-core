@@ -65,7 +65,7 @@ Whenever you execute or finalize code changes, invoke the implementation committ
 
 ## Stage 5: Post-Implementation Coherence Bake (`coherence-bake`)
 
-Run `coherence-bake` to audit 100% of the repository or `--scope` feature slice after major waves, enforcing SOTA parity and halting deterministically on `AIRTIGHT_HALT`.
+Run `coherence-bake` (or `coherence-loop` for bounded iterative waves until clean) to audit 100% of the repository or `--scope` feature slice after major waves, enforcing SOTA parity and halting deterministically on `AIRTIGHT_HALT`.
 
 ## Evidence-Based Architecture Protocol
 

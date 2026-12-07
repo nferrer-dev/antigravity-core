@@ -45,10 +45,10 @@ three-part formula:
 
 ### 2.2 Separating User Slash Workflows from Internal Subagent Rubrics
 
-Out of the 23 skills in `antigravity-core`, the **14 interactive, authoring, and
+Out of the 24 skills in `antigravity-core`, the **15 interactive, authoring, and
 utility skills** are `comprehend-problem`, `brainstorm-solutions`,
 `technical-debate`, `debate`, `design-validate`, `iterative-implement`,
-`coherence-bake`, `autonomous-factory`, `skill-creator`, `plain-writing`,
+`coherence-bake`, `coherence-loop`, `autonomous-factory`, `skill-creator`, `plain-writing`,
 `iso-24495`, `harness-scaffold`, `reverse-engineer-anything`, and
 `restart-phone-ui`, while **9 are internal specialist rubrics** (`style-python`,
 `style-cpp`, `style-go`, `style-java`, `style-js`, `style-rust`,
@@ -201,4 +201,4 @@ five deterministic quarantine invariants (`RB-6`):
 
 ### OpenAI Codex Skills (`.codex/skills/`, `agents/openai.yaml`, & `[[skills.config]]`)
 
-OpenAI Codex discovers all 21 portable `harness-nexus` skills under `.codex/skills/<name>/SKILL.md` (linked into `~/.codex/skills/<name>` via NTFS directory junctions while preserving `~/.codex/skills/.system`). All 9 `INTERNAL_COMMITTEE_SKILLS` include `agents/openai.yaml` with `policy.allow_implicit_invocation: false` so internal committee rubrics never trigger implicitly on user prompts, and [`.codex/config.toml`](../../.codex/config.toml) declares 23 explicit `[[skills.config]]` blocks (`enabled = false`) suppressing duplicate discovery of `.agents/skills/*` inside `antigravity-core`.
+OpenAI Codex discovers all 22 portable `harness-nexus` skills under `.codex/skills/<name>/SKILL.md` (linked into `~/.codex/skills/<name>` via NTFS directory junctions while preserving `~/.codex/skills/.system`). All 9 `INTERNAL_COMMITTEE_SKILLS` include `agents/openai.yaml` with `policy.allow_implicit_invocation: false` so internal committee rubrics never trigger implicitly on user prompts, and [`.codex/config.toml`](../../.codex/config.toml) declares 24 explicit `[[skills.config]]` blocks (`enabled = false`) suppressing duplicate discovery of `.agents/skills/*` inside `antigravity-core`.

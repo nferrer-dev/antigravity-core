@@ -226,6 +226,7 @@ SHARED_SKILL_SCRIPTS = (
     "skills/autonomous-factory/scripts/factory_control_plane.py",
     "skills/autonomous-factory/scripts/repo_profiler.py",
     "skills/coherence-bake/scripts/coherence_bake_gate.py",
+    "skills/coherence-loop/scripts/coherence_loop.py",
     "skills/comprehend-problem/scripts/logical_z3_polyfill.py",
     "skills/comprehend-problem/scripts/rubric_grade_gate.py",
     "skills/comprehend-problem/scripts/structural_graph_polyfill.py",
@@ -234,6 +235,7 @@ SHARED_SKILL_SCRIPTS = (
 EDGE_CASE_SKILLS = (
     "autonomous-factory",
     "coherence-bake",
+    "coherence-loop",
     "comprehend-problem",
     "debate",
     "iterative-implement",
@@ -1258,6 +1260,7 @@ DEFAULT_SKILL_AST_SCRIPTS = (
     ("comprehend-problem", "scripts", "logical_z3_polyfill.py"),
     ("comprehend-problem", "scripts", "rubric_grade_gate.py"),
     ("coherence-bake", "scripts", "coherence_bake_gate.py"),
+    ("coherence-loop", "scripts", "coherence_loop.py"),
     ("skill-creator", "scripts", "skill_creator_gate.py"),
 )
 

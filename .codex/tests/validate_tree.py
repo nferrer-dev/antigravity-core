@@ -108,6 +108,7 @@ EXPECTED_CODEX_SKILLS = (
     "autonomous-factory",
     "brainstorm-solutions",
     "coherence-bake",
+    "coherence-loop",
     "comprehend-problem",
     "debate",
     "design-validate",

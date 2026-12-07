@@ -411,7 +411,7 @@ class LiveTree(unittest.TestCase):
             "security-auditor",
             "skill-evolve",
         )
-        self.assertEqual(len(vt.EXPECTED_AGENTS_SKILLS), 23)
+        self.assertEqual(len(vt.EXPECTED_AGENTS_SKILLS), 24)
         self.assertEqual(len(vt.INTERNAL_COMMITTEE_SKILLS), 9)
         self.assertEqual(len(vt.EXPECTED_AGENTS_CUSTOM_AGENTS), 2)
         for skill_name in internal_skills:
