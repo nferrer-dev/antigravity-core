@@ -1,0 +1,15 @@
+# CodeGraphContext (cgc) ignore rules — exclude caches, artifacts, and eval fixtures
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+__pycache__/
+*.pyc
+*.pyo
+scratch/
+dist/
+build/
+evals/
+.agents/telemetry/
+.claude/telemetry/
+.codex/telemetry/
+.opencode/telemetry/
