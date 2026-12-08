@@ -3,7 +3,8 @@
 > **Customization Surface**:
 > [`.agents/rules/generative-ui.md`](../../.agents/rules/generative-ui.md),
 > [`.claude/rules/heuristics.md`](../../.claude/rules/heuristics.md),
-> and [`.codex/rules/heuristics.md`](../../.codex/rules/heuristics.md)
+> [`.codex/rules/heuristics.md`](../../.codex/rules/heuristics.md),
+> and [`.opencode/rules/heuristics.md`](../../.opencode/rules/heuristics.md)
 
 Auxiliary companion processes (`sidecar.json`), background cron automations
 (`schedule`), and rich interactive HTML/Mermaid widgets (`<agent-embed>`)
@@ -104,9 +105,10 @@ strict structural and WCAG 2.1 AA visual invariants:
 3. **W3C Web Content Accessibility Guidelines (WCAG) 2.1 AA Specification.**
    [https://www.w3.org/TR/WCAG21/](https://www.w3.org/TR/WCAG21/)
 
-### OpenAI Codex Multi-Agent Patience & Worktree Isolation (`CODEX.md` & `.codex/`)
+### OpenAI Codex & OpenCode Multi-Agent Patience & Worktree Isolation
 
-In OpenAI Codex sessions governed by [`CODEX.md`](../../CODEX.md) and [`.codex/rules/context-and-isolation.md`](../../.codex/rules/context-and-isolation.md), parallel subagent waves launched via `spawn_agent` are awaited to completion via `wait_agent` and deterministically cleaned up via `close_agent`, while auxiliary `sidecar.json` processes stay isolated outside the governance tree.
+- **OpenAI Codex ([`CODEX.md`](../../CODEX.md) & [`.codex/rules/context-and-isolation.md`](../../.codex/rules/context-and-isolation.md))**: Parallel subagent waves launched via `spawn_agent` are awaited to completion via `wait_agent` and deterministically cleaned up via `close_agent`, while auxiliary `sidecar.json` processes stay isolated outside the governance tree.
+- **OpenCode ([`OPENCODE.md`](../../OPENCODE.md) & [`.opencode/rules/context-and-isolation.md`](../../.opencode/rules/context-and-isolation.md))**: Parallel child sessions launched via `subagent` await `<background-result kind="subagent">` completions without polling, while exploratory edits run inside detached git worktrees (`git worktree add --detach`) and transfer patches cleanly via `git format-patch -1 HEAD` + `git am --3way`.
 
 ## 5. Opt-In Token Compression, Usage Accounting & OpenTelemetry
 
@@ -125,4 +127,4 @@ In OpenAI Codex sessions governed by [`CODEX.md`](../../CODEX.md) and [`.codex/r
 
     - **Claude Code**: Copy [`.claude/settings.otel.example.json`](../../.claude/settings.otel.example.json) fields into your local `~/.claude/settings.json` (never overwrite tracked `.claude/settings.json`), setting `CLAUDE_CODE_ENABLE_TELEMETRY=1`, `OTEL_TRACES_EXPORTER=otlp`, `OTEL_METRICS_EXPORTER=none`, `OTEL_LOGS_EXPORTER=none`, `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, and `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:6006/v1/traces` for Arize Phoenix (with `mlflow_alt=http://127.0.0.1:5000/v1/traces` in `OTEL_RESOURCE_ATTRIBUTES` for MLflow).
     - **OpenAI Codex**: Uncomment the `[otel]` and `[otel.trace_exporter."otlp-http"]` blocks in [`.codex/config.toml`](../../.codex/config.toml) pointing to `http://127.0.0.1:6006/v1/traces` (Arize Phoenix) or `http://127.0.0.1:5000/v1/traces` (MLflow).
-    - **Core Harness Parity**: The shared `.agents/` verification scripts remain pure Python stdlib and offline-safe when no OTel collector is listening.
+    - **Core Harness Parity**: Across all 4 harnesses (`.agents/`, `.claude/`, `.codex/`, and `.opencode/`), verification scripts remain pure Python stdlib and offline-safe when no OTel collector is listening.

@@ -209,7 +209,7 @@ class PureParsers(unittest.TestCase):
         user_path_cfg = {
             "mcpServers": {
                 "custom-tool": {
-                    "command": "C:\\Users\\nferr\\OneDrive\\python.exe",
+                    "command": "C:\\Users\\alice\\OneDrive\\python.exe",
                     "args": ["-m", "custom_tool"],
                 }
             }
@@ -490,7 +490,7 @@ class LiveTree(unittest.TestCase):
                 "toolCall": {
                     "name": "view_file",
                     "args": {
-                        "AbsolutePath": "C:\\Users\\nferr\\.gemini\\antigravity\\mcp_config.json"
+                        "AbsolutePath": "C:\\Users\\alice\\.gemini\\antigravity\\mcp_config.json"
                     },
                 }
             }
@@ -556,11 +556,11 @@ class LiveTree(unittest.TestCase):
 
         # 10. Cloud/container credential paths (.aws/credentials, .kube/config) -> deny
         for secret_target in (
-            "C:\\Users\\nferr\\.aws\\credentials",
-            "C:\\Users\\nferr\\.kube\\config",
-            "C:\\Users\\nferr\\.docker\\config.json",
-            "C:\\Users\\nferr\\.git-credentials",
-            "C:\\Users\\nferr\\.ssh\\id_ecdsa",
+            "C:\\Users\\alice\\.aws\\credentials",
+            "C:\\Users\\alice\\.kube\\config",
+            "C:\\Users\\alice\\.docker\\config.json",
+            "C:\\Users\\alice\\.git-credentials",
+            "C:\\Users\\alice\\.ssh\\id_ecdsa",
         ):
             res_cloud = self._run_brc_guard(
                 {
@@ -581,7 +581,7 @@ class LiveTree(unittest.TestCase):
             {
                 "toolCall": {
                     "name": "run_command",
-                    "args": {"CommandLine": "Get-Content C:\\Users\\nferr\\.aws\\credentials"},
+                    "args": {"CommandLine": "Get-Content C:\\Users\\alice\\.aws\\credentials"},
                 }
             }
         )
@@ -829,7 +829,7 @@ class LiveTree(unittest.TestCase):
                 "toolCall": {
                     "name": "write_to_file",
                     "args": {
-                        "TargetFile": "C:\\Users\\nferr\\scratch\\dist\\bundle.js"
+                        "TargetFile": "C:\\Users\\alice\\scratch\\dist\\bundle.js"
                     },
                 }
             }

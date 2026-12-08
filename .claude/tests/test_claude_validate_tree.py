@@ -236,11 +236,11 @@ class LiveTree(unittest.TestCase):
 
         # 5. Cloud credential read (.aws/credentials) & shell read blocked (JSON deny)
         res_aws = self._run_claude_brc_guard(
-            {"tool_name": "Read", "tool_input": {"file_path": "C:\\Users\\nferr\\.aws\\credentials"}}
+            {"tool_name": "Read", "tool_input": {"file_path": "C:\\Users\\alice\\.aws\\credentials"}}
         )
         self._assert_claude_blocked(res_aws, "deny")
         res_aws_sh = self._run_claude_brc_guard(
-            {"tool_name": "PowerShell", "tool_input": {"command": "Get-Content C:\\Users\\nferr\\.aws\\credentials"}}
+            {"tool_name": "PowerShell", "tool_input": {"command": "Get-Content C:\\Users\\alice\\.aws\\credentials"}}
         )
         self._assert_claude_blocked(res_aws_sh, "deny")
 

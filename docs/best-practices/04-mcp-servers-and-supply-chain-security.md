@@ -1,8 +1,10 @@
 # Type 4: MCP Servers, Supply-Chain Security, & RAG Memory Defense
 
 > **Customization Surface**: [`.agents/mcp_config.json`](../../.agents/mcp_config.json),
-> [`.mcp.json`](../../.mcp.json), `~/.gemini/config/mcp_config.json`,
-> `~/.claude.json`, and
+> [`.mcp.json`](../../.mcp.json), [`.codex/config.toml`](../../.codex/config.toml),
+> [`.opencode/opencode.json`](../../.opencode/opencode.json),
+> `~/.gemini/config/mcp_config.json`, `~/.claude.json`, `~/.codex/config.toml`,
+> `~/.config/opencode/opencode.json`, and
 > [`.agents/scripts/mcp_keyring_launcher.py`](../../.agents/scripts/mcp_keyring_launcher.py)
 
 Model Context Protocol (MCP) servers extend coding agents with AST repository
@@ -88,12 +90,16 @@ MCP attack vectors:
    `npx`, `uvx`, `pipx`, and `bunx` server entry in `.agents/mcp_config.json`
    and `.mcp.json` and rejects any package specifier that lacks an explicit
    version pin (e.g., requiring `some-mcp-server@1.2.3`).
-2. **Cross-Harness Catalog Parity (`.agents/mcp_config.json`, `.mcp.json`, `~/.claude.json`, `~/.codex/config.toml`)**:
+2. **Cross-Harness Catalog Parity (`.agents/mcp_config.json`, `.mcp.json`, `.codex/config.toml`, `.opencode/opencode.json`)**:
    `INV-2` and [`sync_global_config.py`](../../.agents/scripts/sync_global_config.py)
-   (`check_or_sync_claude_mcp` and `verify_or_sync_codex`, `Addendum 8`) verify that the core server
-   (`code-graph-context`) remains synchronized across Google
-   Antigravity, Claude Code, and OpenAI Codex without clobbering user-specific
-   or optional machine-local servers (such as `rea`) in `~/.claude.json` or `~/.codex/config.toml`.
+   (`check_or_sync_claude_mcp`, `verify_or_sync_codex`, and `verify_or_sync_opencode` /
+   `_sync_and_check_opencode_json`, `Addendum 8`) verify that the core server
+   (`code-graph-context`) remains synchronized across Google Antigravity, Claude
+   Code, OpenAI Codex, and OpenCode without clobbering user-specific or
+   machine-local servers (such as `rea`) in `~/.claude.json`,
+   `~/.codex/config.toml`, or `~/.config/opencode/opencode.json`, while
+   `cisco-ai-mcp-scanner` (under `[project.optional-dependencies].security` in
+   [`pyproject.toml`](../../pyproject.toml)) supports offline MCP security checks.
 
 ---
 
@@ -116,10 +122,12 @@ and AST indexers such as `code-graph-context`):
 1. **`PreToolUse` Payload Inspection (`mcp-memory-poisoning-guard`)**:
    [`.agents/hooks/ag_guard.py`](../../.agents/hooks/ag_guard.py)
    (matching `call_mcp_tool`, `mcp_.*`, and `mcp__.*`),
-   [`.claude/hooks/ag_guard.py`](../../.claude/hooks/ag_guard.py), and
-   [`.codex/hooks/ag_guard.py`](../../.codex/hooks/ag_guard.py) (backed by
-   [`harness_core/guard.py`](../../harness_core/guard.py); `.agents/hooks/brc-guard.ps1`
-   stays an 8-line compatibility trampoline for cached IDE sessions) inspect
+   [`.claude/hooks/ag_guard.py`](../../.claude/hooks/ag_guard.py),
+   [`.codex/hooks/ag_guard.py`](../../.codex/hooks/ag_guard.py), and
+   [`.opencode/hooks/ag_guard.py`](../../.opencode/hooks/ag_guard.py) (invoked via
+   [`antigravity-guard`](../../.opencode/plugins/antigravity-guard/index.js)
+   `execute.before` and backed by [`harness_core/guard.py`](../../harness_core/guard.py);
+   `.agents/hooks/brc-guard.ps1` stays an 8-line compatibility trampoline for cached IDE sessions) inspect
    mutating memory operations (`store_memory`, `add_memory`, `save_memory`,
    `upsert_entity`, `create_relation`, `store_procedure`, `import_memories`,
    `upsert_fact`, etc.) and immediately **deny** payloads containing inline
@@ -130,8 +138,8 @@ and AST indexers such as `code-graph-context`):
    If the active session has fetched external web content
    (`scratch/.untrusted_web_taint.json`), `ag_guard.py` (`guard.py`) blocks
    autonomous persistent MCP memory writes (`force_ask` in Antigravity; `ask`
-   in Claude Code; exit `2` block in Codex) while continuing to allow
-   read-only `recall` / `search_nodes` queries.
+   in Claude Code; exit `2` block in Codex; fail-closed throw in OpenCode) while
+   continuing to allow read-only `recall` / `search_nodes` queries.
 3. **Ephemeral Scratchpad Synthesis & MemoryGraft Non-Authority (`survivors.md`)**:
    Stage 2 and Stage 3 debates synthesize directly from anonymized, SHA-256
    digest-ordered `<scratch>/debate/<session-id>/survivors.md` files rather
@@ -170,6 +178,7 @@ and AST indexers such as `code-graph-context`):
 7. **Model Context Protocol (MCP) Specification (`2025-03-26`).**
    [https://modelcontextprotocol.io/specification/2025-03-26/basic/transports#streamable-http](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports#streamable-http)
 
-### OpenAI Codex MCP Server Configuration (`[mcp_servers.*]` in `.codex/config.toml`)
+### OpenAI Codex (`.codex/config.toml`) & OpenCode (`.opencode/opencode.json`) MCP Configuration
 
-In OpenAI Codex, MCP servers are configured under `[mcp_servers.code-graph-context]` (`command = "cgc"`, `args = ["mcp", "start"]`, `startup_timeout_sec = 20`) in [`.codex/config.toml`](../../.codex/config.toml). During global synchronization, [`sync_global_config.py`](../../.agents/scripts/sync_global_config.py) non-destructively upserts `[mcp_servers.code-graph-context]` into `~/.codex/config.toml` while preserving existing user MCP servers and scanning all `[mcp_servers.*]` tables for plaintext secrets.
+- **OpenAI Codex**: MCP servers are configured under `[mcp_servers.code-graph-context]` (`command = "cgc"`, `args = ["mcp", "start"]`, `startup_timeout_sec = 20`) in [`.codex/config.toml`](../../.codex/config.toml). During global synchronization, [`sync_global_config.py`](../../.agents/scripts/sync_global_config.py) non-destructively upserts `[mcp_servers.code-graph-context]` into `~/.codex/config.toml` while preserving existing user MCP servers and scanning all `[mcp_servers.*]` tables for plaintext secrets.
+- **OpenCode**: MCP servers are declared under `mcp.servers["code-graph-context"]` (`{"type": "local", "command": ["cgc", "mcp", "start"]}`) in [`.opencode/opencode.json`](../../.opencode/opencode.json). During sync (`_sync_and_check_opencode_json`), `sync_global_config.py` merges `code-graph-context` non-destructively into `~/.config/opencode/opencode.json`, preserves user-defined servers, and scans `environment`, `env`, and `headers` across all `mcp.servers.*` entries for plaintext secrets.

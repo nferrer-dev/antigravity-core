@@ -289,7 +289,7 @@ class TestWave0Fixes(unittest.TestCase):
             "_audit_chroma_collection_parity",
             "_verify_cross_surface_self_test",
         ):
-            self.assertFalse(hasattr(cbg, purged), f"Stale Private Press symbol remains: {purged}")
+            self.assertFalse(hasattr(cbg, purged), f"Stale legacy project symbol remains: {purged}")
         for dname in ("chroma_db", "chroma_data", "fpcalc_dir", "core"):
             self.assertNotIn(dname, cbg.EXCLUDED_WALK_DIRS)
             self.assertNotIn(dname, sgp.IGNORED_DIRS)

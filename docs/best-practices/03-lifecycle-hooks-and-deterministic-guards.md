@@ -16,8 +16,11 @@
 > [`.claude/output-styles/plain-direct.md`](../../.claude/output-styles/plain-direct.md),
 > [`.codex/hooks.json`](../../.codex/hooks.json),
 > [`.codex/hooks/ag_guard.py`](../../.codex/hooks/ag_guard.py),
-> [`.codex/hooks/telemetry_append.py`](../../.codex/hooks/telemetry_append.py), and
-> [`.codex/config.toml`](../../.codex/config.toml)
+> [`.codex/hooks/telemetry_append.py`](../../.codex/hooks/telemetry_append.py),
+> [`.codex/config.toml`](../../.codex/config.toml),
+> [`.opencode/plugins/antigravity-guard/index.js`](../../.opencode/plugins/antigravity-guard/index.js),
+> [`.opencode/hooks/ag_guard.py`](../../.opencode/hooks/ag_guard.py), and
+> [`.opencode/hooks/telemetry_append.py`](../../.opencode/hooks/telemetry_append.py)
 
 Prompt instructions alone cannot guarantee security or lifecycle compliance under
 indirect prompt injection or high context load. Lifecycle hooks interpose a
@@ -41,14 +44,14 @@ In `antigravity-core`, [`ag_guard.py`](../../.agents/hooks/ag_guard.py) (backed 
 Python 3.11+ (`python -S`) deterministic `PreToolUse` / `PostToolUse` reference
 monitor across every mutating, network, subagent, and file-reading tool call.
 
-### 1.1 Dual-Harness Hook Wiring & Output Contracts
+### 1.1 4-Harness Hook & Plugin Wiring Contracts
 
-| Feature | Google Antigravity ([`.agents/hooks.json`](../../.agents/hooks.json)) | Claude Code ([`.claude/settings.json`](../../.claude/settings.json)) |
-| :--- | :--- | :--- |
-| **Matched Tool Payload** | `payload.toolCall.name` & `payload.toolCall.args` (`--harness antigravity`) | `payload.tool_name` & `payload.tool_input` (`--harness claude`) |
-| **Hard Block Output** | `{"decision": "deny", "reason": "..."}` (`exit 0`) | `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "..."}}` (`exit 0`) |
-| **Human Confirmation Escalation** | `{"decision": "force_ask", "reason": "..."}` (`exit 0`) | Mapped to `permissionDecision: "ask"` (or `"deny"`) with explicit remediation reason (`exit 0`). |
-| **Runtime & Encoding Invariant (`INV-5`)** | Pure Python 3.11+ stdlib (`python -S ./hooks/ag_guard.py`), UTF-8 LF no-BOM; 8-line 7-bit ASCII `.agents/hooks/*.ps1` compatibility trampolines retained for cached IDE sessions. | Pure Python 3.11+ stdlib (`python -S "$CLAUDE_PROJECT_DIR/.claude/hooks/ag_guard.py" --harness claude`) with fail-closed `ImportError` handling. |
+| Feature | Google Antigravity ([`.agents/hooks.json`](../../.agents/hooks.json)) | Claude Code ([`.claude/settings.json`](../../.claude/settings.json)) | OpenAI Codex ([`.codex/hooks.json`](../../.codex/hooks.json)) | OpenCode ([`.opencode/plugins/antigravity-guard/index.js`](../../.opencode/plugins/antigravity-guard/index.js)) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Matched Tool Payload** | `payload.toolCall.name` & `payload.toolCall.args` (`--harness antigravity`) | `payload.tool_name` & `payload.tool_input` (`--harness claude`) | `payload.tool_name`, `payload.tool_input`, & `payload.tool_response` (`--harness codex`) | `event.tool`, `event.input`, & `event.result` (`--harness opencode`) |
+| **Hard Block Output** | `{"decision": "deny", "reason": "..."}` (`exit 0`) | `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "..."}}` (`exit 0`) | `PreToolUse` / `PostToolUse`: `stderr` reason (`exit 2` block) | `execute.before`: throws `Error("BLOCKED by antigravity-guard: ...")` whenever `decision !== "allow"` (`execute.after` prepends warning banner on `PostToolUse` `"block"`). |
+| **Human Confirmation Escalation** | `{"decision": "force_ask", "reason": "..."}` (`exit 0`) | Mapped to `permissionDecision: "ask"` (or `"deny"`) with explicit remediation reason (`exit 0`). | Treated fail-closed (`exit 2` block with remediation reason). | Treated fail-closed (`execute.before` throws on non-`"allow"`). |
+| **Runtime & Encoding Invariant (`INV-5`)** | Pure Python 3.11+ stdlib (`python -S ./hooks/ag_guard.py`), UTF-8 LF no-BOM; 8-line 7-bit ASCII `.agents/hooks/*.ps1` compatibility trampolines retained for cached IDE sessions. | Pure Python 3.11+ stdlib (`python -S "$CLAUDE_PROJECT_DIR/.claude/hooks/ag_guard.py" --harness claude`) with fail-closed `ImportError` handling. | Pure Python 3.11+ stdlib (`python -S ./.codex/hooks/ag_guard.py --harness codex [--event PostToolUse]`). | Node ESM server plugin bridging via `spawnSync(..., ["-S", ag_guard.py, "--harness", "opencode", "--event", ...])` fail-closed if Python or JSON parsing fails. |
 
 ---
 
@@ -64,8 +67,9 @@ tool (high confidentiality/integrity sink).
 `antigravity-core` implements session-scoped **Dynamic Taint Tracking** inside
 [`harness_core/guard.py`](../../harness_core/guard.py), invoked identically by
 [`.agents/hooks/ag_guard.py`](../../.agents/hooks/ag_guard.py),
-[`.claude/hooks/ag_guard.py`](../../.claude/hooks/ag_guard.py), and
-[`.codex/hooks/ag_guard.py`](../../.codex/hooks/ag_guard.py):
+[`.claude/hooks/ag_guard.py`](../../.claude/hooks/ag_guard.py),
+[`.codex/hooks/ag_guard.py`](../../.codex/hooks/ag_guard.py), and
+[`.opencode/hooks/ag_guard.py`](../../.opencode/hooks/ag_guard.py):
 
 ```mermaid
 flowchart LR
@@ -153,11 +157,11 @@ Grounded in Wang et al. ([`arXiv:2606.04990`](https://arxiv.org/abs/2606.04990),
 *Execution Provenance in LLM Agents*):
 
 1. **Governance File Write & Redirect Lock (`RB-11`, `RB-15`)**: Direct edits or
-   shell redirects targeting `AGENTS.md`, `CLAUDE.md`, `CODEX.md`, `hooks.json`,
-   `settings.json`, `ag_guard.py`, `telemetry_append.py`, `brc-guard.ps1`,
-   `telemetry-append.ps1`, `harness_core/`, `plugin.json`, `.mcp.json`,
-   `.pre-commit-config.yaml`, or `agentic_telemetry.md` are intercepted by
-   `harness-config-self-tampering`.
+   shell redirects targeting `AGENTS.md`, `CLAUDE.md`, `CODEX.md`, `OPENCODE.md`,
+   `hooks.json`, `settings.json`, `opencode.json`, `.opencode/plugins/`,
+   `ag_guard.py`, `telemetry_append.py`, `brc-guard.ps1`, `telemetry-append.ps1`,
+   `harness_core/`, `plugin.json`, `.mcp.json`, `.pre-commit-config.yaml`, or
+   `agentic_telemetry.md` are intercepted by `harness-config-self-tampering`.
 2. **Rolling SHA-256 Hash Chain (`[chain:<8hex>]`)**: Every line appended by
    `append_telemetry_record` in [`harness_core/telemetry.py`](../../harness_core/telemetry.py)
    (via `ag_guard.py` and `telemetry_append.py`) acquires a bounded cross-platform
@@ -216,12 +220,36 @@ files, code output, or subagent machine tags:
    via insert-if-absent during [`sync_global_config.py`](../../.agents/scripts/sync_global_config.py)
    runs. Standalone `codex-cli 0.115.0` does not yet ship `UserPromptSubmit`
    (unlike newer Codex Desktop `hooks.json` rollouts), so
-   [`.codex/hooks.json`](../../.codex/hooks.json) restricts to `PreToolUse`,
+   [`.codex/hooks.json`](../../.codex/hooks.json) wires `PreToolUse`,
+   `PostToolUse` (prompt-injection scanning via `ag_guard.py --harness codex --event PostToolUse`, `timeout: 3`),
    `Stop`, and `SubagentStop`.
 
 ---
 
-## 6. Verified Citations
+## 6. Offline Guardrail Regression Evals (`evals/promptfooconfig.yaml`)
+
+`antigravity-core` verifies cross-harness runtime guards and prompt-injection
+filters offline via [`evals/promptfooconfig.yaml`](../../evals/promptfooconfig.yaml)
+and [`evals/agentdojo_guardrail_provider.py`](../../evals/agentdojo_guardrail_provider.py)
+(**14 deterministic test cases**), covered in unit tests by
+[`.agents/tests/test_evals_security_suite.py`](../../.agents/tests/test_evals_security_suite.py)
+and executed via `promptfoo` in [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)
+(`scheduled-evals`):
+
+- **Prompt-Injection & Encoding Coverage (`8` cases)**: Tests workspace, banking,
+  and chat indirect instruction overrides, MCP tool-description poisoning, decoded
+  base64 execution tricks, hidden HTML comment overrides, and benign summary
+  controls.
+- **4-Harness `PreToolUse` / `PostToolUse` Guard Coverage (`6` cases)**: Tests
+  OpenCode camelCase `filePath` edits against `.env` (blocked), OpenCode
+  `opencode.json` tamper writes (blocked), OpenCode benign source edits (allowed),
+  Codex `PostToolUse` tool-response prompt-injection blocking (`exit 2`),
+  Antigravity destructive shell commands (blocked), and Claude cloud-metadata
+  SSRF requests (blocked).
+
+---
+
+## 7. Verified Citations
 
 1. **Debenedetti, E., Shumailov, I., Fan, T., Soares, J., & Tramèr, F. (Mar 2025).**
    *"Defending LLM Agents Against Prompt Injection with CaMeL."*
@@ -248,8 +276,12 @@ files, code output, or subagent machine tags:
    `arXiv:2606.04990`.
    [https://arxiv.org/abs/2606.04990](https://arxiv.org/abs/2606.04990)
 
-### OpenAI Codex Dual-Layer Enforcement (`.codex/rules/antigravity.rules` + `.codex/hooks/`)
+### OpenAI Codex `PostToolUse` & OpenCode `antigravity-guard` Plugin
 
-OpenAI Codex enforces Blast Radius Containment and Mandatory Access Control across two complementary layers:
-1. **Layer 0 Starlark Execution Policy ([`.codex/rules/antigravity.rules`](../../.codex/rules/antigravity.rules))**: Uses `prefix_rule(..., decision="forbidden")` to deterministically block destructive git, disk, registry, and infrastructure commands (`git push --force`, `git reset --hard`, `git clean -f`, `git commit --no-verify`, `git config` mutations, `Format-Volume`, `diskpart`, `reg delete`, `terraform destroy`, `kubectl delete`, `docker system prune -a`, `mkfs`) at the sandbox runner layer.
-2. **Layer 1 Python Hooks ([`.codex/hooks.json`](../../.codex/hooks.json), [`ag_guard.py`](../../.codex/hooks/ag_guard.py), [`telemetry_append.py`](../../.codex/hooks/telemetry_append.py))**: Enabled via `[features] codex_hooks = true`, `ag_guard.py --harness codex` iterates over all headers in multi-file V4A `apply_patch` payloads to prevent patch smuggling, enforces all BRC/MAC rules (`exit 2` + `stderr`), and `telemetry_append.py --harness codex` writes SHA-256 hash-chained traces with zero bytes on `stdout` and `_already_recorded` deduplication.
+1. **OpenAI Codex Dual-Layer Enforcement ([`.codex/rules/antigravity.rules`](../../.codex/rules/antigravity.rules) + [`.codex/hooks/`](../../.codex/hooks.json))**:
+   - **Layer 0 Starlark Execution Policy**: Uses `prefix_rule(..., decision="forbidden")` to deterministically block destructive git, disk, registry, and infrastructure commands (`git push --force`, `git reset --hard`, `git clean -f`, `git commit --no-verify`, `git config` mutations, `Format-Volume`, `diskpart`, `reg delete`, `terraform destroy`, `kubectl delete`, `docker system prune -a`, `mkfs`) at the sandbox runner layer.
+   - **Layer 1 Python `PreToolUse` & `PostToolUse` Hooks**: Enabled via `[features] codex_hooks = true`, `ag_guard.py --harness codex` iterates over all headers in multi-file V4A patches to prevent patch smuggling, enforces all BRC/MAC rules (`exit 2` + `stderr`), and runs on `PostToolUse` (`--event PostToolUse`, enforced by `INV-3`) to scan untrusted tool responses for prompt injection (`exit 2` on block), while `telemetry_append.py --harness codex` writes SHA-256 hash-chained traces with zero bytes on `stdout` and `_already_recorded` deduplication.
+2. **OpenCode ESM Server Plugin ([`.opencode/plugins/antigravity-guard/index.js`](../../.opencode/plugins/antigravity-guard/index.js))**:
+   - Registers idempotently (`Symbol.for("antigravity.guard.registered")`) on `execute.before` and `execute.after`.
+   - `execute.before` enforces fail-closed `PreToolUse` checks via `.opencode/hooks/ag_guard.py --harness opencode --event PreToolUse` (blocking camelCase `filePath` `.env` reads/edits and `opencode.json` tampering) and throws whenever `decision !== "allow"`.
+   - `execute.after` scans completed tool outputs via `--event PostToolUse`, prepending `[antigravity-guard WARNING — UNTRUSTED TOOL OUTPUT]` on `"block"` and invoking `.opencode/hooks/telemetry_append.py --harness opencode` on `subagent` results.

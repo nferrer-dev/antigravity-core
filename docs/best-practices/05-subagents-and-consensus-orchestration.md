@@ -1,11 +1,15 @@
 # Type 5: Subagents, Consensus Orchestration, & Anti-Sycophancy
 
 > **Customization Surface**: [`.agents/agents/*.md`](../../.agents/agents/),
-> [`.claude/agents/*.md`](../../.claude/agents/), `invoke_subagent`,
+> [`.claude/agents/*.md`](../../.claude/agents/),
+> [`.codex/agents/*.toml`](../../.codex/agents/),
+> [`.opencode/agents/*.md`](../../.opencode/agents/), `invoke_subagent`,
 > [`brainstorm-solutions`](../../.agents/skills/brainstorm-solutions/SKILL.md),
 > [`debate`](../../.agents/skills/debate/SKILL.md),
-> [`design-validate`](../../.agents/skills/design-validate/SKILL.md), and
-> [`iterative-implement`](../../.agents/skills/iterative-implement/SKILL.md)
+> [`design-validate`](../../.agents/skills/design-validate/SKILL.md),
+> [`iterative-implement`](../../.agents/skills/iterative-implement/SKILL.md),
+> [`coherence-bake`](../../.agents/skills/coherence-bake/SKILL.md), and
+> [`coherence-loop`](../../.agents/skills/coherence-loop/SKILL.md)
 
 Multi-agent orchestration is the core engine of `harness-nexus`, but naive
 multi-agent setups frequently fail due to **privilege escalation (Confused
@@ -48,6 +52,12 @@ for interactive user approval until the 3-minute `schedule` timer expires.
   ([`stage3-design-reviewer.md`](../../.claude/agents/stage3-design-reviewer.md)
   and [`stage4-code-auditor.md`](../../.claude/agents/stage4-code-auditor.md))
   declare `tools: Read, Grep, Glob` (omitting `Write`, `Edit`, `MultiEdit`, and `Bash` from their tool allowlist).
+- **OpenCode ([`.opencode/agents/*.md`](../../.opencode/agents/))**:
+  [`stage3-design-reviewer.md`](../../.opencode/agents/stage3-design-reviewer.md)
+  and [`stage4-code-auditor.md`](../../.opencode/agents/stage4-code-auditor.md)
+  set `mode: subagent` and explicit `permissions` denying `edit`, `write`,
+  `patch`, `shell`, `webfetch`, `websearch`, and `subagent` on `resource: "*"`,
+  enforcing read-only inspection via `read`, `grep`, and `glob`.
 
 ### 2.2 Subagent Mandatory Access Control (`SEAgent` & `MiniScope`, `RB-9` & `RB-18`)
 
@@ -150,9 +160,24 @@ rejects:
 4. `try: ... except (Exception|BaseException|AssertionError): pass` blocks that
    swallow assertion failures (`RB-17`).
 
-### 4.3 OpenAI Codex Declarative Subagents (`.codex/agents/*.toml`)
+### 4.3 OpenAI Codex & OpenCode Declarative Subagents (`.codex/agents/*.toml` & `.opencode/agents/*.md`)
 
-OpenAI Codex defines custom subagents in [`.codex/agents/stage3-design-reviewer.toml`](../../.codex/agents/stage3-design-reviewer.toml) and [`.codex/agents/stage4-code-auditor.toml`](../../.codex/agents/stage4-code-auditor.toml). Each TOML manifest places top-level `name`, `description`, `sandbox_mode = "read-only"`, and `developer_instructions` strictly before the `[features]` table (`shell_tool = false`, `request_permissions_tool = false`), ensuring read-only committee reviewers cannot execute shell commands or trigger interactive permission prompts when invoked via `spawn_agent`, `send_input`, `wait_agent`, and `close_agent`.
+- **OpenAI Codex**: Defines custom subagents in [`.codex/agents/stage3-design-reviewer.toml`](../../.codex/agents/stage3-design-reviewer.toml) and [`.codex/agents/stage4-code-auditor.toml`](../../.codex/agents/stage4-code-auditor.toml). Each TOML manifest places top-level `name`, `description`, `sandbox_mode = "read-only"`, and `developer_instructions` strictly before the `[features]` table (`shell_tool = false`, `request_permissions_tool = false`), ensuring read-only committee reviewers cannot execute shell commands or trigger interactive permission prompts when invoked via `spawn_agent`, `send_input`, `wait_agent`, and `close_agent`.
+- **OpenCode**: Defines read-only reviewers in [`.opencode/agents/stage3-design-reviewer.md`](../../.opencode/agents/stage3-design-reviewer.md) and [`.opencode/agents/stage4-code-auditor.md`](../../.opencode/agents/stage4-code-auditor.md) (`mode: subagent`, `permissions` denying all mutating/network/subagent tools on `resource: "*"`), dispatched via `subagent` with `execute.after` recording SHA-256 hash-chained causal telemetry.
+
+### 4.4 Stage 5 Multi-Wave Fixed-Point Convergence (`coherence-loop` vs. `coherence-bake`)
+
+| Component | Role in Stage 5 | Primary Script & State | Exit / Convergence Contract |
+| :--- | :--- | :--- | :--- |
+| **`coherence-bake`** (Inner Engine) | Executes one exhaustive 5-phase pass (100% repo or `--scope` coverage ledger, 4-surface differential discovery, `--audit-repo` static/link adapters, AST + Z3 verification, air-gapped SOTA audit). | [`coherence_bake_gate.py`](../../.agents/skills/coherence-bake/scripts/coherence_bake_gate.py) (`--build-ledger`, `--audit-repo`, `decision_w.json`) | Returns `INCOMPLETE_AUDIT_RETRY` (exit `2`), `PROCEED_FIX`, or `AIRTIGHT_HALT` with `certificate_sha256` and disk-verified red-team receipt + JSONL transcript. |
+| **`coherence-loop`** (Outer Controller) | Orchestrates bounded repeated `coherence-bake` audit-and-fix waves until clean zero-mutation confirmation or fail-closed halt. | [`coherence_loop.py`](../../.agents/skills/coherence-loop/scripts/coherence_loop.py) (`init`, `export-wave-history`, `record-wave`, `status`) in `scratch/` JSON | Halts on `CONVERGED_CLEAN`, `OSCILLATION_HALT`, `MAX_WAVES_HALT` (`max_waves` `1..5`), `BLOCKED_EXTERNAL` (100% `--defer`), or `FAILED_GATE`. |
+
+Multi-wave hardening runs across multi-module applications (such as complex game-mod pipelines and full-stack web tools converging cleanly in 3 waves) surfaced four operational lessons encoded into [`coherence-loop-edge-cases.md`](../../.agents/skills/coherence-loop/coherence-loop-edge-cases.md):
+
+1. **Two-Step Clean Confirmation (`CONVERGED_CLEAN`)**: Because Wave `1` clears primary defects and Wave `2` frequently exposes secondary fix fallout, `record-wave` rejects `CONVERGED_CLEAN` on any wave with `files_modified > 0`, requiring a separate zero-edit confirmation wave (`files_modified == 0`, `findings_count == 0`).
+2. **Strict External-Blocker vs. Approval-Prompt Triage**: `--defer <id:reason>` applies solely to `out_of_repo`, `missing_external_credential`, `missing_external_tool`, and `high_brc_deny`—never repo-local confirmation prompts or fixable cross-harness parity gaps—and requires `100%` open-finding coverage to emit `BLOCKED_EXTERNAL`.
+3. **Pre-Gate History Sync & Scratch Isolation**: Storing loop state strictly inside `scratch/` (outside `--build-ledger`) and running `export-wave-history --append-clean-wave <w>` before `coherence_bake_gate.py` prevents circular SHA-256 ledger invalidation on clean confirmation passes.
+4. **Hard Wave-Cap & Oscillation Discipline**: Hitting `MAX_WAVES_HALT` (`1..5`) or `OSCILLATION_HALT` halts deterministically; operators inspect the last two waves' diffs and `wave_fingerprint` rather than resetting state to bypass wave caps.
 
 ---
 

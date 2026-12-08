@@ -2,8 +2,9 @@
 
 > **Customization Surface**: [`.agents/skills/<name>/SKILL.md`](../../.agents/skills/),
 > [`.claude/skills/<name>/SKILL.md`](../../.claude/skills/),
-> [`.codex/skills/<name>/SKILL.md`](../../.codex/skills/), `scripts/`, and
-> sibling `[skillname]-edge-cases.md` (next to `SKILL.md`)
+> [`.codex/skills/<name>/SKILL.md`](../../.codex/skills/),
+> [`.opencode/skills/<name>/SKILL.md`](../../.opencode/skills/), `scripts/`,
+> and sibling `[skillname]-edge-cases.md` (next to `SKILL.md`)
 
 Skills implement **3-Tier Progressive Disclosure**, keeping the baseline system
 prompt lean while providing deep procedural workflows, deterministic Python
@@ -45,28 +46,26 @@ three-part formula:
 
 ### 2.2 Separating User Slash Workflows from Internal Subagent Rubrics
 
-Out of the 23 skills in `antigravity-core`, the **14 interactive, authoring, and
-utility skills** are `comprehend-problem`, `brainstorm-solutions`,
-`technical-debate`, `debate`, `design-validate`, `iterative-implement`,
-`coherence-bake`, `coherence-loop`, `autonomous-factory`, `skill-creator`, `plain-writing`,
-`iso-24495`, `harness-scaffold`, and `reverse-engineer-anything`, while **9 are internal specialist rubrics** (`style-python`,
-`style-cpp`, `style-go`, `style-java`, `style-js`, `style-rust`,
-`markdown-style-expert`, `security-auditor`, `skill-evolve`).
+Out of the 23 skills mirrored across all 4 harnesses in `antigravity-core`,
+the **14 interactive, authoring, and utility skills** are `comprehend-problem`,
+`brainstorm-solutions`, `technical-debate`, `debate`, `design-validate`,
+`iterative-implement`, `coherence-bake`, `coherence-loop`, `autonomous-factory`,
+`skill-creator`, `plain-writing`, `iso-24495`, `harness-scaffold`, and
+`reverse-engineer-anything`, while **9 are internal specialist rubrics**
+(`style-python`, `style-cpp`, `style-go`, `style-java`, `style-js`,
+`style-rust`, `markdown-style-expert`, `security-auditor`, `skill-evolve`).
 
 To prevent internal subagent rubrics from cluttering the user's `/` slash menu
 while keeping them 100% discoverable in the agent's skill catalog:
 - **Google Antigravity (`.agents/skills/*/SKILL.md`)**: Set
   `disable-slash-command: true` in YAML frontmatter (`allow_optional=True` in
   [`validate_core.py`](../../harness_core/validate_core.py)).
-- **Claude Code (`.claude/skills/*/SKILL.md`)**: Kept strictly to
-  `{name, description}` frontmatter (`allow_optional=False` in
-  [`validate_core.py`](../../harness_core/validate_core.py), `_validate_skill_fm_fields`
-  lines `386` to `390`), avoiding extra optional keys so tri-harness validation stays strict.
-- **OpenAI Codex (`.codex/skills/*/SKILL.md` + `agents/openai.yaml`)**: Kept
-  strictly to `{name, description}` in `SKILL.md` (`allow_optional=False`),
-  while setting `policy.allow_implicit_invocation: false` inside
-  `agents/openai.yaml` so internal committee rubrics are not triggered
-  implicitly on user prompts.
+- **Claude Code (`.claude/skills/*/SKILL.md`)**: Validates `{name, description}` plus the Agent Skills `metadata:` block and optional standard fields (`allow_optional=True` in [`validate_core.py`](../../harness_core/validate_core.py), `_validate_skill_fm_fields` lines `378` to `405`), while still rejecting unknown keys.
+- **OpenAI Codex (`.codex/skills/*/SKILL.md` + `agents/openai.yaml`)**: Validates `{name, description}` plus Agent Skills `metadata:` and optional fields (`allow_optional=True`), while setting `policy.allow_implicit_invocation: false` inside `agents/openai.yaml` so internal committee rubrics are not triggered implicitly on user prompts.
+- **OpenCode (`.opencode/skills/*/SKILL.md`)**: Mirrors all 23 skills cleanly
+  in OpenCode-native vocabulary (`allow_optional=True` in
+  [`validate_core.py`](../../harness_core/validate_core.py)), synchronized into
+  `~/.config/opencode/skills/`.
 
 ```yaml
 ---
@@ -132,10 +131,15 @@ Grounded in Ouyang et al. ([`arXiv:2410.14684`](https://arxiv.org/abs/2410.14684
 
 ### 3.3 Skill Authoring & Corpus Compilation Gate ([`skill_creator_gate.py`](../../.agents/skills/skill-creator/scripts/skill_creator_gate.py))
 
-[`skill-creator`](../../.agents/skills/skill-creator/SKILL.md) and its byte-identical verifier [`skill_creator_gate.py`](../../.agents/skills/skill-creator/scripts/skill_creator_gate.py) standardize Type-1 and Type-2 skill authoring and OCR/OMR corpus compilation across `.agents/`, `.claude/`, and `.codex/`:
+[`skill-creator`](../../.agents/skills/skill-creator/SKILL.md) and its byte-identical verifier [`skill_creator_gate.py`](../../.agents/skills/skill-creator/scripts/skill_creator_gate.py) standardize Type-1 and Type-2 skill authoring and OCR/OMR corpus compilation across `.agents/`, `.claude/`, `.codex/`, and `.opencode/`:
 
 - **Corpus Sanitization & Zero-Rule Fallback (`--compile-corpus-manifest`)**: Strips invisible format/BiDi/tag Unicode characters (`U+200B..U+200F`, `U+00AD`, `U+FEFF`, `U+202A..U+202E`, `U+E0000..U+E007F`) from OCR/OMR extractions and synthesizes pedagogical rules from `sections.jsonl` and `symbolic_figures.jsonl` whenever `rule_count == 0`.
 - **Multi-Harness Structural & Slot Audit (`--audit-skill` & `--self-test`)**: Verifies 3-part YAML descriptions, sibling `<skill>-edge-cases.md` placement (`INV-7`), harness-specific vocabulary isolation (`INV-8`), modular reference line caps, and 100% slot coverage across playbooks and JSON template resources.
+
+### 3.4 Offline Skill Security Scanning & Static Type-Checking (`skill-scanner` & `astral-sh/ty`)
+
+1. **Offline Cisco `skill-scanner` & Agent Skills Validation ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml))**: CI installs `cisco-ai-skill-scanner` (declared under `[project.optional-dependencies].security` in [`pyproject.toml`](../../pyproject.toml)) and executes `skill-scanner scan-all "$skills_dir" --fail-on-findings --format summary` offline across all four skill trees (`.agents/skills`, `.claude/skills`, `.codex/skills`, `.opencode/skills`), alongside `skills-ref validate` across `.claude/skills/*`, `.codex/skills/*`, and `.opencode/skills/*`.
+2. **Primary Python Type Checker (`astral-sh/ty`)**: Repository type checking uses `astral-sh/ty` (`ty check`) configured in `[tool.ty]` of [`pyproject.toml`](../../pyproject.toml) (Python `3.11`, targeting `harness_core`, `.agents/scripts`, and `.agents/hooks`) and enforced both in CI and via `antigravity-ty-check` in [`.pre-commit-config.yaml`](../../.pre-commit-config.yaml).
 
 ---
 
@@ -198,6 +202,7 @@ five deterministic quarantine invariants (`RB-6`):
 7. **Agent Skills Open Specification (2025–2026).**
    [https://agentskills.io/specification](https://agentskills.io/specification)
 
-### OpenAI Codex Skills (`.codex/skills/`, `agents/openai.yaml`, & `[[skills.config]]`)
+### OpenAI Codex & OpenCode Skills (`.codex/skills/` & `.opencode/skills/`)
 
-OpenAI Codex discovers all 22 portable `harness-nexus` skills under `.codex/skills/<name>/SKILL.md` (linked into `~/.codex/skills/<name>` via NTFS directory junctions while preserving `~/.codex/skills/.system`). All 9 `INTERNAL_COMMITTEE_SKILLS` include `agents/openai.yaml` with `policy.allow_implicit_invocation: false` so internal committee rubrics never trigger implicitly on user prompts, and [`.codex/config.toml`](../../.codex/config.toml) declares 24 explicit `[[skills.config]]` blocks (`enabled = false`) suppressing duplicate discovery of `.agents/skills/*` inside `antigravity-core`.
+- **OpenAI Codex**: Discovers all 23 skills (including `reverse-engineer-anything`) under `.codex/skills/<name>/SKILL.md` (linked into `~/.codex/skills/<name>` via NTFS directory junctions while preserving `~/.codex/skills/.system`). All 9 `INTERNAL_COMMITTEE_SKILLS` include `agents/openai.yaml` with `policy.allow_implicit_invocation: false` so internal committee rubrics never trigger implicitly on user prompts, and [`.codex/config.toml`](../../.codex/config.toml) declares 23 explicit `[[skills.config]]` blocks (`enabled = false`) suppressing duplicate discovery of `.agents/skills/*` inside `antigravity-core`.
+- **OpenCode**: Discovers all 23 skills under [`.opencode/skills/`](../../.opencode/skills/) (linked into `~/.config/opencode/skills/<name>` via `sync_global_config.py`), sharing the byte-identical 13-line `scripts/` shims, `secret_scan.py`, and `contract_schema.json` while isolating OpenCode tool vocabulary (`INV-8`).

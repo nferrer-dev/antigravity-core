@@ -1,9 +1,10 @@
-# Type 1: Rules & Hierarchical Instructions (`AGENTS.md` & `CLAUDE.md`)
+# Type 1: Rules & Hierarchical Instructions (`AGENTS.md`, `CLAUDE.md`, `CODEX.md`, & `OPENCODE.md`)
 
 > **Customization Surface**: [`.agents/AGENTS.md`](../../.agents/AGENTS.md),
 > [`.agents/rules/*.md`](../../.agents/rules/), [`CLAUDE.md`](../../CLAUDE.md),
-> [`.claude/rules/*.md`](../../.claude/rules/), [`CODEX.md`](../../CODEX.md), and
-> [`.codex/rules/*.md`](../../.codex/rules/)
+> [`.claude/rules/*.md`](../../.claude/rules/), [`CODEX.md`](../../CODEX.md),
+> [`.codex/rules/*.md`](../../.codex/rules/), [`OPENCODE.md`](../../OPENCODE.md),
+> and [`.opencode/rules/*.md`](../../.opencode/rules/)
 
 Always-on and conditionally scoped instruction files form the constitutional
 layer of an AI coding harness. Because rules occupy the primary system prompt on
@@ -134,12 +135,14 @@ loading via `paths:` frontmatter globs when applicable.
 
 ---
 
-## 4. Tri-Tree Vocabulary Isolation (`INV-8`)
+## 4. 4-Harness Vocabulary Isolation (`INV-8`)
 
-When a repository supports Google Antigravity, Claude Code, and OpenAI Codex, cross-tree
-tool-name contamination confuses the underlying model into calling non-existent
-tools (e.g., Antigravity attempting to call `Task(`, Claude Code attempting to
-call `invoke_subagent`, or Codex attempting to call `Task tool` or `WebFetch`).
+When a repository supports Google Antigravity, Claude Code, OpenAI Codex, and
+OpenCode, cross-tree tool-name contamination confuses the underlying model into
+calling non-existent tools (e.g., Antigravity attempting to call `Task(`, Claude
+Code attempting to call `invoke_subagent`, Codex attempting to call `Task tool`
+or `WebFetch`, or OpenCode attempting to call `view_file`, `Read`, or
+`spawn_agent` instead of `read`/`edit`/`shell`/`subagent`).
 
 - **Enforcement**: [`check_inv8_vocabulary`](../../.agents/tests/validate_tree.py)
   in `.agents/tests/validate_tree.py` scans `.agents/` to forbid foreign
@@ -148,11 +151,15 @@ call `invoke_subagent`, or Codex attempting to call `Task tool` or `WebFetch`).
   `CLAUDE.md` and `.claude/` to forbid Antigravity/Codex tokens
   (`invoke_subagent`, `define_subagent`, `manage_subagents`, `view_file`,
   `replace_file_content`, `write_to_file`, `run_command`, `grep_search`,
-  `find_by_name`, `.agents/`, `.codex/`), and
+  `find_by_name`, `.agents/`, `.codex/`),
   [`.codex/tests/validate_tree.py`](../../.codex/tests/validate_tree.py) scans
   `CODEX.md` and `.codex/` to forbid Antigravity and Claude-only tokens
   (`Task tool`, `Bash tool`, `Read tool`, `Write tool`, `ToolSearch`, `WebFetch`,
-  `WebSearch`, `.agents/`, `.claude/`, `CLAUDE.md`).
+  `WebSearch`, `.agents/`, `.claude/`, `CLAUDE.md`), and
+  [`.opencode/tests/validate_tree.py`](../../.opencode/tests/validate_tree.py) scans
+  `OPENCODE.md` and `.opencode/` to enforce OpenCode-native vocabulary (`read`,
+  `edit`, `write`, `patch`, `shell`, `glob`, `grep`, `webfetch`, `websearch`,
+  `subagent`, `skill`) while forbidding Antigravity, Claude, and Codex tokens.
 
 ---
 
@@ -183,6 +190,7 @@ call `invoke_subagent`, or Codex attempting to call `Task tool` or `WebFetch`).
    `arXiv:2509.23586`.
    [https://arxiv.org/abs/2509.23586](https://arxiv.org/abs/2509.23586)
 
-### OpenAI Codex (`CODEX.md`, `.codex/rules/*.md`, & `~/.codex/AGENTS.md`)
+### OpenAI Codex (`CODEX.md`) & OpenCode (`OPENCODE.md`) Constitutions
 
-Because Google Antigravity automatically discovers any root `AGENTS.md` file in a repository, `antigravity-core` places the OpenAI Codex constitution at root [`CODEX.md`](../../CODEX.md) (`<= 18,000` bytes) and configures `project_doc_fallback_filenames = ["CODEX.md"]` and `project_doc_max_bytes = 65536` at the root table level of [`.codex/config.toml`](../../.codex/config.toml) (before any `[section]` header). Since OpenAI Codex does not auto-inject `.codex/rules/*.md` on every turn, `CODEX.md` is authored as a self-contained constitution synced byte-for-byte to `~/.codex/AGENTS.md`, paired with 7 reference modules under `.codex/rules/*.md`.
+- **OpenAI Codex (`CODEX.md`, `.codex/rules/*.md`, & `~/.codex/AGENTS.md`)**: Because Google Antigravity automatically discovers any root `AGENTS.md` file in a repository, `antigravity-core` places the OpenAI Codex constitution at root [`CODEX.md`](../../CODEX.md) (`15,250` bytes / `109` lines, cap `<= 18,000` bytes) and configures `project_doc_fallback_filenames = ["CODEX.md"]` and `project_doc_max_bytes = 65536` at the root table level of [`.codex/config.toml`](../../.codex/config.toml) (before any `[section]` header). Since OpenAI Codex does not auto-inject `.codex/rules/*.md` on every turn, `CODEX.md` is authored as a self-contained constitution synced byte-for-byte to `~/.codex/AGENTS.md`, paired with 7 reference modules under `.codex/rules/*.md`.
+- **OpenCode (`OPENCODE.md`, `.opencode/rules/*.md`, & `~/.config/opencode/AGENTS.md`)**: Similarly, OpenCode's constitution lives at root [`OPENCODE.md`](../../OPENCODE.md) (`15,393` bytes / `109` lines, cap `<= 18,000` bytes, zero leading YAML frontmatter) rather than a repo-root `AGENTS.md`, and is synced to `~/.config/opencode/AGENTS.md` alongside 7 on-demand reference modules under [`.opencode/rules/`](../../.opencode/rules/).

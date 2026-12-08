@@ -98,16 +98,19 @@ partial file corruption.
   `python .agents/scripts/package_plugin.py --verify-dir <bundle_path>`
   recomputes every file's SHA-256 hash and fails closed (`exit 1`) if any
   bundled file is missing, modified, or unexpected.
+- **CI Supply-Chain & Static Analysis Gates ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml))**:
+  Every push and pull request runs `astral-sh/ty` (`ty check` per [`pyproject.toml`](../../pyproject.toml), mirrored locally by `antigravity-ty-check` in [`.pre-commit-config.yaml`](../../.pre-commit-config.yaml)), offline Cisco `skill-scanner` (`skill-scanner scan-all "$skills_dir" --fail-on-findings --format summary` across `.agents/skills`, `.claude/skills`, `.codex/skills`, `.opencode/skills`), `skills-ref validate` across `.claude/skills/*`, `.codex/skills/*`, `.opencode/skills/*`, CycloneDX SBOM generation (`syft`), keyless Cosign attestation, OSV-Scanner, Trivy, and `pip-audit`.
 
 ---
 
-## 3. Non-Destructive Tri-Harness Global Machine Sync (`Addendum 8`)
+## 3. Non-Destructive 4-Harness Global Machine Sync (`Addendum 8`)
 
 To make the repository's rules, skills, subagents, hooks, and MCP catalogs work
 autonomously out of the box in **every new session across any directory on the
 workstation**, [`sync_global_config.py`](../../.agents/scripts/sync_global_config.py)
 synchronizes **Google Antigravity (`~/.gemini/config`)**, **Claude Code
-(`~/.claude` & `~/.claude.json`)**, and **OpenAI Codex (`~/.codex`)**:
+(`~/.claude` & `~/.claude.json`)**, **OpenAI Codex (`~/.codex`)**, and
+**OpenCode (`~/.config/opencode`)**:
 
 | Target Surface | Sync Mechanism in `sync_global_config.py` | Safety & Idempotency Guarantee |
 | :--- | :--- | :--- |
@@ -116,6 +119,7 @@ synchronizes **Google Antigravity (`~/.gemini/config`)**, **Claude Code
 | **`~/.claude/rules/*.md`, `output-styles/plain-direct.md`, `agents/*.md`, `hooks/*.py`, `scripts/prompt_injection_scan.py`, `harness_core/`** | Per-file canonical sync with path-variable rewriting (`$CLAUDE_PROJECT_DIR/.claude/hooks` -> `~/.claude/hooks`), `hooks/turn_style_hook.py`, `output-styles/plain-direct.md`, and unconditional `harness_core/` vendoring. | Preserves unmanaged user agents/rules in `~/.claude/`. |
 | **`~/.claude/settings.json`** | Structural JSON hook upsert across `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`, and `SubagentStop`, plus default `"outputStyle": "Plain Direct"`. | Preserves all user top-level settings (`skipWorkflowUsageWarning`, etc.) and deduplicates hook entries by script basename. |
 | **`~/.claude.json` (`mcpServers`)** | Non-destructive key-level upsert (`check_or_sync_claude_mcp`) for `code-graph-context` and `rea`. | Preserves existing user MCP servers (`http` or `stdio`) and scans only managed core entries for credential leaks. |
+| **`~/.config/opencode/` (`AGENTS.md`, `plugins/antigravity-guard/`, `skills/`, `opencode.json`)** | Copies `OPENCODE.md` -> `~/.config/opencode/AGENTS.md`, syncs `rules/*.md`, `agents/*.md`, `hooks/*.py`, `plugins/antigravity-guard/{package.json,index.js}`, `scripts/prompt_injection_scan.py`, and `harness_core/`, creates per-skill junctions, and merges `code-graph-context` into `opencode.json`. | Preserves unmanaged user files and user `mcp.servers.*` entries while scanning `environment`, `env`, and `headers` for plaintext secrets. |
 
 ---
 
@@ -134,6 +138,6 @@ synchronizes **Google Antigravity (`~/.gemini/config`)**, **Claude Code
    `arXiv:2602.11988`.
    [https://arxiv.org/abs/2602.11988](https://arxiv.org/abs/2602.11988)
 
-### Tri-Harness Global Machine Synchronization (`~/.gemini/config`, `~/.claude`, & `~/.codex`)
+### 4-Harness Global Machine Synchronization (`~/.gemini/config`, `~/.claude`, `~/.codex`, & `~/.config/opencode`)
 
-[`sync_global_config.py`](../../.agents/scripts/sync_global_config.py) extends idempotent machine synchronization to `~/.codex` via `verify_or_sync_codex(...)`: syncing `CODEX.md -> ~/.codex/AGENTS.md`, `.codex/rules/*`, `.codex/agents/*.toml`, and `.codex/hooks/*`, creating per-skill NTFS junctions in `~/.codex/skills/`, and performing a top-level-aware TOML merge on `~/.codex/config.toml` verified via `tomllib.loads()`.
+[`sync_global_config.py`](../../.agents/scripts/sync_global_config.py) extends idempotent machine synchronization across all four harnesses: `verify_or_sync_codex(...)` syncs `CODEX.md -> ~/.codex/AGENTS.md`, `.codex/rules/*`, `.codex/agents/*.toml`, `.codex/hooks/*`, per-skill NTFS junctions in `~/.codex/skills/`, and top-level-aware TOML merges on `~/.codex/config.toml` verified via `tomllib.loads()`, while `verify_or_sync_opencode(...)` syncs `OPENCODE.md -> ~/.config/opencode/AGENTS.md`, `.opencode/rules/*`, `.opencode/agents/*.md`, `.opencode/hooks/*.py`, `.opencode/plugins/antigravity-guard/*`, per-skill junctions in `~/.config/opencode/skills/`, and non-destructive `code-graph-context` MCP merges in `~/.config/opencode/opencode.json`.

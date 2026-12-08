@@ -2799,11 +2799,28 @@ def _consume_tamper_paths(argv: list[str], start: int) -> tuple[list[str], int]:
     return paths, idx
 
 
-def _parse_cli_flags(argv: list[str], default_harness: str) -> tuple[str, str, list[str] | None, str, bool]:
+_DEFAULT_STDIN_TIMEOUT_S = 2.0
+_MIN_STDIN_TIMEOUT_S = 0.05
+_MAX_STDIN_TIMEOUT_S = 30.0
+_CLI_USAGE = (
+    "Usage: ag_guard.py [--harness {antigravity,claude,codex,opencode}] "
+    "[--event {PreToolUse,PostToolUse}] [--json] [--help|-h]\n"
+    "       ag_guard.py --check-config-tamper <path>... [--content <text>] [--json]\n"
+    "\n"
+    "Reads a hook JSON payload from stdin (bounded by AG_GUARD_STDIN_TIMEOUT_S, "
+    "default 2.0s) and fails closed on TTY, timeout, or invalid input.\n"
+)
+
+
+def _parse_cli_flags(
+    argv: list[str],
+    default_harness: str,
+) -> tuple[str, str, list[str] | None, str, bool, bool]:
     """Zero-import minimal CLI option parser preserving < 50ms python -S startup."""
     opts = {"--harness": default_harness, "--event": "PreToolUse", "--content": ""}
     tamper: list[str] | None = None
     emit_json = False
+    show_help = False
     i = 0
     while i < len(argv):
         tok = argv[i]
@@ -2811,15 +2828,60 @@ def _parse_cli_flags(argv: list[str], default_harness: str) -> tuple[str, str, l
             opts[tok], i = argv[i + 1], i + 2
         elif tok == "--json":
             emit_json, i = True, i + 1
+        elif tok in ("--help", "-h"):
+            show_help, i = True, i + 1
         elif tok == "--check-config-tamper":
             tamper, i = _consume_tamper_paths(argv, i + 1)
         else:
             i += 1
-    return opts["--harness"], opts["--event"], tamper, opts["--content"], emit_json
+    return opts["--harness"], opts["--event"], tamper, opts["--content"], emit_json, show_help
+
+
+def _stdin_timeout_seconds() -> float:
+    """Resolve bounded positive finite stdin read timeout from AG_GUARD_STDIN_TIMEOUT_S."""
+    import math
+
+    raw = os.environ.get("AG_GUARD_STDIN_TIMEOUT_S", "").strip()
+    if not raw:
+        return _DEFAULT_STDIN_TIMEOUT_S
+    try:
+        val = float(raw)
+    except ValueError:
+        return _DEFAULT_STDIN_TIMEOUT_S
+    if not math.isfinite(val) or val <= 0:
+        return _DEFAULT_STDIN_TIMEOUT_S
+    return min(_MAX_STDIN_TIMEOUT_S, max(_MIN_STDIN_TIMEOUT_S, val))
+
+
+def _read_stream_into(stream, out: list[str]) -> None:
+    """Read full text from stream into out; swallow I/O errors so caller fails closed."""
+    try:
+        data = stream.read()
+    except (OSError, ValueError):
+        return
+    if isinstance(data, str):
+        out.append(data)
 
 
 def _read_stdin_text() -> str:
-    return "" if sys.stdin.isatty() else sys.stdin.read()
+    """Read stdin with instant TTY fast-path and bounded daemon-thread pipe timeout."""
+    stream = sys.stdin
+    if stream is None:
+        return ""
+    try:
+        if stream.isatty():
+            return ""
+    except (OSError, ValueError):
+        return ""
+    import threading
+
+    buf: list[str] = []
+    worker = threading.Thread(target=_read_stream_into, args=(stream, buf), daemon=True)
+    worker.start()
+    worker.join(_stdin_timeout_seconds())
+    if worker.is_alive():
+        return ""
+    return buf[0] if buf else ""
 
 
 def _parse_pretool_payload(raw_stdin: str) -> tuple[dict | None, tuple[str, str, str] | None]:
@@ -2835,15 +2897,8 @@ def _parse_pretool_payload(raw_stdin: str) -> tuple[dict | None, tuple[str, str,
     return payload, None
 
 
-def run_cli(argv: list[str] | None = None, default_harness: str = "antigravity") -> int:
-    """Main pure-stdlib CLI entrypoint for PreToolUse, PostToolUse, and tamper dispatch."""
-    raw_argv = sys.argv[1:] if argv is None else list(argv)
-    harness, event, tamper_paths, content, emit_json = _parse_cli_flags(raw_argv, default_harness)
-    if tamper_paths is not None:
-        return _handle_config_tamper(tamper_paths, content, emit_json)
-    raw_stdin = _read_stdin_text()
-    if event == "PostToolUse":
-        return _handle_posttool(raw_stdin, harness)
+def _dispatch_pretool(harness: str, raw_stdin: str, emit_json: bool) -> int:
+    """Validate and evaluate a PreToolUse (or routed PostToolUse) stdin payload."""
     payload, parse_err = _parse_pretool_payload(raw_stdin)
     if parse_err is not None or payload is None:
         err = parse_err or ("deny", "fail-closed-non-object", "Fail-closed: PreToolUse stdin must be a JSON object")
@@ -2854,8 +2909,30 @@ def run_cli(argv: list[str] | None = None, default_harness: str = "antigravity")
     try:
         decision, rule, reason, dcg_status = _evaluate_pretool(ctx)
     except Exception as exc:
-        return _emit_decision(harness, "deny", "fail-closed-internal-error", f"Fail-closed: guard internal error ({exc})", ctx=ctx, emit_json=emit_json)
+        return _emit_decision(
+            harness,
+            "deny",
+            "fail-closed-internal-error",
+            f"Fail-closed: guard internal error ({exc})",
+            ctx=ctx,
+            emit_json=emit_json,
+        )
     return _emit_decision(harness, decision, rule, reason, dcg_status=dcg_status, ctx=ctx, emit_json=emit_json)
+
+
+def run_cli(argv: list[str] | None = None, default_harness: str = "antigravity") -> int:
+    """Main pure-stdlib CLI entrypoint for PreToolUse, PostToolUse, and tamper dispatch."""
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
+    harness, event, tamper_paths, content, emit_json, show_help = _parse_cli_flags(raw_argv, default_harness)
+    if show_help:
+        sys.stdout.write(_CLI_USAGE)
+        return 0
+    if tamper_paths is not None:
+        return _handle_config_tamper(tamper_paths, content, emit_json)
+    raw_stdin = _read_stdin_text()
+    if event == "PostToolUse":
+        return _handle_posttool(raw_stdin, harness)
+    return _dispatch_pretool(harness, raw_stdin, emit_json)
 
 
 if __name__ == "__main__":
