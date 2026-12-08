@@ -1,0 +1,10 @@
+{
+  "mcp": {
+    "servers": {
+      "code-graph-context": {
+        "type": "local",
+        "command": ["cgc", "mcp", "start"]
+      }
+    }
+  }
+}

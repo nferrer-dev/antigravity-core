@@ -31,6 +31,8 @@ def _contraband_by_harness() -> dict[str, tuple[str, ...]]:
     """Build harness-specific contraband tokens via fragment concatenation."""
     cl_md = "CLAUDE" + ".md"
     cl_dir = "." + "claude/"
+    cx_md = "CODEX" + ".md"
+    cx_dir = "." + "codex/"
     ag_dir = "." + "agents/"
     sub_stop = "Subagent" + "Stop"
     multi_rep = "multi_replace_" + "file_content"
@@ -42,6 +44,7 @@ def _contraband_by_harness() -> dict[str, tuple[str, ...]]:
         "agents": (cl_md, cl_dir, sub_stop, multi_rep, lst_dir, moma),
         "claude": (ag_dir, grp_srch, vw_file, multi_rep, lst_dir, moma),
         "codex": (cl_md, cl_dir, ag_dir, grp_srch, vw_file, multi_rep, lst_dir, moma),
+        "opencode": (cl_md, cl_dir, cx_md, cx_dir, ag_dir, grp_srch, vw_file, multi_rep, lst_dir, moma),
     }
 
 
@@ -552,7 +555,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Skill creator verification and corpus gate.")
     parser.add_argument("--self-test", action="store_true", help="Run built-in self-tests.")
     parser.add_argument("--audit-skill", type=Path, help="Path to skill directory to audit.")
-    parser.add_argument("--harness", default="agents", choices=("agents", "claude", "codex"))
+    parser.add_argument("--harness", default="agents", choices=("agents", "claude", "codex", "opencode"))
     parser.add_argument("--max-skill-lines", type=int, default=500)
     parser.add_argument("--modular-ref-max-lines", type=int, default=800)
     parser.add_argument("--max-edge-bullets", type=int, default=10)

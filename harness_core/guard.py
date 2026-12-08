@@ -15,20 +15,24 @@ _SHELL_TOOLS = frozenset({
 _MUTATE_TOOLS = frozenset({
     "write_to_file", "write_file", "replace_file_content", "multi_replace_file_content",
     "edit_file", "Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch",
+    "write", "edit", "patch",
 })
-_URL_TOOLS = frozenset({"read_url_content", "WebFetch", "fetch_url", "web_fetch"})
+_URL_TOOLS = frozenset({"read_url_content", "WebFetch", "fetch_url", "web_fetch", "webfetch"})
 _SUBAGENT_TOOLS = frozenset({
     "invoke_subagent", "define_subagent", "Agent", "Task", "spawn_agent", "swarm", "run_workflow",
+    "subagent",
 })
 _MSG_TOOLS = frozenset({"send_message", "SendMessage", "send_input"})
-_WRITE_SUBAGENT_TYPES = frozenset({"self", "default"})
+_WRITE_SUBAGENT_TYPES = frozenset({"self", "default", "build"})
 
 _PATH_ARG_KEYS = (
-    "TargetFile", "AbsolutePath", "Path", "file_path", "path", "notebook_path",
-    "SearchPath", "SearchDirectory", "DirectoryPath", "TargetPath",
+    "TargetFile", "AbsolutePath", "Path", "file_path", "filePath", "path", "notebook_path",
+    "SearchPath", "SearchDirectory", "searchDirectory", "search_directory",
+    "DirectoryPath", "directoryPath", "directory_path", "TargetPath", "targetPath",
 )
+_PATH_LIST_ARG_KEYS = ("filePaths", "filepaths", "paths")
 _TEXT_ARG_KEYS = (
-    "CodeContent", "Content", "Replacement", "ReplacementContent", "new_string",
+    "CodeContent", "Content", "Replacement", "ReplacementContent", "new_string", "newString",
     "new_source", "content", "Message", "message",
 )
 
@@ -43,14 +47,15 @@ _SECRET_PATH_PAT = (
 _TAMPER_FILE_PAT = (
     r"(?i)(?:^|[\\/])(?:hooks\.json|settings\.json|brc-guard\.ps1|telemetry-append\.ps1|"
     r"ag_guard\.py|telemetry_append\.py|validate_tree\.py|validate_core\.py|turn_style_hook\.py|"
-    r"plain-direct\.md|\.pre-commit-config\.yaml|mcp_config\.json|\.mcp\.json|plugin\.json|"
-    r"AGENTS\.md|CLAUDE\.md|CODEX\.md|config\.toml|antigravity\.rules|agentic_telemetry\.md)$"
+    r"plain-direct\.md|\.pre-commit-config\.yaml|mcp_config\.json|\.mcp\.json|plugin\.json|opencode\.json|"
+    r"AGENTS\.md|CLAUDE\.md|CODEX\.md|OPENCODE\.md|config\.toml|antigravity\.rules|agentic_telemetry\.md)$"
 )
 _HARNESS_SUBTREE_PAT = (
-    r"\.(?:agents|claude|codex)[\\/](?:agents[\\/][^\\/]+\.(?:md|toml)|"
+    r"\.(?:agents|claude|codex|opencode)[\\/](?:agents[\\/][^\\/]+\.(?:md|toml)|"
     r"skills[\\/][^\\/]+[\\/]scripts[\\/][^\\/]+\.py|"
     r"scripts[\\/][^\\/]+\.py|rules[\\/][^\\/]+\.md|"
-    r"hooks[\\/][^\\/]+\.(?:py|ps1)|output-styles[\\/][^\\/]+\.md)"
+    r"hooks[\\/][^\\/]+\.(?:py|ps1)|output-styles[\\/][^\\/]+\.md|"
+    r"plugins[\\/][^\\/]+[\\/][^\\/]+\.(?:js|mjs|cjs|ts|json))"
 )
 _TAMPER_DIR_PAT = rf"(?i)(?:(?:^|[\\/])harness_core[\\/]|(?:^|[\\/]){_HARNESS_SUBTREE_PAT}$)"
 _LINTER_TAMPER_PREFILTER_PAT = (
@@ -66,7 +71,7 @@ _IMPL_PLAN_PAT = r"(?i)(?:^|[\\/])implementation_plan\.md$"
 _CANDIDATE_PATH_PAT = r"(?i)(?:^|[\\/])candidate_solutions\.md$"
 _STAGE1_LENSES = ("radical innovator", "enterprise minimalist", "security paranoiac")
 _READONLY_SUBAGENT_TYPES = frozenset({
-    "stage3-design-reviewer", "stage4-code-auditor", "explorer", "research",
+    "stage3-design-reviewer", "stage4-code-auditor", "explorer", "explore", "research",
 })
 _LEAST_PRIV_ROLE_PAT = (
     r"(?i)\b(?:security\s*auditor|style\s*expert|markdown\s*style\s*expert|"
@@ -105,8 +110,8 @@ _SHELL_TAMPER_OP_PAT = (
     r"\b(?:cp|mv|rm|del|tee)\b|WriteAllText|WriteAllLines|AppendAllText|sed\s+-i)"
     r"[^\r\n]*?(?:hooks\.json|settings\.json|brc-guard\.ps1|telemetry-append\.ps1|ag_guard\.py|"
     r"telemetry_append\.py|validate_(?:core|tree)\.py|turn_style_hook\.py|plain-direct\.md|"
-    r"\.pre-commit-config\.yaml|mcp_config\.json|\.mcp\.json|plugin\.json|AGENTS\.md|CLAUDE\.md|"
-    r"CODEX\.md|config\.toml|antigravity\.rules|agentic_telemetry\.md|harness_core[/\\]|"
+    r"\.pre-commit-config\.yaml|mcp_config\.json|\.mcp\.json|plugin\.json|opencode\.json|AGENTS\.md|CLAUDE\.md|"
+    r"CODEX\.md|OPENCODE\.md|config\.toml|antigravity\.rules|agentic_telemetry\.md|harness_core[/\\]|"
     + _HARNESS_SUBTREE_PAT
     + r")"
 )
@@ -165,9 +170,9 @@ _PS_PATH_VAL_PAT = r"(?i)^-(?:literal)?path[:=](.*)$"
 _PKG_MANIFEST_PAT = r"(?i)(?:^|[\\/])(?:pyproject\.toml|setup\.cfg|tox\.ini)$"
 _PARTIAL_EDIT_TOOLS = frozenset({
     "edit_file", "replace_file_content", "multi_replace_file_content",
-    "Edit", "MultiEdit", "apply_patch",
+    "Edit", "MultiEdit", "apply_patch", "edit", "patch",
 })
-_FULL_WRITE_TOOLS = frozenset({"Write", "write_file", "write_to_file"})
+_FULL_WRITE_TOOLS = frozenset({"Write", "write_file", "write_to_file", "write"})
 _SECTION_HEADER_PAT = r"\A(?:[ \t]*(?:#[^\r\n]*)?\r?\n)*[ \t]*\["
 _PROTECTED_PUSH_REF_PAT = r"(?:^|[:/])(?:main|master)$"
 _DECISION_RANK = {"allow": 0, "force_ask": 1, "deny": 2}
@@ -247,7 +252,7 @@ def _parse_v4a_patch(patch_text: str) -> tuple[list[str], str]:
 
 
 _NEW_CHUNK_KEYS = (("ReplacementChunks", "ReplacementContent"), ("edits", "new_string"))
-_PKG_OLD_TEXT_KEYS = ("old_string", "Target", "TargetContent")
+_PKG_OLD_TEXT_KEYS = ("old_string", "oldString", "Target", "TargetContent")
 _PKG_OLD_CHUNK_KEYS = (("ReplacementChunks", "TargetContent"), ("edits", "old_string"))
 
 
@@ -297,16 +302,31 @@ def _first_exact_str(mapping: dict, *keys: str) -> str:
     return ""
 
 
+def _collect_list_str_args(args: dict, keys: tuple[str, ...]) -> list[str]:
+    """Collect stripped non-empty strings from list-typed path arguments."""
+    out: list[str] = []
+    for key in keys:
+        vals = args.get(key)
+        if not isinstance(vals, list):
+            continue
+        for item in vals:
+            if isinstance(item, str) and item.strip():
+                out.append(item.strip())
+    return out
+
+
 def _extract_paths_and_texts(args: dict) -> tuple[list[str], list[str], bool]:
     """Collect target paths, written strings, and mutating patch flags from tool args."""
     paths = _collect_str_args(args, _PATH_ARG_KEYS, strip_vals=True)
+    paths.extend(_collect_list_str_args(args, _PATH_LIST_ARG_KEYS))
     for nested_key in ("Arguments", "arguments"):
         nested = args.get(nested_key)
         if isinstance(nested, dict):
             paths.extend(_collect_str_args(nested, _PATH_ARG_KEYS, strip_vals=True))
+            paths.extend(_collect_list_str_args(nested, _PATH_LIST_ARG_KEYS))
     texts = _collect_str_args(args, _TEXT_ARG_KEYS, strip_vals=False)
     texts.extend(_extract_chunk_texts(args))
-    patch_raw = _first_exact_str(args, "patch", "input", "command")
+    patch_raw = _first_exact_str(args, "patch", "patchText", "input", "command")
     has_v4a = "*** Begin Patch" in patch_raw
     if has_v4a:
         p_paths, p_added = _parse_v4a_patch(patch_raw)
@@ -362,13 +382,20 @@ def _candidate_taint_paths(ctx: dict) -> list[str]:
     raw_cands: list[str] = []
     if ctx["art_dir"]:
         raw_cands.append(os.path.join(ctx["art_dir"], "scratch", ".untrusted_web_taint.json"))
-    for base in (ctx["cwd"], os.environ.get("CLAUDE_PROJECT_DIR", ""), os.environ.get("CODEX_PROJECT_DIR", "")):
+    bases = (
+        ctx["cwd"],
+        os.environ.get("CLAUDE_PROJECT_DIR", ""),
+        os.environ.get("CODEX_PROJECT_DIR", ""),
+        os.environ.get("OPENCODE_PROJECT_DIR", ""),
+    )
+    for base in bases:
         if not base:
             continue
         raw_cands.extend((
             os.path.join(base, ".agents", ".untrusted_web_taint.json"),
             os.path.join(base, ".claude", "telemetry", ".untrusted_web_taint.json"),
             os.path.join(base, ".codex", "telemetry", ".untrusted_web_taint.json"),
+            os.path.join(base, ".opencode", "telemetry", ".untrusted_web_taint.json"),
             os.path.join(base, "scratch", ".untrusted_web_taint.json"),
         ))
     return list(dict.fromkeys(raw_cands))
@@ -458,7 +485,13 @@ def _record_web_taint(ctx: dict, url: str) -> None:
     import datetime
     from pathlib import Path
 
-    base = ctx["art_dir"] or ctx["cwd"] or os.environ.get("CLAUDE_PROJECT_DIR", "") or os.environ.get("CODEX_PROJECT_DIR", "")
+    base = (
+        ctx["art_dir"]
+        or ctx["cwd"]
+        or os.environ.get("CLAUDE_PROJECT_DIR", "")
+        or os.environ.get("CODEX_PROJECT_DIR", "")
+        or os.environ.get("OPENCODE_PROJECT_DIR", "")
+    )
     if not base:
         return
     taint_file = Path(base) / "scratch" / ".untrusted_web_taint.json"
@@ -560,7 +593,7 @@ def _v4a_raw_patch(ctx: dict) -> str:
     args = ctx.get("args")
     if not isinstance(args, dict):
         return ""
-    return _first_exact_str(args, "patch", "input", "command")
+    return _first_exact_str(args, "patch", "patchText", "input", "command")
 
 
 def _v4a_pkg_removed_text(patch_raw: str, norm: str) -> str:
@@ -640,6 +673,7 @@ def _candidate_pkg_paths(raw: str, ctx: dict) -> list:
         ctx.get("cwd") or "",
         os.environ.get("CLAUDE_PROJECT_DIR", ""),
         os.environ.get("CODEX_PROJECT_DIR", ""),
+        os.environ.get("OPENCODE_PROJECT_DIR", ""),
         os.getcwd() if ctx.get("harness") else "",
     )
     return [Path(base) / cand_path for base in roots if base]
@@ -744,8 +778,12 @@ def _stage_search_dirs(ctx: dict) -> list:
     """Collect candidate workspace/artifact roots for stage0/stage3 artifact lookups."""
     from pathlib import Path
 
-    dirs = [Path(b) for b in (ctx["art_dir"], ctx["cwd"], os.environ.get("CLAUDE_PROJECT_DIR", ""),
-                              os.environ.get("CODEX_PROJECT_DIR", "")) if b]
+    proj_envs = (
+        os.environ.get("CLAUDE_PROJECT_DIR", ""),
+        os.environ.get("CODEX_PROJECT_DIR", ""),
+        os.environ.get("OPENCODE_PROJECT_DIR", ""),
+    )
+    dirs = [Path(b) for b in (ctx["art_dir"], ctx["cwd"], *proj_envs) if b]
     dirs.extend(Path(raw).parent for raw in ctx["paths"] if str(Path(raw).parent) not in ("", "."))
     return list(dict.fromkeys(dirs))
 
@@ -1142,8 +1180,8 @@ def _extract_subagent_fields(args: dict, tool: str = "") -> tuple[str, str, str]
     prompt = _first_exact_str(args, *_SUBAGENT_PROMPT_KEYS)
     if not prompt and tool == "send_input":
         prompt = _first_exact_str(args, "Input", "input")
-    role = _first_str(args, "Role", "role", "Description", "description", "Name", "name", "agent_type")
-    st_type = _first_str(args, "TypeName", "subagent_type", "agent_type")
+    role = _first_str(args, "Role", "role", "Description", "description", "Name", "name", "agent_type", "agent")
+    st_type = _first_str(args, "TypeName", "subagent_type", "agent_type", "agent")
     return prompt, role, st_type
 
 
@@ -2577,16 +2615,22 @@ def _resolve_ag_tel_path(cwd: str):
     return (ag_dir / "agentic_telemetry.md") if ag_dir.is_dir() else None
 
 
+_PROJECT_TEL_CFG = {
+    "claude": ("CLAUDE_PROJECT_DIR", ".claude"),
+    "codex": ("CODEX_PROJECT_DIR", ".codex"),
+    "opencode": ("OPENCODE_PROJECT_DIR", ".opencode"),
+}
+
+
 def _resolve_project_tel_path(harness: str, cwd: str):
     from pathlib import Path
 
     if harness == "antigravity":
         return _resolve_ag_tel_path(cwd)
-    env_key = "CLAUDE_PROJECT_DIR" if harness == "claude" else "CODEX_PROJECT_DIR"
+    env_key, sub_tree = _PROJECT_TEL_CFG.get(harness, ("CODEX_PROJECT_DIR", ".codex"))
     base = os.environ.get(env_key) or cwd
     if not base:
         return None
-    sub_tree = ".claude" if harness == "claude" else ".codex"
     sub_tel = Path(base) / sub_tree / "telemetry"
     return (sub_tel / "agentic_telemetry.md") if sub_tel.is_dir() else None
 
@@ -2647,6 +2691,17 @@ def _emit_claude(decision: str, full_reason: str) -> int:
     return 0
 
 
+def _emit_opencode(decision: str, rule: str, full_reason: str) -> int:
+    """Emit structured JSON decision envelope for OpenCode v2 server plugin."""
+    out_oc: dict[str, str] = {"decision": decision}
+    if rule:
+        out_oc["rule"] = rule
+    if full_reason:
+        out_oc["reason"] = full_reason
+    sys.stdout.write(json.dumps(out_oc) + "\n")
+    return 0
+
+
 def _emit_decision(
     harness: str,
     decision: str,
@@ -2662,6 +2717,8 @@ def _emit_decision(
     full_reason = _format_rule_reason(rule, reason)
     if harness == "claude":
         return _emit_claude(decision, full_reason)
+    if harness == "opencode":
+        return _emit_opencode(decision, rule, full_reason if reason else "")
     if harness == "codex":
         if decision == "allow":
             return 0

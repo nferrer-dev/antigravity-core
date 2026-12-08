@@ -4,9 +4,11 @@
 
 This repository contains the globally vetted **Tri-Harness Customizations &
 Governance Ecosystem** for **Google Antigravity (`.agents/`)**, **Claude Code
-(`CLAUDE.md` / `.claude/`)**, and **OpenAI Codex (`CODEX.md` / `.codex/`)**. It enforces
-enterprise-grade safety, deterministic execution gates, and observability for
-autonomous AI coding agents operating on your codebase.
+(`CLAUDE.md` / `.claude/`)**, and **OpenAI Codex (`CODEX.md` / `.codex/`)**,
+with synchronized 4th-harness runtime support for **OpenCode (`OPENCODE.md` /
+`.opencode/`)**. It enforces enterprise-grade safety, deterministic execution
+gates, and observability for autonomous AI coding agents operating on your
+codebase.
 
 ---
 
@@ -237,9 +239,10 @@ agy plugin install dist/antigravity-core-plugin
 ### 2. Global Machine Config Sync (`sync_global_config.py`)
 
 Synchronize the repository's rules, skills, declarative subagents, Starlark
-policies, hooks, and MCP catalogs across all three global harness directories
-(`~/.gemini/config`, `~/.claude` + `~/.claude.json`, and `~/.codex`) and verify
-zero drift:
+policies, OpenCode server guard plugin (`antigravity-guard`), hooks, and MCP
+catalogs across all four global harness directories (`~/.gemini/config`,
+`~/.claude` + `~/.claude.json`, `~/.codex`, and `~/.config/opencode`) and
+verify zero drift:
 
 ```powershell
 python .agents/scripts/sync_global_config.py --apply

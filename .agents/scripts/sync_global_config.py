@@ -56,6 +56,8 @@ CLAUDE_HOOKS_VAR = "$CLAUDE_PROJECT_DIR/" + CLAUDE_DIR_NAME + "/hooks"
 CODEX_MD_NAME = "CODEX" + ".md"
 CODEX_DIR_NAME = "." + "codex"
 CODEX_HOOKS_REL = "./" + CODEX_DIR_NAME + "/hooks"
+OPENCODE_MD_NAME = "OPEN" + "CODE.md"
+OPENCODE_DIR_NAME = "." + "open" + "code"
 HERMES_DIR_NAME = "." + "hermes"
 _TEXT_EXTS = {".md", ".json", ".toml", ".rules", ".yaml", ".ps1", ".py", ".js"}
 
@@ -69,6 +71,7 @@ PROTECTED_USER_RELPATHS = frozenset({
     "config.toml",
     "hooks.json",
     "plugins.json",
+    "opencode.json",
 })
 PROTECTED_USER_PREFIXES = (
     ".system/",
@@ -112,9 +115,9 @@ def check_control_bytes(data):
 
 
 def _collect_normalizable_files(repo_root):
-    """Return all text files under .agents/, Claude, and Codex trees."""
-    targets = [repo_root / CLAUDE_MD_NAME, repo_root / CODEX_MD_NAME]
-    for sub_name in (".agents", CLAUDE_DIR_NAME, CODEX_DIR_NAME):
+    """Return all text files under .agents/, Claude, Codex, and OpenCode trees."""
+    targets = [repo_root / CLAUDE_MD_NAME, repo_root / CODEX_MD_NAME, repo_root / OPENCODE_MD_NAME]
+    for sub_name in (".agents", CLAUDE_DIR_NAME, CODEX_DIR_NAME, OPENCODE_DIR_NAME):
         sub_dir = repo_root / sub_name
         if sub_dir.is_dir():
             targets.extend(sorted(sub_dir.rglob("*")))
@@ -1469,6 +1472,145 @@ def verify_or_sync_codex(
     return errors, messages
 
 
+def _build_opencode_pairs(repo_root, o_src, opencode_dir):
+    """Build list of (src_path, dst_path) pairs for global OpenCode sync."""
+    plug_rel = Path("plugins") / "antigravity-guard"
+    pairs = [
+        (repo_root / OPENCODE_MD_NAME, opencode_dir / "AGENTS.md"),
+        (
+            repo_root / ".agents" / "scripts" / "prompt_injection_scan.py",
+            opencode_dir / "scripts" / "prompt_injection_scan.py",
+        ),
+        (
+            o_src / plug_rel / "package.json",
+            opencode_dir / plug_rel / "package.json",
+        ),
+        (
+            o_src / plug_rel / "index.js",
+            opencode_dir / plug_rel / "index.js",
+        ),
+    ]
+    for sub, pat in (("rules", "*.md"), ("hooks", "*.py"), ("agents", "*.md")):
+        sub_dir = o_src / sub
+        if sub_dir.is_dir():
+            for src_f in sorted(sub_dir.glob(pat)):
+                pairs.append((src_f, opencode_dir / sub / src_f.name))
+    return pairs
+
+
+def _load_opencode_json_safe(cfg_path):
+    """Load existing opencode.json or return (None, errors) on parse failure."""
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return None, ["OpenCode %s unparseable: %s" % (cfg_path, exc)]
+    if not isinstance(data, dict):
+        return None, ["OpenCode %s must contain a JSON object" % cfg_path]
+    return data, []
+
+
+def _scan_opencode_json_secrets(cfg_path, data):
+    """Scan existing opencode.json mcp.servers entries for plaintext secrets."""
+    mcp_obj = data.get("mcp")
+    servers = mcp_obj.get("servers") if isinstance(mcp_obj, dict) else None
+    if not isinstance(servers, dict):
+        return []
+    errors = []
+    for srv_name, cfg in servers.items():
+        errors.extend(
+            _scan_single_mcp_server_secrets(
+                str(cfg_path), srv_name, cfg, map_keys=("environment", "env", "headers")
+            )
+        )
+    return errors
+
+
+def _init_missing_opencode_json(cfg_path, canon_cgc, apply_changes):
+    """Create minimal opencode.json when missing and apply_changes is enabled."""
+    if not apply_changes:
+        return ["Global OpenCode opencode.json missing at %s" % cfg_path], []
+    data = {"mcp": {"servers": {"code-graph-context": canon_cgc}}}
+    _write_json_with_optional_backup(cfg_path, data, None)
+    return [], ["Created OpenCode %s" % cfg_path]
+
+
+def _sync_and_check_opencode_json(repo_root, opencode_dir, apply_changes, backup_dir):
+    """Merge canonical code-graph-context MCP into opencode_dir/opencode.json without losing user keys."""
+    canon_path = repo_root / OPENCODE_DIR_NAME / "opencode.json"
+    canon_cgc = json.loads(canon_path.read_text(encoding="utf-8"))["mcp"]["servers"]["code-graph-context"]
+    cfg_path = opencode_dir / "opencode.json"
+    if not cfg_path.is_file():
+        return _init_missing_opencode_json(cfg_path, canon_cgc, apply_changes)
+
+    data, load_errs = _load_opencode_json_safe(cfg_path)
+    if load_errs or data is None:
+        return load_errs, []
+    sec_errs = _scan_opencode_json_secrets(cfg_path, data)
+    if sec_errs:
+        return sec_errs, []
+    mcp_tbl = data.setdefault("mcp", {})
+    servers = mcp_tbl.setdefault("servers", {}) if isinstance(mcp_tbl, dict) else {}
+    if servers.get("code-graph-context") == canon_cgc:
+        return [], ["OpenCode opencode.json MCP parity OK"]
+    if not apply_changes:
+        return ["OpenCode %s missing/drifted mcp.servers['code-graph-context']" % cfg_path], []
+    servers["code-graph-context"] = canon_cgc
+    b_path = _compute_backup_target(cfg_path, opencode_dir, backup_dir, "opencode")
+    _write_json_with_optional_backup(cfg_path, data, b_path)
+    return [], ["Synced canonical code-graph-context into OpenCode %s" % cfg_path]
+
+
+def verify_or_sync_opencode(
+    repo_root,
+    global_config_dir,
+    opencode_dir,
+    apply_changes=False,
+    backup_dir=None,
+    copy_skills=False,
+):
+    """Verify or apply non-destructive global OpenCode sync to opencode_dir."""
+    repo_root = Path(repo_root)
+    opencode_dir = Path(opencode_dir)
+    o_src = repo_root / OPENCODE_DIR_NAME
+
+    oc_pairs = _build_opencode_pairs(repo_root, o_src, opencode_dir)
+    errors, messages = _sync_file_pairs(
+        oc_pairs, opencode_dir, "OpenCode", apply_changes, backup_dir, "opencode"
+    )
+    j_errs, j_msgs = _prune_stale_skill_junctions(
+        repo_root, opencode_dir, "OpenCode", apply_changes=apply_changes
+    )
+    errors.extend(j_errs)
+    messages.extend(j_msgs)
+    r_errs, r_msgs = _prune_retired_managed_paths(
+        opencode_dir, "OpenCode", apply_changes, backup_dir, "opencode"
+    )
+    errors.extend(r_errs)
+    messages.extend(r_msgs)
+    hc_errs, hc_msgs = _sync_harness_core(
+        repo_root, opencode_dir, "OpenCode", apply_changes, backup_dir, "opencode"
+    )
+    errors.extend(hc_errs)
+    messages.extend(hc_msgs)
+    sk_errs, sk_msgs = _sync_skills_target(
+        o_src / "skills",
+        opencode_dir,
+        "OpenCode",
+        apply_changes,
+        backup_dir,
+        "opencode",
+        copy_skills=copy_skills,
+    )
+    errors.extend(sk_errs)
+    messages.extend(sk_msgs)
+    c_errs, c_msgs = _sync_and_check_opencode_json(
+        repo_root, opencode_dir, apply_changes, backup_dir
+    )
+    errors.extend(c_errs)
+    messages.extend(c_msgs)
+    return errors, messages
+
+
 def _build_agents_sync_pairs(repo_root, global_config_dir):
     """Build list of (src_path, dst_path) pairs for .agents -> ~/.gemini/config sync."""
     sync_pairs = [
@@ -1566,8 +1708,9 @@ def _sync_optional_peer_harnesses(
     backup_dir,
     hermes_dir=None,
     copy_skills=False,
+    opencode_dir=None,
 ):
-    """Run optional Claude, Codex, and Hermes verification/sync passes."""
+    """Run optional Claude, Codex, OpenCode, and Hermes verification/sync passes."""
     errors = []
     messages = []
     if claude_dir is not None:
@@ -1593,6 +1736,17 @@ def _sync_optional_peer_harnesses(
         )
         errors.extend(x_errs)
         messages.extend(x_msgs)
+    if opencode_dir is not None:
+        o_errs, o_msgs = verify_or_sync_opencode(
+            repo_root,
+            global_config_dir,
+            opencode_dir,
+            apply_changes=apply_changes,
+            backup_dir=backup_dir,
+            copy_skills=copy_skills,
+        )
+        errors.extend(o_errs)
+        messages.extend(o_msgs)
     if hermes_dir is not None:
         h_errs = sync_hermes_target(
             repo_root,
@@ -1629,8 +1783,9 @@ def verify_or_sync(
     codex_dir=None,
     hermes_dir=None,
     copy_skills=False,
+    opencode_dir=None,
 ):
-    """Verify or apply UTF-8 LF sync from .agents/ (and optionally Claude/Codex/Hermes trees) to global dirs."""
+    """Verify or apply UTF-8 LF sync from .agents/ (and peer harnesses) to global dirs."""
     repo_root = Path(repo_root)
     global_config_dir = Path(global_config_dir)
     sync_pairs = _build_agents_sync_pairs(repo_root, global_config_dir)
@@ -1692,6 +1847,7 @@ def verify_or_sync(
         backup_dir,
         hermes_dir=hermes_dir,
         copy_skills=copy_skills,
+        opencode_dir=opencode_dir,
     )
     errors.extend(peer_errs)
     messages.extend(peer_msgs)
@@ -2121,6 +2277,64 @@ def _self_test_copy_mode_and_tpa(repo_root, tmp_path):
     return _self_test_tpa_fold(copy_root, copy_global)
 
 
+def _self_test_check_opencode_state(fake_oc):
+    """Verify synced OpenCode files, preserved user keys, and MCP server merge."""
+    parsed = json.loads((fake_oc / "opencode.json").read_text(encoding="utf-8"))
+    srvs = (parsed.get("mcp") or {}).get("servers") or {}
+    if parsed.get("model") != "openrouter/anthropic/claude-sonnet-4":
+        return ["Self-test failed: OpenCode user model key overwritten"]
+    if {"custom-srv", "code-graph-context"} - set(srvs):
+        return ["Self-test failed: OpenCode MCP merge missing user/canonical server"]
+    if not (fake_oc / "skills" / "custom-user-skill" / "SKILL.md").is_file():
+        return ["Self-test failed: OpenCode custom user skill not preserved"]
+    if not (fake_oc / "plugins" / "antigravity-guard" / "index.js").is_file():
+        return ["Self-test failed: OpenCode antigravity-guard plugin missing"]
+    return []
+
+
+def _self_test_opencode_sync(repo_root, tmp_path, fake_global, fake_backup):
+    """Run hermetic twice-applied idempotency, user-key merge, and drift self-tests for OpenCode."""
+    fake_oc = tmp_path / "opencode"
+    (fake_oc / "skills" / "custom-user-skill").mkdir(parents=True, exist_ok=True)
+    (fake_oc / "skills" / "custom-user-skill" / "SKILL.md").write_text("# User\n", encoding="utf-8")
+    (fake_oc / "opencode.json").write_text(
+        json.dumps(
+            {
+                "model": "openrouter/anthropic/claude-sonnet-4",
+                "mcp": {"servers": {"custom-srv": {"type": "local", "command": ["uvx", "mcp-demo"]}}},
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    for apply_flag in (True, True, False):
+        o_errs, _ = verify_or_sync_opencode(
+            repo_root=Path(repo_root),
+            global_config_dir=fake_global,
+            opencode_dir=fake_oc,
+            apply_changes=apply_flag,
+            backup_dir=fake_backup if apply_flag else None,
+        )
+        if o_errs:
+            return ["Self-test failed during OpenCode sync (apply=%s): %s" % (apply_flag, o_errs)]
+
+    errs = _self_test_check_opencode_state(fake_oc)
+    if errs:
+        return errs
+
+    (fake_oc / "AGENTS.md").write_text("# drifted\n", encoding="utf-8")
+    d_errs, _ = verify_or_sync_opencode(
+        repo_root=Path(repo_root),
+        global_config_dir=fake_global,
+        opencode_dir=fake_oc,
+        apply_changes=False,
+    )
+    if not d_errs:
+        return ["Self-test failed: OpenCode check did not detect AGENTS.md drift"]
+    return []
+
+
 def run_self_test(repo_root):
     """Run an isolated tempdir self-test of sync_global_config."""
     import tempfile
@@ -2141,6 +2355,7 @@ def run_self_test(repo_root):
             lambda: _self_test_backup_and_double_load(repo_root, fake_global, fake_backup),
             lambda: _self_test_claude_sync(repo_root, tmp_path, fake_global, fake_backup),
             lambda: _self_test_codex_sync(repo_root, tmp_path, fake_global, fake_backup),
+            lambda: _self_test_opencode_sync(repo_root, tmp_path, fake_global, fake_backup),
             lambda: _self_test_hermes_sync(repo_root, tmp_path, fake_backup),
             lambda: _self_test_dangling_skill_junctions(tmp_path),
             lambda: _self_test_retired_pruning_and_backups(repo_root, tmp_path),
@@ -2164,7 +2379,7 @@ def _resolve_hermes_cli_dir(args):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Sync .agents, Claude, and OpenAI Codex global configs."
+        description="Sync .agents, Claude, OpenAI Codex, and OpenCode global configs."
     )
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--check", action="store_true", help="Verify parity without writing.")
@@ -2203,6 +2418,7 @@ def main():
         claude_dir = Path.home() / CLAUDE_DIR_NAME
         claude_json = Path.home() / CLAUDE_JSON_NAME
         codex_dir = Path.home() / CODEX_DIR_NAME
+        opencode_dir = Path.home() / ".config" / OPENCODE_DIR_NAME.lstrip(".")
         code, lines = verify_or_sync(
             repo_root=repo_root,
             global_config_dir=global_config_dir,
@@ -2213,6 +2429,7 @@ def main():
             codex_dir=codex_dir,
             hermes_dir=_resolve_hermes_cli_dir(args),
             copy_skills=args.copy_skills,
+            opencode_dir=opencode_dir,
         )
     for line in lines:
         print(line)

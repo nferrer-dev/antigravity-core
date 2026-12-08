@@ -48,9 +48,9 @@ _PROSE_VERDICT_RE = re.compile(
 )
 ANTI_LOOPHOLE_PATH_RE = re.compile(
     r"(?i)(?:^|[/\\])(?:\.github[/\\]workflows[/\\]|harness_core[/\\]|hooks[/\\]|scripts[/\\]|"
-    r"\.(?:agents|claude|codex)[/\\](?:rules|agents|output-styles)[/\\]|"
-    r"(?:AGENTS|CLAUDE|CODEX)\.md$|mcp_config\.json$|\.mcp\.json$|hooks\.json$|settings\.json$|"
-    r"config\.toml$|pyproject\.toml$|\.gitleaks\.toml$|plugin\.json$|"
+    r"\.(?:agents|claude|codex|opencode)[/\\](?:rules|agents|output-styles|plugins)[/\\]|"
+    r"(?:AGENTS|CLAUDE|CODEX|OPENCODE)\.md$|mcp_config\.json$|\.mcp\.json$|hooks\.json$|settings\.json$|"
+    r"opencode\.json$|config\.toml$|pyproject\.toml$|\.gitleaks\.toml$|plugin\.json$|"
     r"\.gitignore$|\.pre-commit-config\.yaml$|"
     r"(?:validate_(?:tree|core)|ag_guard|telemetry_append|turn_style_hook)\.py$)|"
     r"(?:\.ps1|\.sh|\.bat|\.cmd|\.rules)$"

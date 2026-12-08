@@ -242,17 +242,23 @@ def _resolve_antigravity_path(art_dir: str, cwd: str) -> Path | None:
     return (Path(cwd) / ".agents" / "agentic_telemetry.md") if cwd else None
 
 
+_TEL_HARNESS_MAP: dict[str, tuple[str, str]] = {
+    "claude": ("CLAUDE_PROJECT_DIR", ".claude"),
+    "codex": ("CODEX_PROJECT_DIR", ".codex"),
+    "opencode": ("OPENCODE_PROJECT_DIR", ".opencode"),
+}
+
+
 def _resolve_telemetry_path(payload: dict, harness: str) -> Path | None:
     """Determine harness-appropriate agentic_telemetry.md output path."""
     art_dir = _nonempty_str(payload.get("artifactDirectoryPath"))
     cwd = _nonempty_str(payload.get("cwd"))
     if harness == "antigravity":
         return _resolve_antigravity_path(art_dir, cwd)
-    env_key = "CLAUDE_PROJECT_DIR" if harness == "claude" else "CODEX_PROJECT_DIR"
+    env_key, sub_tree = _TEL_HARNESS_MAP.get(harness, ("CODEX_PROJECT_DIR", ".codex"))
     root_val = _nonempty_str(os.environ.get(env_key)) or cwd
     if not root_val:
         return None
-    sub_tree = ".claude" if harness == "claude" else ".codex"
     return Path(root_val) / sub_tree / "telemetry" / "agentic_telemetry.md"
 
 
@@ -322,7 +328,7 @@ def run_cli(argv: list[str] | None = None, default_harness: str = "antigravity")
     parser.add_argument(
         "--harness",
         default=default_harness,
-        choices=("antigravity", "claude", "codex"),
+        choices=("antigravity", "claude", "codex", "opencode"),
         help="Active harness envelope contract.",
     )
     args, _ = parser.parse_known_args(argv)

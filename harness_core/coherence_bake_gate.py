@@ -674,12 +674,12 @@ def _compare_skill_pair(
 
 
 def _audit_cross_tree_skill_parity(repo_root: Path) -> List[str]:
-    """Audit shared skills across .agents, .claude, and .codex for structural parity."""
+    """Audit shared skills across .agents, .claude, .codex, and .opencode for structural parity."""
     ag_skills = repo_root / ("." + "agents") / "skills"
     if not ag_skills.is_dir():
         return []
     gaps: List[str] = []
-    for tree_name in ("." + "claude", "." + "codex"):
+    for tree_name in ("." + "claude", "." + "codex", "." + "open" + "code"):
         peer_skills = repo_root / tree_name / "skills"
         if not peer_skills.is_dir():
             continue
@@ -821,6 +821,7 @@ def _check_inventory_and_ci_surface(repo_root: Path) -> int:
         ("." + "agents", ".md"),
         ("." + "claude", ".md"),
         ("." + "codex", ".toml"),
+        ("." + "open" + "code", ".md"),
     )
     for tree_name, ext in agent_specs:
         ag_dir = repo_root / tree_name / "agents"
@@ -860,7 +861,7 @@ def _check_shared_script_parity(repo_root: Path) -> int:
     rgg_txt = src_rgg.read_text(encoding="utf-8", errors="replace")
     gaps = _missing_token_count(rgg_txt, ("AIRTIGHT_HALT", "PROCEED_FIX"))
     if ag_rgg.is_file():
-        for tree_name in ("." + "claude", "." + "codex"):
+        for tree_name in ("." + "claude", "." + "codex", "." + "open" + "code"):
             peer = (
                 repo_root
                 / tree_name
@@ -879,7 +880,7 @@ def _legacy_hook_and_ci_gaps(repo_root: Path) -> List[str]:
         + _check_shared_script_parity(repo_root)
         + _check_inventory_and_ci_surface(repo_root)
     )
-    for tree_name in ("." + "agents", "." + "claude", "." + "codex"):
+    for tree_name in ("." + "agents", "." + "claude", "." + "codex", "." + "open" + "code"):
         count += _check_single_tree_scripts(repo_root / tree_name, repo_root=repo_root)
     return [f"harness_surface_gap_{i}" for i in range(count)]
 

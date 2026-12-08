@@ -115,6 +115,7 @@ _HARNESS_CONFIG_LEAVES = (
     "settings.json",
     "settings.local.json",
     "config.toml",
+    "opencode.json",
     "hooks.json",
     "plugin.json",
     "mcp_config.json",
@@ -1655,10 +1656,11 @@ def _protected_exact_names() -> set[str]:
     cl_md = "CLAUDE" + ".md"
     ag_md = "AGENTS" + ".md"
     cx_md = "CODEX" + ".md"
+    oc_md = "OPEN" + "CODE.md"
     return {
-        ag_md, cl_md, cx_md, "brc-guard.ps1", "telemetry-append.ps1",
+        ag_md, cl_md, cx_md, oc_md, "brc-guard.ps1", "telemetry-append.ps1",
         "ag_guard.py", "telemetry_append.py", "validate_core.py", "validate_tree.py",
-        ".pre-commit-config.yaml", "antigravity.rules", "agentic_telemetry.md",
+        ".pre-commit-config.yaml", "antigravity.rules", "agentic_telemetry.md", "opencode.json",
         ".gitignore", ".gitmodules", ".npmrc", ".pypirc", ".netrc",
         ".git-credentials", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
     }
@@ -1668,20 +1670,22 @@ def _harness_roots() -> tuple[str, ...]:
     ag = "." + "agents/"
     cl = "." + "claude/"
     cx = "." + "codex/"
+    oc = "." + "opencode/"
     gm = "." + "gemini/"
-    return (ag, cl, cx, gm)
+    return (ag, cl, cx, oc, gm)
 
 
 def _protected_prefixes() -> tuple[str, ...]:
-    ag, cl, cx, _ = _harness_roots()
+    ag, cl, cx, oc, _ = _harness_roots()
     return (
         "harness_core/",
-        f"{ag}hooks/", f"{cl}hooks/", f"{cx}hooks/",
-        f"{ag}scripts/", f"{cl}scripts/", f"{cx}scripts/",
-        f"{ag}rules/", f"{cl}rules/", f"{cx}rules/",
-        f"{ag}agents/", f"{cl}agents/", f"{cx}agents/",
-        f"{ag}skills/", f"{cl}skills/", f"{cx}skills/",
-        f"{ag}tests/validate_tree.py", f"{cl}tests/validate_tree.py", f"{cx}tests/validate_tree.py",
+        f"{ag}hooks/", f"{cl}hooks/", f"{cx}hooks/", f"{oc}hooks/",
+        f"{ag}scripts/", f"{cl}scripts/", f"{cx}scripts/", f"{oc}scripts/",
+        f"{ag}rules/", f"{cl}rules/", f"{cx}rules/", f"{oc}rules/",
+        f"{ag}agents/", f"{cl}agents/", f"{cx}agents/", f"{oc}agents/",
+        f"{ag}skills/", f"{cl}skills/", f"{cx}skills/", f"{oc}skills/", f"{oc}plugins/",
+        f"{ag}tests/validate_tree.py", f"{cl}tests/validate_tree.py",
+        f"{cx}tests/validate_tree.py", f"{oc}tests/validate_tree.py",
         ".git/hooks/", ".github/workflows/", ".husky/",
         ".githooks/", ".aws/", ".kube/", ".ssh/", ".docker/",
     )

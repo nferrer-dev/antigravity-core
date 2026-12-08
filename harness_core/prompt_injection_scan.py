@@ -166,9 +166,11 @@ _INI_LINTER_SECTION_RE = re.compile(
 )
 _TOOL_DOTTED_LINTER_RE = re.compile(r"(?im)^\s*(?:" + _LINTER_RE_NAMES + r")\s*\.")
 _BARE_TOOL_SECTION_RE = re.compile(r"(?im)^\s*\[\s*['\"]?tool['\"]?\s*\]")
-MONITORED_HOOK_TOOLS = frozenset(
-    {"read", "read_file", "view_file", "webfetch", "read_url_content", "bash", "run_command", "grep", "grep_search", "glob", "find_by_name", "task", "invoke_subagent"}
-)
+MONITORED_HOOK_TOOLS = frozenset({
+    "read", "read_file", "view_file", "webfetch", "read_url_content",
+    "websearch", "bash", "shell", "run_command", "grep", "grep_search",
+    "glob", "find_by_name", "task", "subagent", "invoke_subagent",
+})
 
 
 def _extract_content_field(content):

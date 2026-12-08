@@ -32,8 +32,14 @@ repos:
         language: system
         pass_filenames: false
         stages: [pre-commit]
+      - id: antigravity-validate-opencode-tree
+        name: Validate .opencode Tree Invariants
+        entry: python .opencode/tests/validate_tree.py
+        language: system
+        pass_filenames: false
+        stages: [pre-commit]
       - id: antigravity-sync-global-config-check
-        name: Verify Global Config Sync (.agents -> ~/.gemini/config, .claude -> ~/.claude, .codex -> ~/.codex)
+        name: Verify Global Config Sync (.agents -> ~/.gemini/config, .claude -> ~/.claude, .codex -> ~/.codex, .opencode -> ~/.config/opencode)
         entry: python .agents/scripts/sync_global_config.py --check
         language: system
         pass_filenames: false

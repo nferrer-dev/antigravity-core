@@ -17,9 +17,11 @@ from pathlib import Path
 _DOT_AG = "." + "age" + "nts"
 _DOT_CL = "." + "cla" + "ude"
 _DOT_CX = "." + "co" + "dex"
+_DOT_OC = "." + "open" + "code"
 _AG_MD = "AGE" + "NTS.md"
 _CL_MD = "CLAU" + "DE.md"
 _CX_MD = "COD" + "EX.md"
+_OC_MD = "OPEN" + "CODE.md"
 
 FORBIDDEN_PS1_CALL = "Invoke-" + "Expression"
 SCAN_EXTENSIONS = {".md", ".json", ".ps1", ".py", ".js"}
@@ -1440,7 +1442,10 @@ def check_inv2_agents(root, name_re, concrete_path_re, link_re):
         root / "README.md",
         root / _CL_MD,
         root / _CX_MD,
-    ] + sorted((root / _DOT_AG / "skills").rglob("*.md"))
+    ]
+    if (root / _OC_MD).is_file():
+        md_targets.append(root / _OC_MD)
+    md_targets.extend(sorted((root / _DOT_AG / "skills").rglob("*.md")))
     rules_dir = root / _DOT_AG / "rules"
     if rules_dir.is_dir():
         md_targets.extend(sorted(rules_dir.glob("*.md")))
@@ -1658,6 +1663,147 @@ def check_inv2_codex(root, expected_agents, link_re):
     )
     violations.extend(_check_md_links_and_paths(root, md_targets, link_re))
     violations.extend(_check_codex_rules_starlark(root))
+    return violations
+
+
+def _check_opencode_cmd_list(srv_name, cmd_val, label):
+    if not cmd_val:
+        return ["INV-2: %s: server %r command list must not be empty" % (label, srv_name)]
+    for item in cmd_val:
+        if not isinstance(item, str) or not item.strip():
+            return ["INV-2: %s: server %r command list must use non-empty strings" % (label, srv_name)]
+    if MCP_USER_PATH_RE.search(" ".join(cmd_val)):
+        return ["INV-2: %s: server %r command contains hardcoded user path" % (label, srv_name)]
+    return []
+
+
+def _check_opencode_cmd_or_url(srv_name, cfg, label):
+    cmd_val = cfg.get("command")
+    if isinstance(cmd_val, list):
+        return _check_opencode_cmd_list(srv_name, cmd_val, label)
+    url_val = cfg.get("url")
+    if isinstance(url_val, str) and url_val.strip():
+        return _check_mcp_url(url_val, label, srv_name)
+    return ["INV-2: %s: server %r must define command[] or url" % (label, srv_name)]
+
+
+def _check_opencode_server_cfg(srv_name, cfg, label):
+    if not isinstance(cfg, dict):
+        return ["INV-2: %s: server %r config must be an object" % (label, srv_name)]
+    violations = _check_opencode_cmd_or_url(srv_name, cfg, label)
+    for map_key in ("environment", "env", "headers"):
+        if map_key in cfg:
+            violations.extend(_check_one_mcp_map(cfg[map_key], map_key, label, srv_name, False))
+    return violations
+
+
+def _check_opencode_json(root):
+    cfg_path = root / _DOT_OC / "opencode.json"
+    label = rel(root, cfg_path)
+    if not cfg_path.is_file():
+        return ["INV-2: %s: missing" % label]
+    try:
+        data = load_json(cfg_path)
+    except (ValueError, UnicodeDecodeError) as exc:
+        return ["INV-2: %s: %s" % (label, exc)]
+    mcp_obj = data.get("mcp") if isinstance(data, dict) else None
+    servers = mcp_obj.get("servers") if isinstance(mcp_obj, dict) else None
+    if not isinstance(servers, dict) or not servers:
+        return ["INV-2: %s: missing mcp.servers mapping" % label]
+    violations = []
+    for srv_name, cfg in servers.items():
+        violations.extend(_check_opencode_server_cfg(srv_name, cfg, label))
+    return violations
+
+
+def _extract_perm_lines(lines):
+    perm_lines = []
+    in_perms = False
+    for raw in lines:
+        line = raw.rstrip("\r")
+        if line == "permissions:":
+            in_perms = True
+        elif in_perms and line and not line[0].isspace():
+            break
+        elif in_perms:
+            perm_lines.append(line.strip())
+    return perm_lines
+
+
+def _parse_opencode_agent_perm_denies(lines):
+    denied = set()
+    cur_action = None
+    for stripped in _extract_perm_lines(lines):
+        if stripped.startswith("- action:"):
+            cur_action = stripped.split(":", 1)[1].strip().strip("'\"")
+        elif cur_action and stripped.startswith("effect:"):
+            if stripped.split(":", 1)[1].strip().strip("'\"") == "deny":
+                denied.add(cur_action)
+    return denied
+
+
+def _check_opencode_agent_md(root, agent_md):
+    a_label = rel(root, agent_md)
+    a_lines = agent_md.read_bytes().decode("utf-8", errors="replace").split("\n")
+    kv, hdr_errs = _parse_claude_agent_header(a_lines, a_label, re.compile(r"^([a-z_]+):\s*(.*)$"))
+    if hdr_errs or kv is None:
+        return hdr_errs
+    violations = []
+    if kv.get("name") != agent_md.stem:
+        violations.append("INV-2: %s: frontmatter name %r must equal %r" % (a_label, kv.get("name"), agent_md.stem))
+    if kv.get("mode") != "subagent":
+        violations.append("INV-2: %s: frontmatter mode %r must be 'subagent'" % (a_label, kv.get("mode")))
+    for err in check_skill_description_triggers(kv.get("description", ""), a_label):
+        violations.append("INV-2: %s" % err)
+    denied = _parse_opencode_agent_perm_denies(a_lines)
+    missing = [a for a in ("edit", "write", "patch", "shell", "subagent") if a not in denied]
+    if missing:
+        violations.append("INV-2: %s: missing deny permissions for %s" % (a_label, ", ".join(missing)))
+    return violations
+
+
+def _has_valid_plugin_entry(pkg):
+    if not isinstance(pkg, dict) or pkg.get("name") != "antigravity-guard":
+        return False
+    if pkg.get("main") == "index.js":
+        return True
+    exports = pkg.get("exports")
+    return pkg.get("type") == "module" and isinstance(exports, dict) and exports.get(".") == "./index.js"
+
+
+def _check_opencode_plugin_files(root):
+    violations = []
+    plug_dir = root / _DOT_OC / "plugins" / "antigravity-guard"
+    pkg_json = plug_dir / "package.json"
+    if not pkg_json.is_file():
+        violations.append("INV-2: %s: missing" % rel(root, pkg_json))
+    else:
+        try:
+            if not _has_valid_plugin_entry(load_json(pkg_json)):
+                violations.append("INV-2: %s: invalid name or ESM entrypoint" % rel(root, pkg_json))
+        except (ValueError, UnicodeDecodeError) as exc:
+            violations.append("INV-2: %s: %s" % (rel(root, pkg_json), exc))
+    if not (plug_dir / "index.js").is_file():
+        violations.append("INV-2: %s: missing" % rel(root, plug_dir / "index.js"))
+    return violations
+
+
+def check_inv2_opencode(root, expected_agents, link_re):
+    """Run INV-2 JSON, plugin manifest, agent frontmatter, and relative link checks for OpenCode."""
+    violations = _check_opencode_json(root) + _check_opencode_plugin_files(root)
+    agents_dir = root / _DOT_OC / "agents"
+    for stem in expected_agents:
+        if not (agents_dir / ("%s.md" % stem)).is_file():
+            violations.append("INV-2: %s/agents/%s.md: missing custom agent manifest" % (_DOT_OC, stem))
+    for agent_md in sorted(agents_dir.glob("*.md")) if agents_dir.is_dir() else ():
+        violations.extend(_check_opencode_agent_md(root, agent_md))
+    md_targets = (
+        [root / _OC_MD]
+        + sorted((root / _DOT_OC / "skills").rglob("*.md"))
+        + sorted((root / _DOT_OC / "rules").glob("*.md"))
+        + sorted(agents_dir.glob("*.md") if agents_dir.is_dir() else ())
+    )
+    violations.extend(_check_md_links_and_paths(root, md_targets, link_re))
     return violations
 
 
@@ -1954,6 +2100,35 @@ def check_inv3_codex(
     return violations + _finalize_ps1_hook_checks(root, _DOT_CX, label, total_t, 15, refs, req_brc, req_tel)
 
 
+def check_inv3_opencode(
+    root,
+    req_brc=REQUIRED_BRC_GUARD_RULES_BASE,
+    req_tel=REQUIRED_TELEMETRY_MARKERS,
+):
+    """Run INV-3 plugin bridge and Python hook parity checks for OpenCode."""
+    violations = []
+    index_js = root / _DOT_OC / "plugins" / "antigravity-guard" / "index.js"
+    if not index_js.is_file():
+        violations.append("INV-3: %s: missing" % rel(root, index_js))
+    else:
+        js_txt = index_js.read_bytes().decode("utf-8", errors="replace")
+        req_js = ("execute.before", "execute.after", "ag_guard.py", "telemetry_append.py", 'decision.decision !== "allow"')
+        for tok in req_js:
+            if tok not in js_txt:
+                violations.append("INV-3: %s: missing required guard bridge token %r" % (rel(root, index_js), tok))
+    for script_name in ("ag_guard.py", "telemetry_append.py"):
+        target = root / _DOT_OC / "hooks" / script_name
+        s_label = rel(root, target)
+        if not target.is_file():
+            violations.append("INV-3: %s: missing hook script" % s_label)
+            continue
+        s_txt = target.read_bytes().decode("utf-8", errors="replace")
+        violations.extend(_validate_py_hook_content(root, target, s_label, s_txt, ["python"], s_label, req_brc, req_tel))
+        if '_DEFAULT_HARNESS = "opencode"' not in s_txt:
+            violations.append("INV-3: %s: missing _DEFAULT_HARNESS = 'opencode'" % s_label)
+    return violations
+
+
 def _check_agents_md_doc(root, expected_skills):
     agents_md = root / _DOT_AG / _AG_MD
     if not agents_md.is_file():
@@ -2233,7 +2408,7 @@ def _check_schema_parity(root, tree_rel):
 
 def _check_parity_hashes(root, tree_rel):
     violations = []
-    peer_trees = tuple(t for t in (_DOT_AG, _DOT_CL, _DOT_CX) if t != tree_rel)
+    peer_trees = tuple(t for t in (_DOT_AG, _DOT_CL, _DOT_CX, _DOT_OC) if t != tree_rel)
     for rel_script in SHARED_SKILL_SCRIPTS:
         base_path = root / tree_rel / rel_script
         if not base_path.is_file():

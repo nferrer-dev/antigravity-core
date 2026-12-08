@@ -36,7 +36,7 @@ _SAFE_ENV_SUFFIXES = (".example", ".sample", ".template", ".dist", ".schema")
 _PRUNE_DIRS = frozenset({
     ".git", "node_modules", "__pycache__", "dist", "build", "out",
     ".next", "target", ".venv", "venv", "scratch",
-    "." + "agents", "." + "claude", "." + "codex", "." + "gemini",
+    "." + "agents", "." + "claude", "." + "codex", "." + "open" + "code", "." + "gemini",
 })
 _MANIFEST_NAMES = frozenset({
     "pyproject.toml", "pytest.ini", "package.json", "go.mod",
