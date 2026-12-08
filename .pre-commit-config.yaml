@@ -14,6 +14,12 @@ repos:
         language: system
         pass_filenames: false
         stages: [pre-commit]
+      - id: antigravity-ty-check
+        name: Astral ty Type Check
+        entry: ty check --python-version 3.11 --warn import-not-found --ignore unused-type-ignore-comment harness_core .agents/scripts .agents/hooks
+        language: system
+        pass_filenames: false
+        stages: [pre-commit]
       - id: antigravity-validate-agents-tree
         name: Validate .agents Tree Invariants
         entry: python .agents/tests/validate_tree.py

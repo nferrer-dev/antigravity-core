@@ -87,12 +87,13 @@ class TestWave3SupplyChainAndHardening(unittest.TestCase):
             "cosign",
             "trivy",
             "coherence_bake_gate.py --audit-repo . --strict-tools",
-            "basedpyright",
+            "ty check",
             "skills-ref validate",
             "prek",
             "cyclonedx",
             "package_plugin.py",
             "sandbox_runner.py --self-test",
+            "skill-scanner scan-all",
         ):
             self.assertIn(req_token, ci_txt, f"ci.yml missing {req_token!r}")
         self.assertNotIn(
@@ -213,6 +214,7 @@ class TestWave3SupplyChainAndHardening(unittest.TestCase):
         pre_txt = pre_raw.decode("utf-8")
         for req_hook in (
             "antigravity-secret-scan",
+            "antigravity-ty-check",
             "antigravity-validate-agents-tree",
             "antigravity-validate-claude-tree",
             "antigravity-validate-codex-tree",
@@ -242,27 +244,26 @@ class TestWave3SupplyChainAndHardening(unittest.TestCase):
             )
             self.assertEqual(pk_res.returncode, 0, pk_res.stdout + pk_res.stderr)
 
-    def test_pyproject_basedpyright_and_pure_stdlib_core(self):
+    def test_pyproject_ty_and_pure_stdlib_core(self):
         pyproj_path = REPO_ROOT / "pyproject.toml"
         pyproj = tomllib.loads(pyproj_path.read_bytes().decode("utf-8"))
         self.assertEqual(pyproj["project"]["dependencies"], [])
         verify_deps = pyproj["project"]["optional-dependencies"]["verify"]
-        self.assertTrue(any("basedpyright>=1.40.2" in d for d in verify_deps))
-        bp = pyproj.get("tool", {}).get("basedpyright")
-        self.assertIsInstance(bp, dict, "Missing [tool.basedpyright] in pyproject.toml")
-        self.assertIn("pythonVersion", bp)
-        self.assertIn("typeCheckingMode", bp)
-        self.assertIn("harness_core", bp.get("include", []))
+        self.assertTrue(any("ty>=1.0.0" in d for d in verify_deps))
+        ty_cfg = pyproj.get("tool", {}).get("ty")
+        self.assertIsInstance(ty_cfg, dict, "Missing [tool.ty] in pyproject.toml")
+        self.assertIn("python-version", ty_cfg.get("environment", {}))
+        self.assertIn("harness_core", ty_cfg.get("src", {}).get("include", []))
 
-        if shutil.which("basedpyright"):
-            bp_res = subprocess.run(
-                ["basedpyright"],
+        if shutil.which("ty"):
+            ty_res = subprocess.run(
+                ["ty", "check"],
                 cwd=str(REPO_ROOT),
                 capture_output=True,
                 text=True,
                 timeout=60,
             )
-            self.assertEqual(bp_res.returncode, 0, bp_res.stdout + bp_res.stderr)
+            self.assertEqual(ty_res.returncode, 0, ty_res.stdout + ty_res.stderr)
 
     def test_optional_mcp_servers_rb5_and_sync_global_config_omission_safe(self):
         mcp_path = REPO_ROOT / ".agents" / "mcp_config.json"

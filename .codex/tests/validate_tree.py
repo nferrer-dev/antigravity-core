@@ -89,7 +89,7 @@ RULES_BULLET_RE = _vc.RULES_BULLET_RE
 BACKTICK_RE = _vc.BACKTICK_RE
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 XML_TAG_RE = _vc.XML_TAG_RE
-FM_LINE_RE = re.compile(r"([a-z][a-z0-9_-]*): (.*)")
+FM_LINE_RE = re.compile(r"([a-z][a-z0-9_-]*):(?:\s+(.*))?")
 HOOK_SCRIPT_RE = re.compile(r"(?:\./\.codex/hooks|\.codex/hooks)/([A-Za-z0-9._-]+\.(?:py|ps1))")
 DELIMITER_CELL_RE = _vc.DELIMITER_CELL_RE
 TELEMETRY_CHAIN_RE = _vc.TELEMETRY_CHAIN_RE
@@ -117,6 +117,7 @@ EXPECTED_CODEX_SKILLS = (
     "iterative-implement",
     "markdown-style-expert",
     "plain-writing",
+    "reverse-engineer-anything",
     "security-auditor",
     "skill-creator",
     "skill-evolve",
@@ -162,7 +163,7 @@ def has_forbidden_control_bytes(data):
 
 def parse_frontmatter(data, label):
     """Parse a SKILL.md byte payload. Returns (mapping_or_None, violations)."""
-    return _vc.parse_frontmatter(data, label, FM_LINE_RE, NAME_RE, allow_optional=False, cap_mode="non_trailing")
+    return _vc.parse_frontmatter(data, label, FM_LINE_RE, NAME_RE, allow_optional=True, cap_mode="non_trailing")
 
 
 def check_skill_description_triggers(desc, label):

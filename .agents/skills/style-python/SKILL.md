@@ -14,7 +14,7 @@ All Python code must adhere to the official **PEP 8** style guide.
 
 ## 2. The Mechanical Enforcer (Linter)
 Do not manually guess style violations. Rely on automated tooling to enforce the baseline standards, and verify the parent's Bounded Pre-Flight Gate output rather than executing shell commands or creating temporary virtual environments.
-- **Expected Linters**: Verify pre-flight output from `ruff check <file_path>` and `basedpyright` (alongside `flake8 <file_path>` or `black --check <file_path>`).
+- **Expected Linters**: Verify pre-flight output from `ruff check <file_path>` and `ty check` (alongside `basedpyright`, `flake8 <file_path>`, or `black --check <file_path>`).
 - *Note: As a read-only Stage 4 auditor, do not install linters or spawn virtual environments; if required gate output is missing, flag it in your review so the parent runs the pre-flight gate.*
 
 ## 3. Quarantined Edge Cases & SkillOpt Protocol

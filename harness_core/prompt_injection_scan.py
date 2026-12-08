@@ -29,7 +29,7 @@ MAX_LINE_GAP = 200
 SKIP_SCAN_DIRS = {".git", "__pycache__", "node_modules", ".venv"}
 _LINTER_TOOL_SUBTREES = (
     "ruff", "pylint", "flake8", "mypy", "black", "isort", "pytest",
-    "basedpyright", "pyright", "deptry", "vulture",
+    "basedpyright", "pyright", "ty", "deptry", "vulture",
 )
 
 INSTRUCTION_OVERRIDE_SPECS = (
@@ -151,7 +151,7 @@ LINTER_CONFIG_NAME_RE = re.compile(
     r"(?i)(?:^|[\\/])(?:"
     r"\.(?:eslintrc|prettierrc|flake8|pylintrc|stylelintrc|editorconfig|ruff\.toml|mypy\.ini)(?:\.[^\\/]*)?|"
     r"(?:eslint|prettier)\.config\.[^\\/]+|"
-    r"ruff\.toml|mypy\.ini"
+    r"ruff\.toml|mypy\.ini|ty\.toml"
     r")$"
 )
 PKG_CONFIG_MANIFEST_RE = re.compile(r"(?i)(?:^|[\\/])(?:pyproject\.toml|setup\.cfg|tox\.ini)$")

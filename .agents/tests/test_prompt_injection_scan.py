@@ -65,11 +65,13 @@ class TestPromptInjectionScan(unittest.TestCase):
         self.assertLess(elapsed_ms, 250.0)
 
     def test_check_config_tamper_blocks_linter_and_allows_non_linter_toml(self):
-        for target in (".ruff.toml", "eslint.config.js", "sub/.mypy.ini", ".prettierrc.json"):
+        for target in (".ruff.toml", "ty.toml", "eslint.config.js", "sub/.mypy.ini", ".prettierrc.json"):
             res = pis.check_config_tamper(target)
             self.assertTrue(res["blocked"], target)
         toml_lint = pis.check_config_tamper("pyproject.toml", "[tool.ruff]\nignore = ['E501']\n")
         self.assertTrue(toml_lint["blocked"])
+        toml_ty = pis.check_config_tamper("pyproject.toml", "[tool.ty.rules]\ninvalid-assignment = 'ignore'\n")
+        self.assertTrue(toml_ty["blocked"])
         toml_uv = pis.check_config_tamper(
             "pyproject.toml", "[tool.uv.sources]\npkg = { git = 'ssh://git@example.com/a/b.git' }\n"
         )
@@ -90,6 +92,7 @@ class TestPromptInjectionScan(unittest.TestCase):
                 "flake8",
                 "basedpyright",
                 "pyright",
+                "ty",
                 "deptry",
                 "vulture",
             ):

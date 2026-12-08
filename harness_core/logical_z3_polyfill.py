@@ -1400,7 +1400,7 @@ def _probe_formal_cli(tool_name, args):
     import shutil
     import subprocess
 
-    binary = shutil.which(tool_name)
+    binary = shutil.which(str(tool_name))
     if not binary:
         return {"tool": tool_name, "status": "TOOL_UNAVAILABLE", "engine": "unavailable"}
     if not args:

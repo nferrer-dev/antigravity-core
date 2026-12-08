@@ -12,13 +12,25 @@
         ]
       }
     ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -S ./.codex/hooks/ag_guard.py --harness codex --event PostToolUse",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [
           {
             "type": "command",
             "command": "python -S ./.codex/hooks/telemetry_append.py --harness codex",
-            "timeout": 5
+            "timeout": 3
           }
         ]
       }
@@ -29,7 +41,7 @@
           {
             "type": "command",
             "command": "python -S ./.codex/hooks/telemetry_append.py --harness codex",
-            "timeout": 5
+            "timeout": 3
           }
         ]
       }

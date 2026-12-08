@@ -342,6 +342,7 @@ class Wave3RedTeamTest(unittest.TestCase):
                 self.assertNotIn("install it", sec2.lower())
                 if lang == "python":
                     self.assertIn("ruff", sec2)
+                    self.assertIn("ty check", sec2)
                     self.assertIn("basedpyright", sec2)
                 for bad_tok in foreign[tree]:
                     self.assertNotIn(bad_tok, sec2, (tree, lang, bad_tok))

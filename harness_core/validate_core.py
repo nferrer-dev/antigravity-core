@@ -2090,7 +2090,7 @@ def check_inv3_codex(
     if not isinstance(hooks_map, dict):
         return ["INV-3: %s: missing top-level 'hooks' object" % label]
     violations = [
-        "INV-3: %s: missing required event %r" % (label, ev) for ev in ("PreToolUse", "Stop") if ev not in hooks_map
+        "INV-3: %s: missing required event %r" % (label, ev) for ev in ("PreToolUse", "PostToolUse", "Stop") if ev not in hooks_map
     ]
     refs, total_t = {}, 0
     for ev_name, entries in hooks_map.items():
