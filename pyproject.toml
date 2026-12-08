@@ -13,7 +13,7 @@ dependencies = []
 verify = [
     "jsonschema>=4.20",
     "tomlkit>=0.12",
-    "basedpyright>=1.40.2",
+    "ty>=1.0.0",
     "pytest>=9.0",
     "z3-solver>=5.4.1.0",
     "crosshair-tool>=0.0.113",
@@ -37,24 +37,27 @@ evals = [
 [tool.setuptools]
 py-modules = []
 
-[tool.basedpyright]
-pythonVersion = "3.11"
-typeCheckingMode = "basic"
+[tool.ty.environment]
+python-version = "3.11"
+
+[tool.ty.src]
 include = ["harness_core", ".agents/scripts", ".agents/hooks"]
-exclude = ["**/__pycache__", "scratch", "dist", "build"]
-reportMissingImports = "warning"
-reportMissingModuleSource = "none"
+exclude = ["scratch", "dist", "evals", "**/__pycache__"]
+
+[tool.ty.rules]
+import-not-found = "warn"
+unused-type-ignore-comment = "ignore"
 
 [tool.deptry]
 known_first_party = ["harness_core"]
-extend_exclude = ["scratch", "dist", "evals", "\\.agents[/\\\\]tests", "\\.claude[/\\\\]tests", "\\.codex[/\\\\]tests"]
+extend_exclude = ["scratch", "dist", "evals", "\\.agents[/\\\\]tests", "\\.claude[/\\\\]tests", "\\.codex[/\\\\]tests", "\\.opencode[/\\\\]tests"]
 
 [tool.deptry.per_rule_ignores]
 DEP001 = ["keyring", "z3"]
 DEP002 = [
     "jsonschema",
     "tomlkit",
-    "basedpyright",
+    "ty",
     "pytest",
     "z3-solver",
     "crosshair-tool",
@@ -71,7 +74,7 @@ DEP002 = [
 DEP004 = ["jsonschema", "z3"]
 
 [tool.pytest.ini_options]
-testpaths = [".agents/tests", ".claude/tests", ".codex/tests"]
+testpaths = [".agents/tests", ".claude/tests", ".codex/tests", ".opencode/tests"]
 
 [tool.ruff]
 target-version = "py311"
