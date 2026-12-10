@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "specs": [
+    {
+      "id": "guard-and-loop-safety",
+      "engine": "quint",
+      "spec_path": "formal/guard_and_loop_safety.qnt",
+      "verify_command": "quint run --backend rust --max-samples 5000 --max-steps 15 --invariant=safety_invariant formal/guard_and_loop_safety.qnt",
+      "trace_replay_test": ".agents/tests/test_formal_guard_and_loop_replay.py",
+      "watched_sources": [
+        "harness_core/guard.py",
+        "harness_core/coherence_loop.py"
+      ],
+      "invariants": [
+        "Guard decision rank lattice enforces strict allow (0) < force_ask (1) < deny (2) with deny absorption and monotone escalation across _merge_hit calls.",
+        "Guard PreToolUse parse, empty-stdin, timeout, non-object, and internal-error faults always fail closed to deny (rank 2).",
+        "Coherence loop wave_count remains bounded by 1 <= max_waves <= 5 and incomplete audit retries stay within max_incomplete_retries while RUNNING.",
+        "Terminal coherence loop states (CONVERGED_CLEAN, FAILED_GATE, OSCILLATION_HALT, MAX_WAVES_HALT, BLOCKED_EXTERNAL) are absorbing.",
+        "CONVERGED_CLEAN requires files_modified == 0, test_failures == 0, open_findings == 0, valid certificate, and unchanged ledger.",
+        "Repeated ledger digests or non-zero-edit wave fingerprints trigger OSCILLATION_HALT."
+      ]
+    },
+    {
+      "id": "guard-and-rubric-z3",
+      "engine": "z3",
+      "spec_path": "formal/guard_and_rubric_z3.py",
+      "verify_command": "python -m pytest -q -p no:cacheprovider .agents/tests/test_formal_guard_and_rubric_z3.py",
+      "trace_replay_test": ".agents/tests/test_formal_guard_and_rubric_z3.py",
+      "watched_sources": [
+        "harness_core/guard.py",
+        "harness_core/rubric_grade_gate.py"
+      ],
+      "invariants": [
+        "Guard decision merge forms a commutative, associative, idempotent, order-preserving bounded lattice with allow identity and deny absorber, verified across all 9 pairs and 27 triples of _merge_hit.",
+        "Rubric approval verdicts are unsat whenever min_score < 2 across n=1..6 criteria (min_score_veto).",
+        "Non-compensatory Cobb-Douglas condition 4^n * prod(s_i) >= 9^n strictly implies total_score >= ceil(0.75 * 3 * n), matches compute_rubric_metrics >= 0.75 across all 126 tuples in {2, 3}^n (n=1..6), and rejects [2, 2, 2, 3] at n=4.",
+        "Approval and rejection rubric verdicts form a mutually exclusive and exhaustive partition for any valid effective threshold."
+      ]
+    }
+  ]
+}

@@ -212,6 +212,24 @@ Antigravity executes these protocols via the 24 dynamic skills in
 - `harness-scaffold`: Bootstraps an unmanaged repository with testing
   infrastructure, pre-commit secret scanning, and Git isolation sandboxing.
 
+### Central Read-Only Radars & Formal Verification Manifests
+
+- [`harness_core/radar_runner.py`](harness_core/radar_runner.py): Pure-stdlib
+  (`python -B -S` safe) read-only `inventory`, `verify`, and `--self-test`
+  runner vendored automatically across all four global harness directories by
+  [`sync_global_config.py`](.agents/scripts/sync_global_config.py). Never writes
+  bytecode or tool caches into target repositories and hard-refuses `.env*`
+  and private key/secret files.
+- [`harness_core/radars/RADAR_1_SOTA.md`](harness_core/radars/RADAR_1_SOTA.md) &
+  [`harness_core/radars/RADAR_2_QUALITY_FORMAL.md`](harness_core/radars/RADAR_2_QUALITY_FORMAL.md):
+  Generic Radar 1 (upstream OSS SOTA monitoring) and Radar 2 (Layer 1
+  static/type/hygiene, deterministic weekly subsystem spot-checks, and
+  diff-triggered formal verification) playbooks.
+- [`harness_core/radars/formal_manifest.schema.json`](harness_core/radars/formal_manifest.schema.json):
+  Schema v1 contract for per-repository `formal/manifest.json` specs across
+  `quint`, `z3`, and `lean` with watched-source diff triggers and optional
+  `trace_replay_test` verification.
+
 ---
 
 ## 🧩 Decoupled Sidecars
