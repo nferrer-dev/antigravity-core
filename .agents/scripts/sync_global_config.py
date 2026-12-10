@@ -1238,26 +1238,29 @@ def _rebuild_codex_top_header(top_part):
     return "\n".join(new_top_lines).rstrip() + "\n\n"
 
 
+def _rewrite_codex_features_body(feat_body):
+    """Strip legacy codex_hooks and ensure hooks = true inside [features]."""
+    cleaned = re.sub(r"(?m)^[ \t]*codex_hooks[ \t]*=.*(?:\n|$)", "", feat_body)
+    if re.search(r"(?m)^[ \t]*hooks[ \t]*=", cleaned):
+        return re.sub(r"(?m)^[ \t]*hooks[ \t]*=.*$", "hooks = true", cleaned)
+    tail = cleaned if cleaned.startswith("\n") else "\n" + cleaned
+    return "\nhooks = true" + tail
+
+
 def _upsert_codex_features_section(rest_part):
-    """Ensure [features] section in rest_part sets codex_hooks = true."""
+    """Ensure [features] section in rest_part sets hooks = true and drops codex_hooks."""
     feat_hdr = re.search(r"(?m)^\[features\][ \t]*$", rest_part)
     if not feat_hdr:
         trimmed = rest_part.rstrip()
         prefix = trimmed + "\n\n" if trimmed else ""
-        return prefix + "[features]\ncodex_hooks = true\n"
+        return prefix + "[features]\nhooks = true\n"
 
     after_feat = rest_part[feat_hdr.end() :]
     next_sec = re.search(r"(?m)^\[", after_feat)
     feat_body = after_feat[: next_sec.start()] if next_sec else after_feat
     feat_tail = after_feat[next_sec.start() :] if next_sec else ""
-    if re.search(r"(?m)^[ \t]*codex_hooks[ \t]*=", feat_body):
-        feat_body = re.sub(
-            r"(?m)^[ \t]*codex_hooks[ \t]*=.*$", "codex_hooks = true", feat_body
-        )
-    else:
-        sep = "" if feat_body.startswith("\n") else "\n"
-        feat_body = "\ncodex_hooks = true" + sep + feat_body
-    return rest_part[: feat_hdr.end()] + feat_body + feat_tail
+    new_body = _rewrite_codex_features_body(feat_body)
+    return rest_part[: feat_hdr.end()] + new_body + feat_tail
 
 
 def _upsert_codex_mcp_sections(rest_part):
@@ -1310,8 +1313,21 @@ def _build_codex_pairs(repo_root, x_src, codex_dir):
     return pairs
 
 
+def _check_codex_features_table(cfg_path, parsed_toml):
+    """Validate [features].hooks and reject legacy codex_hooks in Codex config.toml."""
+    features = parsed_toml.get("features")
+    if not isinstance(features, dict) or features.get("hooks") is not True:
+        return ["Global %s [features].hooks must be true" % cfg_path]
+    if "codex_hooks" in features:
+        return [
+            "Global %s [features].codex_hooks is legacy; migrate to [features].hooks = true"
+            % cfg_path
+        ]
+    return []
+
+
 def _check_codex_toml_root_and_features(cfg_path, parsed_toml):
-    """Validate root keys and [features].codex_hooks in parsed Codex config.toml."""
+    """Validate root keys and [features].hooks in parsed Codex config.toml."""
     errors = []
     if parsed_toml.get("project_doc_fallback_filenames") != ["CODEX.md"]:
         errors.append(
@@ -1323,9 +1339,7 @@ def _check_codex_toml_root_and_features(cfg_path, parsed_toml):
         val = parsed_toml.get(key)
         if not isinstance(val, str) or not val.strip():
             errors.append("Global %s root %s must be a non-empty string" % (cfg_path, key))
-    features = parsed_toml.get("features")
-    if not isinstance(features, dict) or features.get("codex_hooks") is not True:
-        errors.append("Global %s [features].codex_hooks must be true" % cfg_path)
+    errors.extend(_check_codex_features_table(cfg_path, parsed_toml))
     return errors
 
 
@@ -1967,6 +1981,20 @@ def _self_test_claude_sync(repo_root, tmp_path, fake_global, fake_backup):
     return _verify_claude_self_test_state(fake_claude, fake_claude_json)
 
 
+def _self_test_check_codex_hooks_and_features(fake_codex, parsed_x):
+    """Verify legacy codex_hooks migration, hooks = true, and UserPromptSubmit sync."""
+    features = parsed_x.get("features") or {}
+    if features.get("hooks") is not True or features.get("shell_tool") is not True or "codex_hooks" in features:
+        return ["Self-test failed: Codex [features] migration incorrect: %s" % features]
+    if not (fake_codex / "hooks" / "turn_style_hook.py").is_file():
+        return ["Self-test failed: Codex turn_style_hook.py was not synced"]
+    hooks_cfg = json.loads((fake_codex / "hooks.json").read_text(encoding="utf-8")).get("hooks", {})
+    ups_entries = hooks_cfg.get("UserPromptSubmit", [])
+    if not any("turn_style_hook.py" in _item_commands_string(e) for e in ups_entries):
+        return ["Self-test failed: Codex UserPromptSubmit hook was not synced"]
+    return []
+
+
 def _self_test_check_codex_toml_clean(fake_codex):
     """Verify Codex TOML merge preserves user entries without injecting retired servers."""
     if not (fake_codex / "skills" / ".system" / "SKILL.md").is_file():
@@ -1986,7 +2014,7 @@ def _self_test_check_codex_toml_clean(fake_codex):
         return ["Self-test failed: Codex TOML clean merge incorrect"]
     if {"ida-pro-mcp", "code-graph-context"} - set(mcp_srvs) or ("cor" + "tex") in mcp_srvs:
         return ["Self-test failed: Codex TOML clean merge incorrect"]
-    return []
+    return _self_test_check_codex_hooks_and_features(fake_codex, parsed_x)
 
 
 def _self_test_codex_sync(repo_root, tmp_path, fake_global, fake_backup):
@@ -1997,7 +2025,8 @@ def _self_test_codex_sync(repo_root, tmp_path, fake_global, fake_backup):
         "# System skill\n", encoding="utf-8"
     )
     (fake_codex / "config.toml").write_text(
-        'model = "gpt-5.4"\n[mcp_servers.ida-pro-mcp]\ncommand = "uv"\n[windows]\nsandbox = "elevated"\n',
+        'model = "gpt-5.4"\n[features]\ncodex_hooks = true\nshell_tool = true\n'
+        '[mcp_servers.ida-pro-mcp]\ncommand = "uv"\n[windows]\nsandbox = "elevated"\n',
         encoding="utf-8",
     )
     for apply_flag in (True, True, False):

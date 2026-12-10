@@ -20,7 +20,7 @@ is structured into three strict loading tiers:
 
 | Tier | Artifact | When Loaded | Size Budget | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
-| **Tier 1** | YAML Frontmatter (`name`, `description`) | Session Startup (Catalog) | `description <= 1,024` chars (`~35–50` tokens) | High-precision routing: tells the agent *what* the skill does, *when* to activate it, and *when not* to activate it. |
+| **Tier 1** | YAML Frontmatter (`name`, `description`) | Session Startup (Catalog) | `description <= 1,024` chars (`~35–50` tokens); total frontmatter `<= 64 KB` (`65,536` bytes) | High-precision routing: tells the agent *what* the skill does, *when* to activate it, and *when not* to activate it. |
 | **Tier 2** | `SKILL.md` Markdown Body | On-Demand (`view_file` / `Read` when activated) | `< 500` lines (`<= 5,000` tokens) | Step-by-step procedural instructions, execution gates, and output contracts. |
 | **Tier 3** | `scripts/*.py` & sibling `*-edge-cases.md` | Lazy Execution / Lazy Audit | Unlimited for scripts; `<= 150` lines (`<= 10` bullets) for quarantine | Deterministic AST/SMT computation (`scripts/`) and domain failure heuristics (sibling `*-edge-cases.md`). |
 
@@ -60,7 +60,7 @@ while keeping them 100% discoverable in the agent's skill catalog:
 - **Google Antigravity (`.agents/skills/*/SKILL.md`)**: Set
   `disable-slash-command: true` in YAML frontmatter (`allow_optional=True` in
   [`validate_core.py`](../../harness_core/validate_core.py)).
-- **Claude Code (`.claude/skills/*/SKILL.md`)**: Validates `{name, description}` plus the Agent Skills `metadata:` block and optional standard fields (`allow_optional=True` in [`validate_core.py`](../../harness_core/validate_core.py), `_validate_skill_fm_fields` lines `378` to `405`), while still rejecting unknown keys.
+- **Claude Code (`.claude/skills/*/SKILL.md`, `v2.1.340+`)**: Validates `{name, description}` plus the Agent Skills `metadata:` block and optional standard fields (`allow_optional=True` in [`validate_core.py`](../../harness_core/validate_core.py), `_validate_skill_fm_fields`), enforces the Claude Code `v2.1.340` **64 KB (`65,536`-byte) YAML frontmatter cap** across skills and custom agents (`FRONTMATTER_MAX_BYTES = 65536` in `validate_core.py` and [`skill_creator_gate.py`](../../.agents/skills/skill-creator/scripts/skill_creator_gate.py)), and gates MCP-served `<server>:<skill>` (`server:skill`) commands via `Skill(mcp__server__*)`.
 - **OpenAI Codex (`.codex/skills/*/SKILL.md` + `agents/openai.yaml`)**: Validates `{name, description}` plus Agent Skills `metadata:` and optional fields (`allow_optional=True`), while setting `policy.allow_implicit_invocation: false` inside `agents/openai.yaml` so internal committee rubrics are not triggered implicitly on user prompts.
 - **OpenCode (`.opencode/skills/*/SKILL.md`)**: Mirrors all 23 skills cleanly
   in OpenCode-native vocabulary (`allow_optional=True` in

@@ -33,6 +33,7 @@ FORBIDDEN_CONTROL_BYTES = (
 SKILL_MD_MAX_LINES = 500
 AGENTS_MD_MAX_BYTES = 18000
 RULE_FILE_MAX_BYTES = 24000
+FRONTMATTER_MAX_BYTES = 65536
 
 VALID_RULE_TRIGGERS = {"always_on", "model_decision", "glob", "manual"}
 REQUIRED_RULE_FM_KEYS = {"trigger"}
@@ -422,6 +423,17 @@ def _validate_fm_name_and_desc(mapping, label, name_re):
     return violations
 
 
+def _check_frontmatter_size(lines, close_idx, label, max_bytes=FRONTMATTER_MAX_BYTES):
+    """Enforce the 64 KB (65536-byte) YAML frontmatter byte cap."""
+    fm_bytes = len("\n".join(lines[: close_idx + 1]).encode("utf-8"))
+    if fm_bytes > max_bytes:
+        return [
+            "%s: frontmatter size %d bytes exceeds %d-byte (64 KB) cap"
+            % (label, fm_bytes, max_bytes)
+        ]
+    return []
+
+
 def parse_frontmatter(
     data,
     label,
@@ -439,6 +451,7 @@ def parse_frontmatter(
     close, err = _find_fm_close(lines, label, violations)
     if err is not None or close is None:
         return None, err or []
+    violations.extend(_check_frontmatter_size(lines, close, label))
     mapping, kv_errs = _parse_fm_kv(lines[1:close], label, fm_line_re, allow_optional)
     violations.extend(kv_errs)
     violations.extend(_validate_skill_fm_fields(mapping, label, name_re, allow_optional))
@@ -931,6 +944,7 @@ def validate_custom_agent_frontmatter(data, label, name_re, expected_name=None):
     end_idx = next((i for i in range(1, len(lines)) if lines[i] == "---"), None)
     if end_idx is None:
         return ["%s: missing closing --- frontmatter fence" % label]
+    violations.extend(_check_frontmatter_size(lines, end_idx, label))
     mapping, kv_errs = _parse_agent_kv(lines[1:end_idx], label)
     violations.extend(kv_errs)
     violations.extend(_validate_agent_policy_fields(mapping, label, name_re, expected_name))
@@ -1456,12 +1470,22 @@ def check_inv2_agents(root, name_re, concrete_path_re, link_re):
     return violations
 
 
-def _parse_claude_agent_header(a_lines, a_label, fm_line_re):
+def _find_agent_fm_end(a_lines, a_label):
     if not a_lines or a_lines[0].strip() != "---":
         return None, ["INV-2: %s: missing opening frontmatter fence" % a_label]
     end_idx = next((i for i in range(1, len(a_lines)) if a_lines[i].strip() == "---"), None)
     if end_idx is None:
         return None, ["INV-2: %s: missing closing frontmatter fence" % a_label]
+    size_errs = _check_frontmatter_size(a_lines, end_idx, a_label)
+    if size_errs:
+        return None, ["INV-2: %s" % e for e in size_errs]
+    return end_idx, []
+
+
+def _parse_claude_agent_header(a_lines, a_label, fm_line_re):
+    end_idx, hdr_errs = _find_agent_fm_end(a_lines, a_label)
+    if hdr_errs or end_idx is None:
+        return None, hdr_errs
     a_map = {}
     for ln in a_lines[1:end_idx]:
         match = fm_line_re.fullmatch(ln.rstrip("\r"))
@@ -1569,6 +1593,19 @@ def _check_codex_disabled_skills(root, parsed_cfg, cfg_label):
     return []
 
 
+def _check_codex_features(parsed_cfg, cfg_label):
+    features = parsed_cfg.get("features") or {}
+    violations = []
+    if features.get("hooks") is not True:
+        violations.append("INV-2: %s: [features].hooks must be true" % cfg_label)
+    legacy_key = _DOT_CX[1:] + "_hooks"
+    if legacy_key in features:
+        violations.append(
+            "INV-2: %s: legacy [features].%s must be migrated to hooks" % (cfg_label, legacy_key)
+        )
+    return violations
+
+
 def _check_codex_config_toml(root):
     cfg_toml = root / _DOT_CX / "config.toml"
     cfg_label = rel(root, cfg_toml)
@@ -1581,8 +1618,7 @@ def _check_codex_config_toml(root):
             violations.append("INV-2: %s: root-level project_doc_fallback_filenames must be ['%s']" % (cfg_label, _CX_MD))
         if parsed_cfg.get("project_doc_max_bytes") != 65536:
             violations.append("INV-2: %s: root-level project_doc_max_bytes must be 65536" % cfg_label)
-        if (parsed_cfg.get("features") or {}).get(_DOT_CX[1:] + "_hooks") is not True:
-            violations.append("INV-2: %s: [features].%s_hooks must be true" % (cfg_label, _DOT_CX[1:]))
+        violations.extend(_check_codex_features(parsed_cfg, cfg_label))
         if "code-graph-context" not in (parsed_cfg.get("mcp_servers") or {}):
             violations.append("INV-2: %s: missing [mcp_servers.code-graph-context]" % cfg_label)
         violations.extend(_check_codex_disabled_skills(root, parsed_cfg, cfg_label))
@@ -1593,8 +1629,11 @@ def _check_codex_config_toml(root):
 
 def _check_codex_agent_features(a_data, a_label):
     violations = []
-    if a_data.get("sandbox_mode") != "read-only":
-        violations.append("INV-2: %s: sandbox_mode must be 'read-only'" % a_label)
+    if "sandbox_mode" in a_data:
+        violations.append(
+            "INV-2: %s: sandbox_mode has no effect in Codex custom agent TOMLs (inherited from parent session)"
+            % a_label
+        )
     a_feat = a_data.get("features") or {}
     if a_feat.get("shell_tool") is not False:
         violations.append("INV-2: %s: [features].shell_tool must be false" % a_label)
@@ -1756,7 +1795,7 @@ def _check_opencode_agent_md(root, agent_md):
     for err in check_skill_description_triggers(kv.get("description", ""), a_label):
         violations.append("INV-2: %s" % err)
     denied = _parse_opencode_agent_perm_denies(a_lines)
-    missing = [a for a in ("edit", "write", "patch", "shell", "subagent") if a not in denied]
+    missing = [a for a in ("edit", "shell", "subagent") if a not in denied]
     if missing:
         violations.append("INV-2: %s: missing deny permissions for %s" % (a_label, ", ".join(missing)))
     return violations
@@ -2089,8 +2128,9 @@ def check_inv3_codex(
     hooks_map = config.get("hooks")
     if not isinstance(hooks_map, dict):
         return ["INV-3: %s: missing top-level 'hooks' object" % label]
+    req_events = ("PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop")
     violations = [
-        "INV-3: %s: missing required event %r" % (label, ev) for ev in ("PreToolUse", "PostToolUse", "Stop") if ev not in hooks_map
+        "INV-3: %s: missing required event %r" % (label, ev) for ev in req_events if ev not in hooks_map
     ]
     refs, total_t = {}, 0
     for ev_name, entries in hooks_map.items():

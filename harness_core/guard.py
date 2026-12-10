@@ -99,12 +99,14 @@ _INLINE_SECRET_PAT = (
     r"\bGOCSPX-[A-Za-z0-9_-]{20,}|\bfc-[a-f0-9]{32}\b|\btvly-[A-Za-z0-9_-]{20,}|"
     r"\bxox[baprs]-[0-9A-Za-z-]{15,})"
 )
-_PS_REF_PAT = r"(?i)\b(?:powershell|pwsh)(?:\.exe)?\b"
+_PS_BIN_NAMES = frozenset({"powershell", "pwsh"})
+_PS_ATTACHED_CMD_PAT = r"(?i)^(-c(?:o|om|omm|omma|omman|ommand)?)(?:([:=])|(?=[\"']))"
+_PS_ATTACHED_FILE_PAT = r"(?i)^-f(?:i|il|ile)?(?:[:=]|(?=[\"']))"
 _ENC_LONG_FLAG_PAT = (
     r"(?i)(?:^|\s)-enc(?:o|od|ode|oded|odedc|odedco|odedcom|odedcomm|odedcomma|odedcomman|odedcommand)?"
-    r"(?:\s+|=)([\"']?)([A-Za-z0-9+/=]{12,})\1"
+    r"(?:\s+|=|:)([\"']?)([A-Za-z0-9+/=]{4,})\1"
 )
-_ENC_SHORT_FLAG_PAT = r"(?i)(?:^|\s)-en?(?:\s+|=)([\"']?)([A-Za-z0-9+/=]{12,})\1"
+_ENC_SHORT_FLAG_PAT = r"(?i)(?:^|\s)-(?:ec|en?)(?:\s+|=|:)([\"']?)([A-Za-z0-9+/=]{4,})\1"
 _SHELL_TAMPER_OP_PAT = (
     r"(?i)(?:>>?|Out-File|Set-Content|Add-Content|Copy-Item|Move-Item|Remove-Item|"
     r"\b(?:cp|mv|rm|del|tee)\b|WriteAllText|WriteAllLines|AppendAllText|sed\s+-i)"
@@ -176,6 +178,28 @@ _FULL_WRITE_TOOLS = frozenset({"Write", "write_file", "write_to_file", "write"})
 _SECTION_HEADER_PAT = r"\A(?:[ \t]*(?:#[^\r\n]*)?\r?\n)*[ \t]*\["
 _PROTECTED_PUSH_REF_PAT = r"(?:^|[:/])(?:main|master)$"
 _DECISION_RANK = {"allow": 0, "force_ask": 1, "deny": 2}
+_BIDI_CTRL_PAT = r"[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]"
+_ANSI_ESC_PAT = r"(?:\x1b[\[\]]|\x9b|\x9d)"
+_SHELL_URL_PAT = r"(?i)\b(?:https?|ftps?|ssh)://[^\s\"'<>`|;(){}]+"
+_GREP_ONLY_CMDS = frozenset({"grep", "egrep", "fgrep", "rg", "findstr", "select-string"})
+_DOWNLOAD_CMDS = frozenset({
+    "curl", "wget", "irm", "iwr", "invoke-webrequest", "invoke-restmethod",
+    "aria2c", "bitsadmin", "fetch",
+})
+_DOWNLOAD_VAL_FLAGS = frozenset({
+    "-o", "--output", "-outfile", "-h", "--header", "-d", "--data",
+    "--data-raw", "--data-binary", "--data-urlencode", "-a", "--user-agent",
+    "-u", "--user", "-b", "--cookie", "-c", "--cookie-jar", "-e", "--referer",
+    "-f", "--form", "-x", "--request", "-method", "-body", "-contenttype", "-headers",
+})
+_PIPE_SINK_SHELL_CMDS = frozenset({
+    "sh", "bash", "zsh", "dash", "ksh", "ash", "fish", "csh", "tcsh",
+    "pwsh", "powershell", "cmd", "iex", "invoke-expression", "eval", "source",
+})
+_KNOWN_HOST_TLDS = frozenset({
+    "com", "org", "net", "io", "sh", "dev", "app", "co", "ai", "xyz",
+    "ru", "cn", "de", "uk", "me", "info", "biz", "gg", "to", "cc",
+})
 
 
 def _is_deny(hit: tuple[str, str, str] | None) -> bool:
@@ -1644,15 +1668,15 @@ def _is_bs_escape(cmd: str, i: int, quote: str | None, allow_bs: bool) -> bool:
     return allow_bs and quote == '"' and cmd[i] == "\\" and i + 1 < len(cmd)
 
 
-def _split_pass(cmd: str, allow_bs: bool) -> tuple[list[str], bool]:
-    """Split cmd on top-level separators outside quotes/parens; return (segs, balanced)."""
+def _split_with_sep(cmd: str, sep_fn, allow_bs: bool) -> tuple[list[str], bool]:
+    """Split cmd on separator widths from sep_fn outside quotes/parens; return (segs, balanced)."""
     segs: list[str] = []
     start, i, n, quote, depth = 0, 0, len(cmd), None, 0
     while i < n:
         if _is_bs_escape(cmd, i, quote, allow_bs):
             i += 2
             continue
-        sep = _sep_len_at(cmd, i) if (quote is None and depth == 0) else 0
+        sep = sep_fn(cmd, i) if (quote is None and depth == 0) else 0
         if sep:
             segs.append(cmd[start:i])
             i += sep
@@ -1664,6 +1688,30 @@ def _split_pass(cmd: str, allow_bs: bool) -> tuple[list[str], bool]:
     return segs, (quote is None and depth == 0)
 
 
+def _split_pass(cmd: str, allow_bs: bool) -> tuple[list[str], bool]:
+    """Split cmd on top-level separators outside quotes/parens; return (segs, balanced)."""
+    return _split_with_sep(cmd, _sep_len_at, allow_bs)
+
+
+def _stmt_sep_len(cmd: str, i: int) -> int:
+    """Return statement separator width (without splitting single | / |& pipes) at cmd[i]."""
+    ch = cmd[i]
+    nxt = cmd[i + 1] if i + 1 < len(cmd) else ""
+    if ch == "|" and nxt != "|":
+        return 0
+    return _sep_len_at(cmd, i)
+
+
+def _pipe_sep_len(cmd: str, i: int) -> int:
+    """Return pipe separator width (| or |&, never ||) at cmd[i], or 0."""
+    if cmd[i] != "|":
+        return 0
+    nxt = cmd[i + 1] if i + 1 < len(cmd) else ""
+    if nxt == "|":
+        return 0
+    return 2 if nxt == "&" else 1
+
+
 def _merge_unique_segs(primary: list[str], secondary: list[str]) -> list[str]:
     merged = list(primary)
     for seg in secondary:
@@ -1672,16 +1720,21 @@ def _merge_unique_segs(primary: list[str], secondary: list[str]) -> list[str]:
     return [s for s in merged if s.strip()]
 
 
-def _split_shell_segments(cmd: str) -> list[str]:
-    """Quote-aware shell segment splitter retaining literal-backslash splits against \\" desync."""
-    segs_no_bs, bal_no_bs = _split_pass(cmd, allow_bs=False)
+def _split_by_sep_robust(text: str, sep_fn, fallback_pat: str) -> list[str]:
+    """Quote-aware separator splitter with backslash-desync and regex fallback."""
+    segs_no_bs, bal_no_bs = _split_with_sep(text, sep_fn, allow_bs=False)
     if bal_no_bs:
         return [s for s in segs_no_bs if s.strip()]
-    if '\\"' in cmd:
-        segs_bs, bal_bs = _split_pass(cmd, allow_bs=True)
+    if '\\"' in text:
+        segs_bs, bal_bs = _split_with_sep(text, sep_fn, allow_bs=True)
         if bal_bs:
             return _merge_unique_segs(segs_bs, segs_no_bs)
-    return [s for s in re.split(r"(?:\r?\n|&&|\|\||[;|&])", cmd) if s.strip()]
+    return [s for s in re.split(fallback_pat, text) if s.strip()]
+
+
+def _split_shell_segments(cmd: str) -> list[str]:
+    """Quote-aware shell segment splitter retaining literal-backslash splits against \\" desync."""
+    return _split_by_sep_robust(cmd, _sep_len_at, r"(?:\r?\n|&&|\|\||[;|&])")
 
 
 def _read_quoted_step(
@@ -2245,6 +2298,144 @@ def _match_shell_rules(
     return best
 
 
+def _check_bidi_and_ansi(cmd: str) -> tuple[str, str, str] | None:
+    """Deny Unicode bidi control chars and hidden ANSI/CSI/OSC escapes in commands."""
+    if not cmd.isascii() and _rx_search(_BIDI_CTRL_PAT, cmd):
+        return (
+            "deny",
+            "unicode-bidi-spoofing",
+            "Blocked Unicode bidirectional control character in shell command",
+        )
+    if _has_any(cmd, ("\x1b", "\x9b", "\x9d")) and _rx_search(_ANSI_ESC_PAT, cmd):
+        return (
+            "deny",
+            "ansi-escape-obfuscation",
+            "Blocked hidden ANSI/CSI/OSC terminal escape sequence in shell command",
+        )
+    return None
+
+
+def _extract_url_host(raw_url: str) -> str:
+    """Extract normalized URL hostname from raw_url without DNS or network calls."""
+    from urllib.parse import unquote, urlsplit
+
+    cleaned = raw_url.strip().rstrip(",.;:!?)]}")
+    try:
+        host = urlsplit(cleaned).hostname or ""
+    except ValueError:
+        after_scheme = cleaned.split("://", 1)[-1]
+        authority = after_scheme.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+        host = authority.rsplit("@", 1)[-1].split(":", 1)[0]
+    host = host.lower().rstrip(".")
+    if "%" in host and ":" not in host:
+        return unquote(host).lower()
+    return host
+
+
+def _host_script_set(host: str) -> set[str]:
+    """Return distinct Unicode script families (e.g. LATIN, CYRILLIC, GREEK) in host."""
+    import unicodedata
+
+    scripts: set[str] = set()
+    for ch in host:
+        if ch.isalpha():
+            first_word = unicodedata.name(ch, "").split(" ", 1)[0]
+            if first_word:
+                scripts.add(first_word)
+    return scripts
+
+
+def _classify_suspicious_host(host: str) -> str | None:
+    """Return lookalike description if host uses punycode (xn--), non-ASCII, or mixed scripts."""
+    if not host:
+        return None
+    if any(label.startswith("xn--") for label in host.split(".")):
+        return f"punycode (xn--) URL hostname: {host}"
+    if host.isascii():
+        return None
+    scripts = _host_script_set(host)
+    if len(scripts) > 1:
+        return f"mixed-script lookalike URL hostname ({', '.join(sorted(scripts))}): {host}"
+    return f"non-ASCII lookalike URL hostname: {host}"
+
+
+def _stage_cmd_and_args(tokens: list[tuple[str, str, bool]]) -> tuple[str, list[tuple[str, str, bool]]]:
+    """Skip prefixes/wrappers and return (lowercase_command_basename, remaining_tokens)."""
+    idx = _skip_cmd_prefixes(tokens)
+    if idx >= len(tokens):
+        return "", []
+    return _cmd_basename(tokens[idx][1]), tokens[idx + 1 :]
+
+
+def _is_grep_only_tokens(tokens: list[tuple[str, str, bool]]) -> bool:
+    """Return True if command is a search utility (grep/rg/findstr/git grep)."""
+    idx = _skip_cmd_prefixes(tokens)
+    if idx >= len(tokens):
+        return False
+    cmd_name = _cmd_basename(tokens[idx][1])
+    if cmd_name in _GREP_ONLY_CMDS:
+        return True
+    if cmd_name == "git":
+        subcmd, _ = _parse_git_invocation(tokens, idx)
+        return subcmd == "grep"
+    return False
+
+
+def _is_non_host_arg(val: str) -> bool:
+    return not val or "://" in val or "\\" in val or val[0] in "-/~.><" or val[1:2] == ":"
+
+
+def _bare_host_from_arg(val: str) -> str:
+    """Extract candidate bare hostname from schemeless download target arg, or ''."""
+    if _is_non_host_arg(val):
+        return ""
+    host = val.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].split(":", 1)[0].lower().rstrip(".")
+    if "." not in host:
+        return ""
+    if "/" in val or ".xn--" in "." + host:
+        return host
+    return host if host.rsplit(".", 1)[-1] in _KNOWN_HOST_TLDS else ""
+
+
+def _iter_download_bare_hosts(tokens: list[tuple[str, str, bool]]) -> list[str]:
+    """Extract candidate bare hostnames from curl/wget/iwr/irm positional arguments."""
+    cmd_name, args = _stage_cmd_and_args(tokens)
+    if cmd_name not in _DOWNLOAD_CMDS:
+        return []
+    hosts: list[str] = []
+    skip_next = False
+    for _, val, _ in args:
+        if skip_next:
+            skip_next = False
+            continue
+        low = val.lower()
+        if low in _DOWNLOAD_VAL_FLAGS or low.endswith((">", "<")):
+            skip_next = True
+            continue
+        host = _bare_host_from_arg(val)
+        if host:
+            hosts.append(host)
+    return hosts
+
+
+def _check_shell_homograph_urls(
+    check_seg: str, tokens: list[tuple[str, str, bool]]
+) -> tuple[str, str, str] | None:
+    """Deny non-ASCII, mixed-script, or punycode (xn--) URL hostnames in shell segments."""
+    if _is_grep_only_tokens(tokens):
+        return None
+    hosts: list[str] = []
+    if "://" in check_seg:
+        hosts.extend(_extract_url_host(m.group(0)) for m in _rx(_SHELL_URL_PAT).finditer(check_seg))
+    if not check_seg.isascii() or "xn--" in check_seg.lower():
+        hosts.extend(_iter_download_bare_hosts(tokens))
+    for host in hosts:
+        desc = _classify_suspicious_host(host)
+        if desc:
+            return ("deny", "homograph-url-hostname", f"Blocked {desc}")
+    return None
+
+
 def _check_shell_destructive_patterns(
     seg: str, tokens: list[tuple[str, str, bool]] | None = None
 ) -> tuple[str, str, str] | None:
@@ -2254,6 +2445,9 @@ def _check_shell_destructive_patterns(
         return best
     toks = _tokenize_segment(seg) if tokens is None else tokens
     check_seg = _mask_git_msg_literals(seg, toks)
+    best = _merge_hit(best, _check_shell_homograph_urls(check_seg, toks))
+    if _is_deny(best):
+        return best
     best = _merge_hit(best, _check_rm_force(check_seg))
     if _is_deny(best):
         return best
@@ -2269,20 +2463,71 @@ def _enc_command_deny(cmd: str) -> tuple[str, str, str]:
     return ("deny", "obfuscated-encoded-command", f"Blocked -EncodedCommand payload ({preview})")
 
 
+def _ps_attached_cmd_tail(raw: str, val: str) -> str | None:
+    """Return inner command text attached to -c/-Command via quotes or ':'/'=', or None."""
+    m = _rx(_PS_ATTACHED_CMD_PAT).match(raw)
+    if m is None:
+        return None
+    offset = len(m.group(1)) + (1 if m.group(2) else 0)
+    return val[offset:]
+
+
+def _is_ps_file_flag(raw: str, val: str) -> bool:
+    low = val.lower()
+    if len(low) >= 2 and "-file".startswith(low):
+        return True
+    return _rx(_PS_ATTACHED_FILE_PAT).match(raw) is not None
+
+
+def _is_ps_tail_boundary(raw: str, val: str) -> bool:
+    """Return True if token starts PowerShell -Command/-c or -File/-f payload arguments."""
+    return _is_ps_cmd_flag(val) or _ps_attached_cmd_tail(raw, val) is not None or _is_ps_file_flag(raw, val)
+
+
+def _match_ps_short_enc_at(tokens: list[tuple[str, str, bool]], j: int) -> str | None:
+    """Match top-level PowerShell -e/-en/-ec flag+payload at tokens[j] via _ENC_SHORT_FLAG_PAT."""
+    val = tokens[j][1]
+    if not val.lower().startswith("-e"):
+        return None
+    pat = _rx(_ENC_SHORT_FLAG_PAT)
+    if pat.match(val):
+        return val
+    if j + 1 < len(tokens):
+        pair = f"{val} {tokens[j + 1][1]}"
+        if pat.match(pair):
+            return pair
+    return None
+
+
+def _find_ps_short_encoded_tok(tokens: list[tuple[str, str, bool]]) -> str | None:
+    """Return matched top-level PowerShell -e/-en/-ec flag before -Command/-File, or None."""
+    idx = _skip_cmd_prefixes(tokens)
+    if idx >= len(tokens) or _cmd_basename(tokens[idx][1]) not in _PS_BIN_NAMES:
+        return None
+    for j in range(idx + 1, len(tokens)):
+        raw, val, _ = tokens[j]
+        if _is_ps_tail_boundary(raw, val):
+            return None
+        hit = _match_ps_short_enc_at(tokens, j)
+        if hit is not None:
+            return hit
+    return None
+
+
 def _check_encoded_flag_seg(
     raw_seg: str, eval_seg: str, tokens: list[tuple[str, str, bool]]
 ) -> tuple[str, str, str] | None:
-    """Enforce -EncodedCommand/-enc/-e rules; scope short -e/-en to non-search PowerShell segments."""
+    """Enforce -EncodedCommand/-enc/-e rules; scope short -e/-en/-ec to top-level PowerShell flags."""
     if "-e" not in raw_seg.lower() and "-e" not in eval_seg.lower():
         return None
     if _is_search_only_tokens(tokens):
         return None
-    has_ps = bool(_rx_search(_PS_REF_PAT, eval_seg + " " + raw_seg))
     for candidate in (eval_seg, raw_seg):
         if _rx_search(_ENC_LONG_FLAG_PAT, candidate):
             return _enc_command_deny(candidate)
-        if has_ps and _rx_search(_ENC_SHORT_FLAG_PAT, candidate):
-            return _enc_command_deny(candidate)
+    short_hit = _find_ps_short_encoded_tok(tokens)
+    if short_hit is not None:
+        return _enc_command_deny(short_hit)
     return None
 
 
@@ -2399,7 +2644,7 @@ def _tail_cmd_str(tokens: list[tuple[str, str, bool]], arg_start: int) -> str:
 def _match_shell_c_flag(cmd_name: str, val: str, tokens: list[tuple[str, str, bool]], next_idx: int) -> str | None:
     if cmd_name in ("bash", "sh", "zsh") and _is_posix_c_flag(val):
         return tokens[next_idx][1]
-    if cmd_name in ("powershell", "pwsh") and _is_ps_cmd_flag(val):
+    if cmd_name in _PS_BIN_NAMES and _is_ps_cmd_flag(val):
         return _tail_cmd_str(tokens, next_idx)
     if cmd_name == "cmd" and val.lower() in ("/c", "/k"):
         return _tail_cmd_str(tokens, next_idx)
@@ -2421,9 +2666,9 @@ def _match_attached_c_flag(
             return _join_attached_tail(val[raw.index("c") + 1 :], tokens, next_idx)
         m = re.match(r"^-c(.+)$", val)
         return _join_attached_tail(m.group(1), tokens, next_idx) if m else None
-    if cmd_name in ("powershell", "pwsh"):
-        m = re.match(r"(?i)^(-c(?:o|om|omm|omma|omman|ommand)?)(?=[\"']).+$", raw)
-        return _join_attached_tail(val[len(m.group(1)) :], tokens, next_idx) if m else None
+    if cmd_name in _PS_BIN_NAMES:
+        tail = _ps_attached_cmd_tail(raw, val)
+        return _join_attached_tail(tail, tokens, next_idx) if tail is not None else None
     if cmd_name == "cmd":
         m = re.match(r"(?i)^/(?:c|k)(.+)$", val)
         return _join_attached_tail(m.group(1), tokens, next_idx) if m else None
@@ -2548,6 +2793,126 @@ def _enqueue_inners(inners: list[str], queue: list[str], seen: set[str]) -> bool
     return True
 
 
+def _has_b64_decode_flag(args: list[tuple[str, str, bool]]) -> bool:
+    """Return True if args contain -d, -D, --decode, or short flag cluster with d/D."""
+    for _, val, _ in args:
+        if val == "--":
+            break
+        if val == "--decode":
+            return True
+        if val.startswith("-") and not val.startswith("--") and "d" in val[1:].lower():
+            return True
+    return False
+
+
+def _is_xxd_revert_flag(val: str) -> bool:
+    return val in ("-r", "--revert") or (val.startswith("-") and not val.startswith("--") and "r" in val[1:])
+
+
+def _is_openssl_or_xxd_decode(cmd_name: str, args: list[tuple[str, str, bool]]) -> bool:
+    """Return True for decoding invocations of openssl (base64/enc -d) or xxd (-r/--revert)."""
+    if cmd_name == "xxd":
+        return any(_is_xxd_revert_flag(v) for _, v, _ in args)
+    if cmd_name == "openssl" and any(v in ("base64", "enc") for _, v, _ in args[:2]):
+        return _has_b64_decode_flag(args)
+    return False
+
+
+def _is_decode_stage(eval_stage: str, tokens: list[tuple[str, str, bool]]) -> bool:
+    """Return True if a pipeline stage decodes base64/hex payloads."""
+    low = eval_stage.lower()
+    if "frombase64string" in low:
+        return True
+    cmd_name, args = _stage_cmd_and_args(tokens)
+    if cmd_name in ("base64", "gbase64"):
+        return _has_b64_decode_flag(args)
+    if _is_openssl_or_xxd_decode(cmd_name, args):
+        return True
+    return cmd_name.startswith("python") and ("b64decode" in low or ("base64" in low and "-d" in low))
+
+
+def _has_pipe_source_in_str(text: str) -> bool:
+    """Return True if nested command text contains a download or decode stage."""
+    for sub in _split_shell_segments(text):
+        _, _, eval_sub = _deobfuscate_shell(sub)
+        toks = _tokenize_segment(eval_sub)
+        cmd_name, _ = _stage_cmd_and_args(toks)
+        if cmd_name in _DOWNLOAD_CMDS or _is_decode_stage(eval_sub, toks):
+            return True
+    return False
+
+
+def _is_pipe_source_stage(eval_stage: str, tokens: list[tuple[str, str, bool]]) -> bool:
+    """Return True if stage downloads or decodes executable content."""
+    cmd_name, _ = _stage_cmd_and_args(tokens)
+    if cmd_name in _DOWNLOAD_CMDS or _is_decode_stage(eval_stage, tokens):
+        return True
+    if _has_any(eval_stage, ("$(", "<(", "`")) or eval_stage.lstrip().startswith("("):
+        return any(_has_pipe_source_in_str(inner) for inner in _scan_subst_and_backticks(eval_stage))
+    return False
+
+
+def _is_shell_sink(tokens: list[tuple[str, str, bool]]) -> bool:
+    """Return True if stage command is a shell interpreter or dynamic evaluator."""
+    idx = _skip_cmd_prefixes(tokens)
+    if idx >= len(tokens):
+        return False
+    raw_val = tokens[idx][1]
+    return raw_val == "." or _cmd_basename(raw_val) in _PIPE_SINK_SHELL_CMDS
+
+
+def _is_plain_search_stage(tokens: list[tuple[str, str, bool]]) -> bool:
+    return bool(tokens) and tokens[0][1] != "(" and _is_search_only_tokens(tokens)
+
+
+def _check_subst_to_shell(
+    raw_stage: str, eval_stage: str, tokens: list[tuple[str, str, bool]]
+) -> tuple[str, str, str] | None:
+    """Deny shell sinks executing process/command substitutions of download or decode commands."""
+    if not _is_shell_sink(tokens) or not _has_any(eval_stage, ("$(", "<(", "`", "(")):
+        return None
+    cands = _scan_subst_and_backticks(eval_stage)
+    if raw_stage != eval_stage:
+        cands.extend(_scan_subst_and_backticks(raw_stage))
+    for cand in cands:
+        if _has_pipe_source_in_str(cand):
+            return (
+                "deny",
+                "pipe-to-shell-execution",
+                "Blocked download/decode substitution executed via shell",
+            )
+    return None
+
+
+def _check_one_pipeline(stmt: str) -> tuple[str, str, str] | None:
+    """Check one statement for download/decode pipeline or substitution execution into a shell sink."""
+    stages = _split_by_sep_robust(stmt, _pipe_sep_len, r"(?<!\|)\|(?!\|)")
+    saw_source = False
+    for raw_stage in stages:
+        _, _, eval_stage = _deobfuscate_shell(raw_stage)
+        tokens = _tokenize_segment(eval_stage)
+        if _is_plain_search_stage(tokens):
+            continue
+        subst_hit = _check_subst_to_shell(raw_stage, eval_stage, tokens)
+        if subst_hit is not None:
+            return subst_hit
+        if saw_source and _is_shell_sink(tokens):
+            return ("deny", "pipe-to-shell-execution", "Blocked piped download/decode execution into shell")
+        saw_source = saw_source or _is_pipe_source_stage(eval_stage, tokens)
+    return None
+
+
+def _check_cmd_pipelines(cmd: str) -> tuple[str, str, str] | None:
+    """Split shell command into statements and check pipelines for download/decode-to-shell execution."""
+    if not _has_any(cmd, ("|", "$(", "<(", "`", "(")):
+        return None
+    for stmt in _split_by_sep_robust(cmd, _stmt_sep_len, r"(?:\r?\n|&&|\|\||[;&])"):
+        hit = _check_one_pipeline(stmt)
+        if hit is not None:
+            return hit
+    return None
+
+
 def _check_python_shell_rules(cmd: str, is_tainted: bool) -> tuple[str, str, str] | None:
     """Run quote-aware shell segmentation, recursive inner extraction, de-obfuscation, and rule checks."""
     queue: list[str] = [cmd]
@@ -2555,6 +2920,9 @@ def _check_python_shell_rules(cmd: str, is_tainted: bool) -> tuple[str, str, str
     best: tuple[str, str, str] | None = None
     while queue:
         cur_cmd = queue.pop(0)
+        obf_hit = _check_bidi_and_ansi(cur_cmd) or _check_cmd_pipelines(cur_cmd)
+        if _is_deny(obf_hit):
+            return obf_hit
         for raw_seg in _split_shell_segments(cur_cmd):
             hit, inners = _eval_one_segment(raw_seg, is_tainted)
             best = _merge_hit(best, hit)

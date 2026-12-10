@@ -19,7 +19,7 @@ verify = [
     "crosshair-tool>=0.0.113",
 ]
 lint = [
-    "ruff==0.15.14",
+    "ruff==0.17.6",
     "deptry>=0.23",
     "vulture>=2.14",
 ]

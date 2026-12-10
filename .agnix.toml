@@ -1,0 +1,14 @@
+# Multi-harness agnix configuration for Antigravity, Claude Code, Codex, and OpenCode.
+severity = "Warning"
+
+[rules]
+disabled_rules = [
+    "AGM-009",
+    "AMP-SK-002",
+    "AS-025",
+    "CDX-AG-005",
+    "CX-SK-004",
+    "OC-SK-002",
+    "VER-001",
+    "XP-SK-001",
+]

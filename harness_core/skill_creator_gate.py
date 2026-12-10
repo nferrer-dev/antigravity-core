@@ -13,6 +13,7 @@ from typing import Any
 
 _FM_KV_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*):(?:\s+(.*))?$")
 _BLOCK_SCALAR_VALS = frozenset({"|", "|-", "|+", ">", ">-", ">+"})
+FRONTMATTER_MAX_BYTES = 65536
 _ALLOWED_FM_KEYS = frozenset(
     {"name", "description", "disable-slash-command", "metadata", "compatibility", "license", "allowed-tools"}
 )
@@ -130,7 +131,14 @@ def _parse_frontmatter_lines(
     close_idx = _find_fence_end(lines)
     if close_idx < 0:
         return {}, [f"{label}: missing closing frontmatter fence"]
-    return _parse_kv_pairs(lines[1:close_idx], label)
+    fm_bytes = len("\n".join(lines[: close_idx + 1]).encode("utf-8"))
+    mapping, errs = _parse_kv_pairs(lines[1:close_idx], label)
+    if fm_bytes > FRONTMATTER_MAX_BYTES:
+        errs.insert(
+            0,
+            f"{label}: frontmatter size {fm_bytes} bytes exceeds {FRONTMATTER_MAX_BYTES}-byte (64 KB) cap",
+        )
+    return mapping, errs
 
 
 def _has_trigger_clauses(low_desc: str) -> bool:

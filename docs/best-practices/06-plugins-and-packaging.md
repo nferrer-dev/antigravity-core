@@ -27,7 +27,7 @@ In Google Antigravity, plugin components (`rules/AGENTS.md`, `skills/*/SKILL.md`
 directory convention** relative to the plugin root. Both
 [`validate_tree.py`](../../.agents/tests/validate_tree.py) (`check_inv2_json_and_paths`,
 lines `245` to `247`, delegating to [`validate_core.py`](../../harness_core/validate_core.py)
-`ALLOWED_PLUGIN_FIELDS` lines `47` to `56` and `check_plugin_manifest` lines `1349` to `1366`) and
+`ALLOWED_PLUGIN_FIELDS` lines `50` to `59` and `check_plugin_manifest` lines `1368` to `1385`) and
 [`package_plugin.py`](../../.agents/scripts/package_plugin.py) (lines `22` to `31`)
 enforce the exact **8-key `ALLOWED_PLUGIN_FIELDS` whitelist**:
 
@@ -75,6 +75,13 @@ hook **twice**.
    [`validate_tree.py`](../../.agents/tests/validate_tree.py) runs first (`CHECKS[0]`)
    to verify that any NTFS junction or symlink inside `.agents/` resolves to its
    expected canonical target without escaping the workspace root.
+4. **Codex `0.174.0` Agent Plugins (`.codex-plugin/plugin.json`) vs. Antigravity**:
+   Codex `0.174.0` reads plugin manifests from `.codex-plugin/plugin.json` with
+   lifecycle hooks in `hooks/hooks.json` or `plugin.json#hooks`. Because
+   [`package_plugin.py`](../../.agents/scripts/package_plugin.py) packages
+   standalone Antigravity bundles only, Codex workspace and global hooks remain
+   managed through [`.codex/hooks.json`](../../.codex/hooks.json) and
+   [`sync_global_config.py`](../../.agents/scripts/sync_global_config.py).
 
 ---
 

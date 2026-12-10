@@ -24,13 +24,24 @@
         ]
       }
     ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -S ./.codex/hooks/turn_style_hook.py --harness codex",
+            "timeout": 2
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [
           {
             "type": "command",
             "command": "python -S ./.codex/hooks/telemetry_append.py --harness codex",
-            "timeout": 3
+            "timeout": 2
           }
         ]
       }
@@ -41,7 +52,7 @@
           {
             "type": "command",
             "command": "python -S ./.codex/hooks/telemetry_append.py --harness codex",
-            "timeout": 3
+            "timeout": 2
           }
         ]
       }

@@ -1,7 +1,6 @@
 # Top-level custom subagent fields MUST precede [features].
 name = "stage3-design-reviewer"
 description = "Read-only Stage 3 design-validate committee subagent for auditing implementation_plan.md and architecture artifacts. Use when invoking Idea Skeptic, System Architect, Requirements Engineer, or Scope Reviewer personas. Do not use for code generation or shell execution."
-sandbox_mode = "read-only"
 developer_instructions = """
 # Stage 3 Design-Validate Committee Subagent
 

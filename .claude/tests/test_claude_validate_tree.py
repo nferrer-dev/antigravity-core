@@ -94,6 +94,36 @@ class PureParsers(unittest.TestCase):
         self.assertTrue(self.fm_violations(bad))
         self.assertEqual(self.fm_violations(ok), [])
 
+    def test_frontmatter_64kb_skill_and_agent_boundary(self):
+        hdr = b"---\nname: a\ndescription: d\nmetadata:\n  pad: "
+        ftr = b"\n---\nbody\n"
+        close_len = len(hdr) + (65536 - len(hdr) - len(b"\n---")) + len(b"\n---")
+        self.assertEqual(close_len, 65536)
+        pad_len = 65536 - len(hdr) - len(b"\n---")
+        at_limit = hdr + (b"a" * pad_len) + ftr
+        over_limit = hdr + (b"a" * (pad_len + 1)) + ftr
+        self.assertEqual(self.fm_violations(at_limit), [])
+        over_errs = self.fm_violations(over_limit)
+        self.assertTrue(any("65536" in e for e in over_errs), over_errs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            ag_hdr = (
+                b"---\n"
+                b"name: test-agent\n"
+                b"description: Audits code. Use when reviewing. Do not use for edits.\n"
+                b"tools: Read\n"
+                b"note: "
+            )
+            ag_pad = 65536 - len(ag_hdr) - len(b"\n---")
+            ag_ok = td / "test-agent.md"
+            ag_ok.write_bytes(ag_hdr + (b"x" * ag_pad) + b"\n---\n# Agent\n")
+            self.assertEqual(vt._vc._check_claude_agent_md(td, ag_ok, vt.FM_LINE_RE), [])
+
+            ag_ok.write_bytes(ag_hdr + (b"x" * (ag_pad + 1)) + b"\n---\n# Agent\n")
+            ag_errs = vt._vc._check_claude_agent_md(td, ag_ok, vt.FM_LINE_RE)
+            self.assertTrue(any("65536" in e for e in ag_errs), ag_errs)
+
     TABLE = (
         "## Stage 0-5 Pipeline\n\n"
         "| Stage | Skill | Trigger |\n"

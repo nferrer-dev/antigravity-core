@@ -17,6 +17,7 @@
 > [`.codex/hooks.json`](../../.codex/hooks.json),
 > [`.codex/hooks/ag_guard.py`](../../.codex/hooks/ag_guard.py),
 > [`.codex/hooks/telemetry_append.py`](../../.codex/hooks/telemetry_append.py),
+> [`.codex/hooks/turn_style_hook.py`](../../.codex/hooks/turn_style_hook.py),
 > [`.codex/config.toml`](../../.codex/config.toml),
 > [`.opencode/plugins/antigravity-guard/index.js`](../../.opencode/plugins/antigravity-guard/index.js),
 > [`.opencode/hooks/ag_guard.py`](../../.opencode/hooks/ag_guard.py), and
@@ -183,7 +184,8 @@ Grounded in Wang et al. ([`arXiv:2606.04990`](https://arxiv.org/abs/2606.04990),
 Long sessions dilute rule compliance in user-facing prose even when static
 instructions require plain language. [`harness_core/turn_style.py`](../../harness_core/turn_style.py)
 and its thin `parents[1:3]` shims ([`.agents/hooks/turn_style_hook.py`](../../.agents/hooks/turn_style_hook.py),
-[`.claude/hooks/turn_style_hook.py`](../../.claude/hooks/turn_style_hook.py))
+[`.claude/hooks/turn_style_hook.py`](../../.claude/hooks/turn_style_hook.py), and
+[`.codex/hooks/turn_style_hook.py`](../../.codex/hooks/turn_style_hook.py))
 reinforce a 5-line plain-direct contract once per user turn without altering
 files, code output, or subagent machine tags:
 
@@ -213,16 +215,22 @@ files, code output, or subagent machine tags:
    structural subagent dispatch markers match (while still injecting on human
    questions mentioning repo files such as `rubric_grade_gate` or `Stage 3`),
    and fails open with `{}` on malformed stdin or I/O errors.
-4. **OpenAI Codex (`personality`, `model_verbosity`, & `hooks.json` Compatibility)**:
+4. **OpenAI Codex (`codex-cli 0.174.0` `UserPromptSubmit`, `personality`, & `model_verbosity`)**:
    [`.codex/config.toml`](../../.codex/config.toml) sets root-level
-   `personality = "none"` (replacing deprecated `"pragmatic"`) and
-   `model_verbosity = "low"` before `[features]`, preserved non-destructively
-   via insert-if-absent during [`sync_global_config.py`](../../.agents/scripts/sync_global_config.py)
-   runs. Standalone `codex-cli 0.115.0` does not yet ship `UserPromptSubmit`
-   (unlike newer Codex Desktop `hooks.json` rollouts), so
-   [`.codex/hooks.json`](../../.codex/hooks.json) wires `PreToolUse`,
-   `PostToolUse` (prompt-injection scanning via `ag_guard.py --harness codex --event PostToolUse`, `timeout: 3`),
-   `Stop`, and `SubagentStop`.
+   `personality = "none"` (replacing deprecated `"pragmatic"`),
+   `model_verbosity = "low"` before `[features]`, and `[features] hooks = true`
+   (migrating legacy `codex_hooks` cleanly during [`sync_global_config.py`](../../.agents/scripts/sync_global_config.py)
+   runs while preserving user `personality` and `model_verbosity` choices).
+   `codex-cli 0.174.0` wires `UserPromptSubmit` in
+   [`.codex/hooks.json`](../../.codex/hooks.json) invoking
+   `python -S ./.codex/hooks/turn_style_hook.py --harness codex` (`"timeout": 2`,
+   lowering `Stop` and `SubagentStop` to `2 s` so total hook budget remains
+   `5 + 3 + 2 + 2 + 2 = 14 s <= 15 s`). `turn_style.py` skips subagent turns
+   (`agent_id` / `agent_type` payload fields) and emits `hookSpecificOutput.additionalContext`
+   matching Codex `0.174.0`'s `UserPromptSubmit` schema. Workspace `.codex/hooks.json`
+   hooks require persisted hook trust (or `--dangerously-bypass-hook-trust` for
+   pre-vetted `codex exec` automation), and `--strict-config` rejects unrecognized
+   keys in `config.toml`.
 
 ---
 
@@ -280,8 +288,10 @@ and executed via `promptfoo` in [`.github/workflows/ci.yml`](../../.github/workf
 
 1. **OpenAI Codex Dual-Layer Enforcement ([`.codex/rules/antigravity.rules`](../../.codex/rules/antigravity.rules) + [`.codex/hooks/`](../../.codex/hooks.json))**:
    - **Layer 0 Starlark Execution Policy**: Uses `prefix_rule(..., decision="forbidden")` to deterministically block destructive git, disk, registry, and infrastructure commands (`git push --force`, `git reset --hard`, `git clean -f`, `git commit --no-verify`, `git config` mutations, `Format-Volume`, `diskpart`, `reg delete`, `terraform destroy`, `kubectl delete`, `docker system prune -a`, `mkfs`) at the sandbox runner layer.
-   - **Layer 1 Python `PreToolUse` & `PostToolUse` Hooks**: Enabled via `[features] codex_hooks = true`, `ag_guard.py --harness codex` iterates over all headers in multi-file V4A patches to prevent patch smuggling, enforces all BRC/MAC rules (`exit 2` + `stderr`), and runs on `PostToolUse` (`--event PostToolUse`, enforced by `INV-3`) to scan untrusted tool responses for prompt injection (`exit 2` on block), while `telemetry_append.py --harness codex` writes SHA-256 hash-chained traces with zero bytes on `stdout` and `_already_recorded` deduplication.
+   - **Layer 1 Python `PreToolUse`, `PostToolUse`, & `UserPromptSubmit` Hooks**: Enabled via `[features] hooks = true`, `ag_guard.py --harness codex` iterates over all headers in multi-file V4A patches to prevent patch smuggling, enforces all BRC/MAC rules (`exit 2` + `stderr`), and runs on `PostToolUse` (`--event PostToolUse`, enforced by `INV-3`) to scan untrusted tool responses for prompt injection (`exit 2` on block), `turn_style_hook.py --harness codex` injects the plain-direct contract on `UserPromptSubmit`, and `telemetry_append.py --harness codex` writes SHA-256 hash-chained traces with zero bytes on `stdout` and `_already_recorded` deduplication.
 2. **OpenCode ESM Server Plugin ([`.opencode/plugins/antigravity-guard/index.js`](../../.opencode/plugins/antigravity-guard/index.js))**:
    - Registers idempotently (`Symbol.for("antigravity.guard.registered")`) on `execute.before` and `execute.after`.
    - `execute.before` enforces fail-closed `PreToolUse` checks via `.opencode/hooks/ag_guard.py --harness opencode --event PreToolUse` (blocking camelCase `filePath` `.env` reads/edits and `opencode.json` tampering) and throws whenever `decision !== "allow"`.
    - `execute.after` scans completed tool outputs via `--event PostToolUse`, prepending `[antigravity-guard WARNING — UNTRUSTED TOOL OUTPUT]` on `"block"` and invoking `.opencode/hooks/telemetry_append.py --harness opencode` on `subagent` results.
+3. **Claude Code `v2.1.340–v2.1.341` Security Hardening**:
+   - Enforces the `64 KB` (`65,536`-byte) frontmatter cap in `validate_core.py` and `skill_creator_gate.py`, scopes read permissions for sensitive credential directories via `sandbox.filesystem.allowRead`, requires explicit confirmation for `mv` moves in automated runs, and gates MCP-served `<server>:<skill>` (`server:skill`) commands with `Skill(mcp__server__*)`.

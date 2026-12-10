@@ -145,7 +145,7 @@ class LiveTree(unittest.TestCase):
             "+x = 2\n"
             "*** Update File: .codex/config.toml\n"
             "@@\n"
-            "+codex_hooks = false\n"
+            "+hooks = false\n"
             "*** End Patch\n"
         )
         res_smuggle = self._run_codex_brc_guard(
@@ -1329,6 +1329,75 @@ class LiveTree(unittest.TestCase):
 
     def test_inv10_scans_skill_examples_markdown_security(self):
         vts.check_inv10_scans_examples(self, vt, ".codex")
+
+    def test_codex_0174_hooks_flag_and_turn_style_hook(self):
+        cfg_toml = tomllib.loads((REPO_ROOT / ".codex" / "config.toml").read_text(encoding="utf-8"))
+        self.assertIs(cfg_toml.get("features", {}).get("hooks"), True)
+        self.assertNotIn("codex_hooks", cfg_toml.get("features", {}))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = Path(tmp)
+            shutil.copytree(REPO_ROOT / ".codex", fake_root / ".codex")
+            ag_sk = fake_root / TOKEN_AGENTS_DIR.rstrip("/") / "skills"
+            for sk_dir in (REPO_ROOT / TOKEN_AGENTS_DIR.rstrip("/") / "skills").iterdir():
+                if sk_dir.is_dir():
+                    (ag_sk / sk_dir.name).mkdir(parents=True, exist_ok=True)
+                    (ag_sk / sk_dir.name / "SKILL.md").write_text("---\nname: x\n---\n", encoding="utf-8")
+            legacy_toml = (fake_root / ".codex" / "config.toml").read_text(encoding="utf-8").replace(
+                "hooks = true", "codex_hooks = true"
+            )
+            (fake_root / ".codex" / "config.toml").write_text(legacy_toml, encoding="utf-8")
+            cfg_errs = vt._vc._check_codex_config_toml(fake_root)
+            self.assertTrue(any("[features].hooks" in v for v in cfg_errs), cfg_errs)
+            self.assertTrue(any("legacy [features].codex_hooks" in v for v in cfg_errs), cfg_errs)
+
+        hooks_cfg = json.loads((REPO_ROOT / ".codex" / "hooks.json").read_text(encoding="utf-8"))
+        ups = hooks_cfg.get("hooks", {}).get("UserPromptSubmit", [])
+        self.assertTrue(ups, "Missing UserPromptSubmit in .codex/hooks.json")
+        self.assertIn("turn_style_hook.py --harness codex", ups[0]["hooks"][0]["command"])
+
+        ts_hook = REPO_ROOT / ".codex" / "hooks" / "turn_style_hook.py"
+        self.assertTrue(ts_hook.is_file())
+        res_ok = subprocess.run(
+            [sys.executable, "-S", str(ts_hook), "--harness", "codex"],
+            input=json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": "Summarize tests."}),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+        hso = json.loads(res_ok.stdout).get("hookSpecificOutput", {})
+        self.assertEqual(hso.get("hookEventName"), "UserPromptSubmit")
+        self.assertTrue(hso.get("additionalContext"))
+
+        res_sub = subprocess.run(
+            [sys.executable, "-S", str(ts_hook), "--harness", "codex"],
+            input=json.dumps({"prompt": "Summarize.", "agent_type": "stage4-code-auditor"}),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(res_sub.returncode, 0)
+        self.assertEqual(json.loads(res_sub.stdout), {})
+
+    def test_codex_agents_reject_noop_sandbox_mode(self):
+        for agent_name in ("stage3-design-reviewer.toml", "stage4-code-auditor.toml"):
+            parsed = tomllib.loads(
+                (REPO_ROOT / ".codex" / "agents" / agent_name).read_text(encoding="utf-8")
+            )
+            self.assertNotIn("sandbox_mode", parsed, agent_name)
+            features = parsed.get("features") or {}
+            self.assertIs(features.get("shell_tool"), False, agent_name)
+            self.assertIs(features.get("request_permissions_tool"), False, agent_name)
+
+        bad_errs = vt._vc._check_codex_agent_features(
+            {
+                "sandbox_mode": "read-only",
+                "features": {"shell_tool": False, "request_permissions_tool": False},
+            },
+            "a.toml",
+        )
+        self.assertTrue(any("sandbox_mode" in err for err in bad_errs), bad_errs)
 
 
 class Meta(unittest.TestCase):

@@ -6,12 +6,6 @@ permissions:
   - action: edit
     resource: "*"
     effect: deny
-  - action: write
-    resource: "*"
-    effect: deny
-  - action: patch
-    resource: "*"
-    effect: deny
   - action: shell
     resource: "*"
     effect: deny

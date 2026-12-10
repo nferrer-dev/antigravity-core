@@ -1,4 +1,4 @@
-# Tri-harness trees (.agents/, .claude/, .codex/) are LF-canonical (validator INV-1/INV-6 enforce it).
+# Multi-harness trees (.agents/, .claude/, .codex/, .opencode/) are LF-canonical (validator INV-1/INV-6 enforce it).
 .claude/** text eol=lf
 .agents/** text eol=lf
 .codex/** text eol=lf
@@ -17,3 +17,8 @@ pyproject.toml text eol=lf
 evals/** text eol=lf
 .gitleaks.toml text eol=lf
 .opengrep/** text eol=lf
+.opencode/** text eol=lf
+OPENCODE.md text eol=lf
+AGENTS.md text eol=lf
+.semgrepignore text eol=lf
+.agnix.toml text eol=lf

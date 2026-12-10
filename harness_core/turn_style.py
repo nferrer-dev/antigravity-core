@@ -1,8 +1,8 @@
 """Cross-harness per-turn plain-direct clarity injector.
 
 Pure Python 3.11+ stdlib (`python -S` compatible, zero third-party or argparse
-imports on the hot path for low-latency startup). Supports Antigravity PreInvocation
-and Claude Code UserPromptSubmit lifecycle hooks.
+imports on the hot path for low-latency startup). Supports Antigravity PreInvocation,
+Claude Code UserPromptSubmit, and OpenAI Codex UserPromptSubmit lifecycle hooks.
 """
 import hashlib
 import json
@@ -82,6 +82,13 @@ def _should_skip_text(text: str) -> bool:
     return any(marker in low for marker in _SUBAGENT_MARKERS_LOWER)
 
 
+def _should_skip_payload(payload: dict, user_text: str) -> bool:
+    """Return True for Codex subagent payloads, empty/opted-out text, or subagent prompts."""
+    if _first_nonempty_str(payload, ("agent_id", "agent_type")):
+        return True
+    return _should_skip_text(user_text)
+
+
 def _state_file_path(payload: dict) -> str:
     """Resolve per-conversation state path inside artifact scratch dir or OS tempdir."""
     conv_id = _first_nonempty_str(payload, ("conversationId", "session_id", "thread_id"))
@@ -151,7 +158,7 @@ def _should_inject_antigravity(payload: dict, state: dict, input_hash: str) -> t
 
 def _make_output(harness: str) -> dict:
     """Build harness-specific hook JSON response dict."""
-    if harness == "claude":
+    if harness in ("claude", "codex"):
         return {
             "hookSpecificOutput": {
                 "hookEventName": "UserPromptSubmit",
@@ -178,13 +185,13 @@ def evaluate_payload(payload: object, harness: str = "antigravity") -> dict:
     """Evaluate a parsed hook payload and return stdout JSON dict."""
     if os.environ.get("AG_PLAIN_TURN_STYLE", "").strip() == "0":
         return {}
-    if not isinstance(payload, dict) or harness not in ("antigravity", "claude"):
+    if not isinstance(payload, dict) or harness not in ("antigravity", "claude", "codex"):
         return {}
     user_text = _extract_user_input(payload, harness)
-    if _should_skip_text(user_text):
+    if _should_skip_payload(payload, user_text):
         return {}
-    if harness == "claude":
-        return _make_output("claude")
+    if harness in ("claude", "codex"):
+        return _make_output(harness)
     return _evaluate_antigravity(payload, user_text)
 
 
@@ -312,8 +319,32 @@ def _check_self_kill_switch() -> str | None:
     return None
 
 
+def _check_self_codex() -> str | None:
+    """Verify Codex UserPromptSubmit output and subagent/opt-out skips."""
+    cx_pay = {
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "Summarize status.",
+        "cwd": ".",
+        "session_id": "s1",
+        "turn_id": "t1",
+    }
+    cx_out = evaluate_payload(cx_pay, "codex")
+    hso = cx_out.get("hookSpecificOutput")
+    if not isinstance(hso, dict) or hso.get("hookEventName") != "UserPromptSubmit":
+        return f"invalid Codex UserPromptSubmit output: {cx_out!r}"
+    skips = (
+        {"agent_type": "stage4-code-auditor"},
+        {"prompt": ""},
+        {"prompt": "[NO_PLAIN_TURN_STYLE] x"},
+    )
+    for overrides in skips:
+        if evaluate_payload(dict(cx_pay, **overrides), "codex") != {}:
+            return f"Codex skip failed for {overrides!r}"
+    return None
+
+
 def run_self_test() -> int:
-    """Run hermetic self-test covering Antigravity, Claude, skips, kill switch, and state isolation."""
+    """Run hermetic self-test covering Antigravity, Claude, Codex, skips, kill switch, and state isolation."""
     import tempfile
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -323,6 +354,7 @@ def run_self_test() -> int:
             _check_self_steps_mode(art_dir),
             _check_self_inv_and_hash_modes(art_dir),
             _check_self_skips_and_claude(art_dir),
+            _check_self_codex(),
             _check_self_tempdir_and_io(tmp),
             _check_self_kill_switch(),
         )

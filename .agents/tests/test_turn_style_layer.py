@@ -22,7 +22,10 @@ AG_HOOK_PY = REPO_ROOT / ".agents" / "hooks" / "turn_style_hook.py"
 CL_DIR = REPO_ROOT / ("." + "claude")
 CL_HOOK_PY = CL_DIR / "hooks" / "turn_style_hook.py"
 CL_STYLE_MD = CL_DIR / "output-styles" / "plain-direct.md"
-CX_CFG_TOML = REPO_ROOT / ("." + "codex") / "config.toml"
+CX_DIR = REPO_ROOT / ("." + "codex")
+CX_HOOK_PY = CX_DIR / "hooks" / "turn_style_hook.py"
+CX_HOOKS_JSON = CX_DIR / "hooks.json"
+CX_CFG_TOML = CX_DIR / "config.toml"
 
 RUBRIC_OPEN = "<" + "RUBRIC_SCORE>"
 REJECTION_OPEN = "<" + "REJECTION_EVIDENCE>"
@@ -407,6 +410,53 @@ class TestTurnStyleLayer(unittest.TestCase):
         self.assertNotIn("." + "agents/", style_txt)
         self.assertNotIn("." + "codex/", style_txt)
 
+    def test_codex_user_prompt_submit_hook_shim(self):
+        self.assertTrue(CX_HOOK_PY.is_file(), f"Missing {CX_HOOK_PY}")
+        mod = _load_mod("b4_ts_cx", TURN_STYLE_PY)
+        with tempfile.TemporaryDirectory() as tmp:
+            ok_pay = json.dumps(
+                {
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Explain the diff.",
+                    "cwd": tmp,
+                    "session_id": "s-1",
+                    "turn_id": "t-1",
+                }
+            )
+            res_ok = _run_py_s(CX_HOOK_PY, ("--harness", "codex"), ok_pay, cwd=tmp)
+            self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+            self.assertEqual(
+                json.loads(res_ok.stdout),
+                {
+                    "hookSpecificOutput": {
+                        "hookEventName": "UserPromptSubmit",
+                        "additionalContext": mod.PLAIN_DIRECT_CONTRACT,
+                    }
+                },
+            )
+
+            for skip_pay in (
+                json.dumps({"prompt": ""}),
+                json.dumps({"prompt": "[NO_PLAIN_TURN_STYLE] Skip."}),
+                json.dumps({"prompt": "Summarize.", "agent_type": "stage4-code-auditor"}),
+                json.dumps({"prompt": "Summarize.", "agent_id": "sub-1"}),
+                "{bad json",
+            ):
+                r_skip = _run_py_s(CX_HOOK_PY, ("--harness", "codex"), skip_pay, cwd=tmp)
+                self.assertEqual(r_skip.returncode, 0)
+                self.assertEqual(json.loads(r_skip.stdout), {}, skip_pay)
+
+            env_off = dict(os.environ, AG_PLAIN_TURN_STYLE="0")
+            r_off = _run_py_s(CX_HOOK_PY, ("--harness", "codex"), ok_pay, cwd=tmp, env=env_off)
+            self.assertEqual(json.loads(r_off.stdout), {})
+
+            iso_hooks = Path(tmp) / "iso_cx" / "hooks"
+            iso_hooks.mkdir(parents=True)
+            shutil.copy2(CX_HOOK_PY, iso_hooks / "turn_style_hook.py")
+            r_iso = _run_py_s(iso_hooks / "turn_style_hook.py", ("--harness", "codex"), ok_pay, cwd=tmp)
+            self.assertEqual(r_iso.returncode, 0)
+            self.assertEqual(json.loads(r_iso.stdout), {})
+
     def test_configs_sync_packaging_docs_and_selftest(self):
         ag_hooks = json.loads((REPO_ROOT / ".agents" / "hooks.json").read_text(encoding="utf-8"))
         self.assertIn("plain-direct-turn-style", ag_hooks)
@@ -428,8 +478,15 @@ class TestTurnStyleLayer(unittest.TestCase):
         parsed_cx = tomllib.loads(cx_raw)
         self.assertEqual(parsed_cx.get("personality"), "none")
         self.assertEqual(parsed_cx.get("model_verbosity"), "low")
+        self.assertEqual(parsed_cx.get("features"), {"hooks": True})
         self.assertLess(cx_raw.index("personality"), cx_raw.index("[features]"))
         self.assertLess(cx_raw.index("model_verbosity"), cx_raw.index("[features]"))
+
+        cx_hooks = json.loads(CX_HOOKS_JSON.read_text(encoding="utf-8"))
+        cx_ups = cx_hooks["hooks"]["UserPromptSubmit"]
+        self.assertEqual(cx_ups[0]["hooks"][0]["timeout"], 2)
+        self.assertIn("turn_style_hook.py", cx_ups[0]["hooks"][0]["command"])
+        self.assertIn("--harness codex", cx_ups[0]["hooks"][0]["command"])
 
         # Preserve existing non-default Codex personality/model_verbosity during sync, reject empty strings
         sgc = _load_mod("b4_sgc", REPO_ROOT / ".agents" / "scripts" / "sync_global_config.py")
@@ -466,7 +523,7 @@ class TestTurnStyleLayer(unittest.TestCase):
             fake_cx = tp / "codex"
             fake_cx.mkdir(parents=True)
             (fake_cx / "config.toml").write_text(
-                'personality = "friendly"\nmodel_verbosity = "high"\n',
+                'personality = "friendly"\nmodel_verbosity = "high"\n[features]\ncodex_hooks = true\n',
                 encoding="utf-8",
             )
             errs, msgs = sgc.verify_or_sync_codex(
@@ -476,6 +533,7 @@ class TestTurnStyleLayer(unittest.TestCase):
             custom_cx = tomllib.loads((fake_cx / "config.toml").read_text(encoding="utf-8"))
             self.assertEqual(custom_cx.get("personality"), "friendly")
             self.assertEqual(custom_cx.get("model_verbosity"), "high")
+            self.assertEqual(custom_cx.get("features"), {"hooks": True})
             empty_errs = sgc._check_codex_toml_root_and_features(
                 fake_cx / "config.toml",
                 {
@@ -483,10 +541,21 @@ class TestTurnStyleLayer(unittest.TestCase):
                     "project_doc_max_bytes": 65536,
                     "personality": "",
                     "model_verbosity": "low",
-                    "features": {"codex_hooks": True},
+                    "features": {"hooks": True},
                 },
             )
             self.assertTrue(any("personality" in e for e in empty_errs), empty_errs)
+            legacy_errs = sgc._check_codex_toml_root_and_features(
+                fake_cx / "config.toml",
+                {
+                    "project_doc_fallback_filenames": ["CODEX.md"],
+                    "project_doc_max_bytes": 65536,
+                    "personality": "none",
+                    "model_verbosity": "low",
+                    "features": {"codex_hooks": True},
+                },
+            )
+            self.assertTrue(any("hooks" in e for e in legacy_errs), legacy_errs)
 
             bundle_dir = tp / "bundle"
             b_code, b_msgs = pp.build_plugin_bundle(REPO_ROOT, bundle_dir, enable=True)
@@ -523,7 +592,7 @@ class TestTurnStyleLayer(unittest.TestCase):
             "Plain Direct",
             "personality",
             "model_verbosity",
-            "codex-cli 0.115.0",
+            "codex-cli 0.174.0",
         ):
             self.assertIn(tok, doc03, f"Guide 03 missing {tok!r}")
 

@@ -1635,12 +1635,15 @@ class Wave8ConvergenceTest(unittest.TestCase):
         doc02 = (REPO_ROOT / "docs" / "best-practices" / "02-skills-and-progressive-disclosure.md").read_text(
             encoding="utf-8"
         )
-        self.assertIn("`_validate_skill_fm_fields`\n  lines `386` to `390`", doc02)
+        self.assertIn("`_validate_skill_fm_fields`", doc02)
+        self.assertIn("allow_optional=True", doc02)
+        self.assertIn("FRONTMATTER_MAX_BYTES = 65536", doc02)
         doc06 = (REPO_ROOT / "docs" / "best-practices" / "06-plugins-and-packaging.md").read_text(
             encoding="utf-8"
         )
-        self.assertIn("lines `245` to `247`", doc06)
-        self.assertIn("`check_plugin_manifest` lines `1349` to `1366`", doc06)
+        self.assertIn("`check_inv2_json_and_paths`", doc06)
+        self.assertIn("`ALLOWED_PLUGIN_FIELDS`", doc06)
+        self.assertIn("`check_plugin_manifest`", doc06)
 
 
 class Wave9ConvergenceTest(unittest.TestCase):

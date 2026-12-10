@@ -1,0 +1,18 @@
+# Opengrep 2.1.0+ does not auto-read .gitignore; keep ignored/generated/telemetry paths explicit.
+.git/
+scratch/
+scratch_tdd/
+scratch_rag/
+dist/
+build/
+.venv/
+node_modules/
+__pycache__/
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+evals/
+.agents/telemetry/
+.claude/telemetry/
+.codex/telemetry/
+.opencode/telemetry/

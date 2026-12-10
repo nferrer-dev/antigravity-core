@@ -6,7 +6,7 @@ personality = "none"
 model_verbosity = "low"
 
 [features]
-codex_hooks = true
+hooks = true
 
 [mcp_servers.code-graph-context]
 command = "cgc"

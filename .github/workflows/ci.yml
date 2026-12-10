@@ -32,10 +32,10 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Set up Node 20
+      - name: Set up Node 24
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Set up Java 21 for Quint
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
@@ -84,12 +84,25 @@ jobs:
           fi
 
           if [ "$RUNNER_OS" = "macOS" ]; then
-            brew install opengrep lychee conftest betterleaks osv-scanner syft trivy
+            brew install lychee conftest osv-scanner syft trivy
+            TMP_DL=$(mktemp -d)
+            ARCH=$(uname -m)
+            if [ "$ARCH" = "arm64" ]; then
+              OG_MAC="opengrep_osx_arm64"
+              BL_MAC="*darwin_arm64.tar.gz"
+            else
+              OG_MAC="opengrep_osx_x86"
+              BL_MAC="*darwin_x64.tar.gz"
+            fi
+            gh release download v2.1.0 --repo opengrep/opengrep --pattern "$OG_MAC" --dir "$TMP_DL"
+            install -m 755 "$TMP_DL/$OG_MAC" "$BIN_DIR/opengrep"
+            gh release download v1.10.1 --repo betterleaks/betterleaks --pattern "$BL_MAC" --dir "$TMP_DL"
+            tar -xzf "$TMP_DL"/*betterleaks*.tar.gz -C "$BIN_DIR" betterleaks
           elif [ "$RUNNER_OS" = "Linux" ]; then
             TMP_DL=$(mktemp -d)
-            gh release download --repo opengrep/opengrep --pattern "opengrep_linux_x86" --dir "$TMP_DL"
+            gh release download v2.1.0 --repo opengrep/opengrep --pattern "opengrep_linux_x86" --dir "$TMP_DL"
             install -m 755 "$TMP_DL/opengrep_linux_x86" "$BIN_DIR/opengrep"
-            gh release download --repo betterleaks/betterleaks --pattern "*linux_x64.tar.gz" --dir "$TMP_DL"
+            gh release download v1.10.1 --repo betterleaks/betterleaks --pattern "*linux_x64.tar.gz" --dir "$TMP_DL"
             tar -xzf "$TMP_DL"/*betterleaks*.tar.gz -C "$BIN_DIR" betterleaks
             gh release download --repo lycheeverse/lychee --pattern "*x86_64-unknown-linux-gnu.tar.gz" --dir "$TMP_DL"
             tar -xzf "$TMP_DL"/*lychee*.tar.gz -C "$BIN_DIR" lychee
@@ -103,9 +116,9 @@ jobs:
             tar -xzf "$TMP_DL"/*trivy*.tar.gz -C "$BIN_DIR" trivy
           else
             TMP_DL=$(mktemp -d)
-            gh release download --repo opengrep/opengrep --pattern "opengrep_windows_x86.zip" --dir "$TMP_DL"
+            gh release download v2.1.0 --repo opengrep/opengrep --pattern "opengrep_windows_x86.zip" --dir "$TMP_DL"
             unzip -oq "$TMP_DL/opengrep_windows_x86.zip" -d "$BIN_DIR"
-            gh release download --repo betterleaks/betterleaks --pattern "*windows_x64.zip" --dir "$TMP_DL"
+            gh release download v1.10.1 --repo betterleaks/betterleaks --pattern "*windows_x64.zip" --dir "$TMP_DL"
             unzip -oq "$TMP_DL"/*betterleaks*.zip -d "$BIN_DIR"
             gh release download --repo lycheeverse/lychee --pattern "*x86_64-pc-windows-msvc.zip" --dir "$TMP_DL"
             unzip -oq "$TMP_DL"/*lychee*.zip -d "$BIN_DIR"
@@ -141,6 +154,10 @@ jobs:
               agentskills validate "$skill_dir"
             fi
           done
+
+      - name: Lint agent configs with agnix (advisory)
+        continue-on-error: true
+        run: uvx --from agnix==0.64.1 agnix .
 
       - name: Validate .agents tree invariants
         run: python .agents/tests/validate_tree.py
@@ -242,6 +259,8 @@ jobs:
           for skills_dir in .agents/skills .claude/skills .codex/skills .opencode/skills; do
             skill-scanner scan-all "$skills_dir" --fail-on-findings --format summary
           done
+      # antigravity-core ships no MCP server binary, so mcp-scanner --config-path scans 0 tools.
+      # Downstream MCP server repos should run: mcp-scanner static --tools <exported-tools-json> --analyzers yara
 
       - name: Build and verify standalone plugin bundle
         run: |
@@ -303,10 +322,10 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Set up Node 20
+      - name: Set up Node 24
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Install eval dependencies
         run: python -m pip install ".[verify,evals]"
@@ -314,4 +333,4 @@ jobs:
       - name: Validate Promptfoo and AgentDojo eval configuration
         run: |
           python -c "import yaml; data = yaml.safe_load(open('evals/promptfooconfig.yaml', encoding='utf-8')); assert all(k in data for k in ('description', 'prompts', 'providers', 'tests'))"
-          npx --yes promptfoo@0.126.0 eval -c evals/promptfooconfig.yaml --no-cache
+          npx --yes promptfoo@0.127.0 eval -c evals/promptfooconfig.yaml --no-cache

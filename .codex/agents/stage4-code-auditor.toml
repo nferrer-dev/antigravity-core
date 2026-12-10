@@ -1,7 +1,6 @@
 # Top-level custom subagent fields MUST precede [features].
 name = "stage4-code-auditor"
 description = "Read-only Stage 4 iterative-implement committee subagent for auditing code diffs, style compliance, and security boundaries. Use when invoking Style Experts, Security Auditor, Performance Profiler, or Markdown Style Expert personas. Do not use for code generation or shell execution."
-sandbox_mode = "read-only"
 developer_instructions = """
 # Stage 4 Iterative-Implement Committee Subagent
 

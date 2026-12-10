@@ -715,6 +715,78 @@ class TestCoherenceBakeWave1Gates(unittest.TestCase):
             fail_res = lz3.solve_spec({"variables": {"x": [1, 2]}, "constraints": ["x == 1"]})
         self.assertEqual(fail_res.get("status"), "REFUTED", fail_res)
 
+    def test_claude_64kb_frontmatter_cap_skill_creator_and_agents(self):
+        scg = _load_mod("w1g_scg_64k", REPO_ROOT / "harness_core" / "skill_creator_gate.py")
+        vc = _load_mod("w1g_vc_64k", REPO_ROOT / "harness_core" / "validate_core.py")
+        name_re = vc.re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            sk_dir = td / "cap-skill"
+            sk_dir.mkdir()
+            sk_hdr = (
+                b"---\n"
+                b"name: cap-skill\n"
+                b"description: Checks caps. Use when auditing skills. Do not use for prod.\n"
+                b"metadata:\n"
+                b"  pad: "
+            )
+            sk_pad = 65536 - len(sk_hdr) - len(b"\n---")
+            (sk_dir / "SKILL.md").write_bytes(sk_hdr + (b"a" * sk_pad) + b"\n---\n# Body\n")
+            self.assertEqual(scg.audit_frontmatter_and_body(sk_dir, "agents"), [])
+
+            (sk_dir / "SKILL.md").write_bytes(sk_hdr + (b"a" * (sk_pad + 1)) + b"\n---\n# Body\n")
+            sk_over = scg.audit_frontmatter_and_body(sk_dir, "agents")
+            self.assertTrue(any("65536" in e and "64 KB" in e for e in sk_over), sk_over)
+
+            ag_hdr = (
+                b"---\n"
+                b"name: custom-ag\n"
+                b"description: Audits code. Use when invoked. Do not use directly.\n"
+                b"note: "
+            )
+            ag_pad = 65536 - len(ag_hdr) - len(b"\n---")
+            self.assertEqual(
+                vc.validate_custom_agent_frontmatter(
+                    ag_hdr + (b"b" * ag_pad) + b"\n---\n# Body\n",
+                    "custom-ag.md",
+                    name_re,
+                    expected_name="custom-ag",
+                ),
+                [],
+            )
+            ag_over = vc.validate_custom_agent_frontmatter(
+                ag_hdr + (b"b" * (ag_pad + 1)) + b"\n---\n# Body\n",
+                "custom-ag.md",
+                name_re,
+                expected_name="custom-ag",
+            )
+            self.assertTrue(any("65536" in e for e in ag_over), ag_over)
+
+            oc_hdr = (
+                b"---\n"
+                b"name: oc-ag\n"
+                b"description: Audits code. Use when invoked. Do not use directly.\n"
+                b"mode: subagent\n"
+                b"note: "
+            )
+            oc_tail = (
+                b"\npermissions:\n"
+                b"  - action: edit\n    resource: \"*\"\n    effect: deny\n"
+                b"  - action: write\n    resource: \"*\"\n    effect: deny\n"
+                b"  - action: patch\n    resource: \"*\"\n    effect: deny\n"
+                b"  - action: shell\n    resource: \"*\"\n    effect: deny\n"
+                b"  - action: subagent\n    resource: \"*\"\n    effect: deny\n"
+                b"---\n# Agent\n"
+            )
+            oc_pad = 65536 - len(oc_hdr) - (len(oc_tail) - len(b"\n# Agent\n"))
+            oc_md = td / "oc-ag.md"
+            oc_md.write_bytes(oc_hdr + (b"c" * oc_pad) + oc_tail)
+            self.assertEqual(vc._check_opencode_agent_md(td, oc_md), [])
+
+            oc_md.write_bytes(oc_hdr + (b"c" * (oc_pad + 1)) + oc_tail)
+            oc_over = vc._check_opencode_agent_md(td, oc_md)
+            self.assertTrue(any("65536" in e for e in oc_over), oc_over)
+
 
 if __name__ == "__main__":
     unittest.main()
