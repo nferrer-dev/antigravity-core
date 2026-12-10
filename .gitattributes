@@ -22,3 +22,4 @@ OPENCODE.md text eol=lf
 AGENTS.md text eol=lf
 .semgrepignore text eol=lf
 .agnix.toml text eol=lf
+formal/** text eol=lf

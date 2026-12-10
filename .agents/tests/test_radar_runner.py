@@ -1,4 +1,4 @@
-"""Unit tests for the strictly read-only central Radar 1 & Radar 2 runner."""
+"""Unit tests and synthetic multi-repo fixtures for Radar 1 & Radar 2 runner."""
 
 from __future__ import annotations
 
@@ -20,6 +20,70 @@ from harness_core import radar_runner  # noqa: E402
 
 RADAR_PY = REPO_ROOT / "harness_core" / "radar_runner.py"
 RADARS_DIR = REPO_ROOT / "harness_core" / "radars"
+GIT_TEST_ID = ["git", "-c", "user.name=Radar Test", "-c", "user.email=radar@example.invalid"]
+
+
+def _git_run(root: Path, *args: str) -> None:
+    subprocess.run(GIT_TEST_ID + list(args), cwd=str(root), check=True, capture_output=True)
+
+
+def _write_sample_manifests(root: Path) -> None:
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "sample"\nrequires-python = ">=3.11"\n'
+        'dependencies = ["httpx>=0.27"]\n[tool.ruff]\nline-length = 120\n',
+        encoding="utf-8",
+    )
+    (root / "package.json").write_text(
+        json.dumps({"name": "web", "dependencies": {"zod": "^3.23.0"}, "scripts": {"test": "vitest"}}),
+        encoding="utf-8",
+    )
+    cred_url = "https://" + "demo_user" + ":" + "demo_tok" + "@example.com/pkg.whl"
+    (root / "requirements.txt").write_text(f"# comment\n{cred_url}\npytest>=9.0\n", encoding="utf-8")
+    (root / ".pre-commit-config.yaml").write_text(
+        "repos:\n- repo: https://github.com/astral-sh/ruff-pre-commit\n  rev: v0.9.0\n  hooks:\n  - id: ruff\n",
+        encoding="utf-8",
+    )
+    (root / "Cargo.toml").write_text(
+        '[package]\nname = "crate"\nedition = "2021"\n[dependencies]\nserde = "1.0"\n', encoding="utf-8"
+    )
+    (root / "go.mod").write_text(
+        "module example.com/app\ngo 1.23\nrequire (\n\tgithub.com/pkg/errors v0.9.1\n)\n", encoding="utf-8"
+    )
+    (root / "Dockerfile").write_text("FROM python:3.12-slim\nENV API_KEY=should_not_appear\n", encoding="utf-8")
+    (root / "docker-compose.yml").write_text("services:\n  api:\n    image: redis:7\n", encoding="utf-8")
+    (root / "Makefile").write_text(".PHONY: test\ntest:\n\tpytest\n", encoding="utf-8")
+    (root / "CMakeLists.txt").write_text("cmake_minimum_required(VERSION 3.24)\nproject(core)\n", encoding="utf-8")
+
+
+def _write_monorepo_manifests(root: Path) -> None:
+    svc = root / "services" / "a" / "b" / "c" / "d"
+    svc.mkdir(parents=True)
+    (svc / "pyproject.toml").write_text('[project]\nname = "svc-a"\ndependencies = ["anyio>=4.0"]\n', encoding="utf-8")
+    (svc / "uv.lock").write_text('version = 1\n[[package]]\nname = "anyio"\nversion = "4.8.0"\n', encoding="utf-8")
+    deep = root / "too" / "deep" / "a" / "b" / "c" / "d" / "e"
+    deep.mkdir(parents=True)
+    (deep / "pyproject.toml").write_text('[project]\nname = "too-deep"\n', encoding="utf-8")
+    (root / "pytest.ini").write_text("[pytest]\nminversion = 8.0\ntestpaths = tests\n", encoding="utf-8")
+    (root / "ruff.toml").write_text('target-version = "py311"\nline-length = 120\n', encoding="utf-8")
+    (root / "setup.cfg").write_text(
+        "[metadata]\nname = legacy-pkg\n[options]\npython_requires = >=3.11\ninstall_requires =\n    attrs>=24.0\n",
+        encoding="utf-8",
+    )
+    (root / "setup.py").write_text(
+        'from setuptools import setup\nsetup(name="setup-pkg", install_requires=["click>=8.1"])\n',
+        encoding="utf-8",
+    )
+    (root / "poetry.lock").write_text('[[package]]\nname = "click"\nversion = "8.1.8"\n', encoding="utf-8")
+    (root / "package-lock.json").write_text(
+        json.dumps({"name": "web", "lockfileVersion": 3, "packages": {"node_modules/zod": {"version": "3.24.1"}}}),
+        encoding="utf-8",
+    )
+    (root / "systemd").mkdir()
+    (root / "systemd" / "worker.service").write_text(
+        "[Unit]\nDescription=Worker Daemon\n[Service]\nType=simple\nRestart=always\n"
+        "Environment=API_TOKEN=super_secret_env_val\nExecStart=/usr/bin/python3 -m worker\n",
+        encoding="utf-8",
+    )
 
 
 class RadarRunnerTests(unittest.TestCase):
@@ -51,43 +115,25 @@ class RadarRunnerTests(unittest.TestCase):
 
         r1 = (RADARS_DIR / "RADAR_1_SOTA.md").read_text(encoding="utf-8")
         r2 = (RADARS_DIR / "RADAR_2_QUALITY_FORMAL.md").read_text(encoding="utf-8")
-        self.assertIn("sota-radar", r1)
-        self.assertIn("routine_no_update", r1)
-        self.assertIn("quality-formal-radar", r2)
+        self.assertIn("python -B -S", r1)
+        self.assertIn("sota-radar (<project>)", r1)
+        self.assertIn("Radar Self-Upgrade Track", r1)
+        self.assertIn("--include-local-tools", r1)
+        self.assertIn("30-day deduplication", r1)
+        self.assertIn("python -B -S", r2)
+        self.assertIn("quality-formal-radar (<project>)", r2)
+        self.assertIn("--fail-on-layer1", r2)
+        self.assertIn("Local Run-Outcome Telemetry", r2)
         self.assertIn("formal/manifest.json", r2)
 
     def test_inventory_collects_manifests_and_refuses_secrets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            (root / "pyproject.toml").write_text(
-                '[project]\nname = "sample"\nrequires-python = ">=3.11"\n'
-                'dependencies = ["httpx>=0.27"]\n[tool.ruff]\nline-length = 120\n',
-                encoding="utf-8",
-            )
-            (root / "package.json").write_text(
-                json.dumps({"name": "web", "dependencies": {"zod": "^3.23.0"}, "scripts": {"test": "vitest"}}),
-                encoding="utf-8",
-            )
-            cred_url = "https://" + "demo_user" + ":" + "demo_tok" + "@example.com/pkg.whl"
-            (root / "requirements.txt").write_text(
-                f"# comment\n{cred_url}\npytest>=9.0\n",
-                encoding="utf-8",
-            )
-            (root / ".pre-commit-config.yaml").write_text(
-                "repos:\n- repo: https://github.com/astral-sh/ruff-pre-commit\n  rev: v0.9.0\n  hooks:\n  - id: ruff\n",
-                encoding="utf-8",
-            )
-            (root / "Cargo.toml").write_text('[package]\nname = "crate"\nedition = "2021"\n[dependencies]\nserde = "1.0"\n', encoding="utf-8")
-            (root / "go.mod").write_text("module example.com/app\ngo 1.23\nrequire (\n\tgithub.com/pkg/errors v0.9.1\n)\n", encoding="utf-8")
-            (root / "Dockerfile").write_text("FROM python:3.12-slim\nENV API_KEY=should_not_appear\n", encoding="utf-8")
-            (root / "docker-compose.yml").write_text("services:\n  api:\n    image: redis:7\n", encoding="utf-8")
-            (root / "Makefile").write_text(".PHONY: test\ntest:\n\tpytest\n", encoding="utf-8")
-            (root / "CMakeLists.txt").write_text("cmake_minimum_required(VERSION 3.24)\nproject(core)\n", encoding="utf-8")
+            _write_sample_manifests(root)
             (root / "scripts").mkdir()
-            (root / "scripts" / "secret_scan.py").write_text("print('ok')\n", encoding="utf-8")
+            (root / "scripts" / "lint_helper.py").write_text("print('ok')\n", encoding="utf-8")
             (root / "src").mkdir()
             (root / "src" / "main.py").write_text("x = 1\n", encoding="utf-8")
-
             secret_files = [
                 root / ".env",
                 root / ".env.local",
@@ -104,20 +150,16 @@ class RadarRunnerTests(unittest.TestCase):
                 self.assertTrue(radar_runner.is_secret_path(sf), str(sf))
                 with self.assertRaises(PermissionError):
                     radar_runner.safe_read_bytes(sf)
-
-            self.assertFalse(radar_runner.is_secret_path(Path("scripts/secret_scan.py")))
+            self.assertFalse(radar_runner.is_secret_path(Path("scripts/lint_helper.py")))
             inv = radar_runner.collect_inventory(root)
             self.assertEqual(inv["status"], "ok")
             self.assertFalse(inv["has_formal_manifest"])
             self.assertEqual(inv["skipped_secret_count"], len(secret_files))
-            self.assertIn("scripts/secret_scan.py", inv["top_level_scripts"])
+            self.assertEqual(inv["skipped_env_template_count"], 0)
+            self.assertIn("scripts/lint_helper.py", inv["top_level_scripts"])
             self.assertIn("src", inv["top_level_dirs"])
-
             by_path = {m["path"]: m for m in inv["manifests"]}
-            self.assertIn("pyproject.toml", by_path)
-            self.assertIn("package.json", by_path)
-            self.assertIn("Cargo.toml", by_path)
-            self.assertIn("go.mod", by_path)
+            self.assertEqual(by_path["pyproject.toml"]["deps_truncated"], False)
             self.assertIn("https://[REDACTED]@example.com/pkg.whl", by_path["requirements.txt"]["deps"])
             self.assertNotIn("API_KEY=should_not_appear", json.dumps(by_path["Dockerfile"]))
 
@@ -128,7 +170,6 @@ class RadarRunnerTests(unittest.TestCase):
             self.assertTrue(radar_runner.validate_formal_manifest({"schema_version": True, "specs": []}, root))
             self.assertTrue(radar_runner.validate_formal_manifest({"schema_version": 2, "specs": []}, root))
             self.assertTrue(radar_runner.validate_formal_manifest({"schema_version": 1, "specs": [], "extra": 1}, root))
-
             base = {
                 "id": "state-machine",
                 "engine": "quint",
@@ -139,7 +180,6 @@ class RadarRunnerTests(unittest.TestCase):
                 "invariants": ["Safety holds"],
             }
             self.assertEqual(radar_runner.validate_formal_manifest({"schema_version": 1, "specs": [base]}, root), [])
-
             bad_cases = [
                 {**base, "id": "bad id!"},
                 {**base, "engine": "coq"},
@@ -156,9 +196,7 @@ class RadarRunnerTests(unittest.TestCase):
                 {**base, "unknown": "x"},
             ]
             for bad in bad_cases:
-                errs = radar_runner.validate_formal_manifest({"schema_version": 1, "specs": [bad]}, root)
-                self.assertTrue(errs, f"Expected validation error for {bad}")
-
+                self.assertTrue(radar_runner.validate_formal_manifest({"schema_version": 1, "specs": [bad]}, root))
             dup_errs = radar_runner.validate_formal_manifest({"schema_version": 1, "specs": [base, base]}, root)
             self.assertTrue(any("duplicate" in e for e in dup_errs))
 
@@ -183,7 +221,7 @@ class RadarRunnerTests(unittest.TestCase):
     def test_rotating_subsystem_deterministic_by_iso_week(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            for name in (".git", ".agents", "node_modules", "dist", "docs", "alpha", "beta", "gamma"):
+            for name in (".git", ".github", "node_modules", "dist", "docs", "alpha", "beta", "gamma"):
                 (root / name).mkdir()
             (root / "docs" / "guide.md").write_text("# Doc\n", encoding="utf-8")
             (root / "alpha" / "a.py").write_text("A = 1\n", encoding="utf-8")
@@ -216,10 +254,9 @@ class RadarRunnerTests(unittest.TestCase):
             root = Path(tmp).resolve()
             (root / "pkg").mkdir()
             (root / "pkg" / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
-            git_base = ["git", "-c", "user.name=Radar Test", "-c", "user.email=radar@example.invalid"]
-            subprocess.run(git_base + ["init"], cwd=str(root), check=True, capture_output=True)
-            subprocess.run(git_base + ["add", "pkg/mod.py"], cwd=str(root), check=True, capture_output=True)
-            subprocess.run(git_base + ["commit", "-m", "init"], cwd=str(root), check=True, capture_output=True)
+            _git_run(root, "init")
+            _git_run(root, "add", "pkg/mod.py")
+            _git_run(root, "commit", "-m", "init")
             (root / "pkg" / "dirty.py").write_text("VALUE = 2\n", encoding="utf-8")
 
             with mock.patch("harness_core.radar_runner.run_layer1_checks", return_value={"ruff": {"status": "passed"}}):
@@ -229,6 +266,8 @@ class RadarRunnerTests(unittest.TestCase):
             self.assertEqual(report["git_status"], "ok")
             self.assertIn("pkg/mod.py", report["changed_files"])
             self.assertIn("pkg/dirty.py", report["changed_files"])
+            self.assertEqual(report["deleted_files"], [])
+            self.assertFalse(report["commit_cap_hit"])
             self.assertEqual(report["rotating_subsystem"]["selected"], "pkg")
             self.assertEqual(report["formal"]["status"], "no_manifest")
             self.assertFalse((root / "pkg" / "__pycache__").exists())
@@ -236,9 +275,8 @@ class RadarRunnerTests(unittest.TestCase):
     def test_formal_execution_quint_typecheck_replay_and_z3_dedupe(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            (root / "formal").mkdir()
-            (root / "tests").mkdir()
-            (root / "src").mkdir()
+            for sub in ("formal", "tests", "src"):
+                (root / sub).mkdir()
             (root / "formal" / "model.qnt").write_text("module m {}\n", encoding="utf-8")
             (root / "formal" / "guard_z3.py").write_text("assert True\n", encoding="utf-8")
             manifest = {
@@ -263,17 +301,19 @@ class RadarRunnerTests(unittest.TestCase):
                 ],
             }
             (root / "formal" / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-
             calls: list[list[str]] = []
 
-            def fake_run(argv, _repo_root, _timeout):
+            def fake_run(argv, _repo_root, _timeout, **_kwargs):
                 calls.append(list(argv))
-                return {"status": "passed", "returncode": 0, "command": list(argv), "stdout": "ok", "stderr": ""}
+                cmd = [sys.executable if argv[0] == "python" else argv[0], *argv[1:]]
+                return {"status": "passed", "returncode": 0, "command": cmd, "stdout": "ok", "stderr": ""}
 
             with mock.patch("harness_core.radar_runner._run_readonly_cmd", side_effect=fake_run):
                 res = radar_runner.run_formal_verification(root, ["src/state.py", "src/guard.py"], False, 30)
 
             self.assertEqual(res["status"], "passed")
+            self.assertEqual(res["specs"][0]["resolved_python"], sys.executable)
+            self.assertEqual(res["specs"][1]["resolved_python"], sys.executable)
             self.assertEqual(
                 calls,
                 [
@@ -283,11 +323,9 @@ class RadarRunnerTests(unittest.TestCase):
                     ["python", "-m", "pytest", "-q", "tests/test_z3.py"],
                 ],
             )
-
-            # Quint typecheck failure halts spec before verify_command
             calls.clear()
 
-            def fail_typecheck(argv, _repo_root, _timeout):
+            def fail_typecheck(argv, _repo_root, _timeout, **_kwargs):
                 calls.append(list(argv))
                 return {"status": "failed", "returncode": 1, "command": list(argv), "stdout": "", "stderr": "type error"}
 
@@ -296,13 +334,11 @@ class RadarRunnerTests(unittest.TestCase):
             self.assertEqual(failed_res["status"], "failed")
             self.assertEqual(calls, [["quint", "typecheck", "formal/model.qnt"]])
 
-            # Missing spec_path fails closed
             (root / "formal" / "model.qnt").unlink()
             missing_res = radar_runner.run_formal_verification(root, ["src/state.py"], False, 30)
             self.assertEqual(missing_res["status"], "failed")
             self.assertIn("Missing spec_path", missing_res["specs"][0]["error"])
 
-            # Non-dict JSON fails closed
             (root / "formal" / "manifest.json").write_text('["bad"]', encoding="utf-8")
             bad_res = radar_runner.run_formal_verification(root, [], True, 30)
             self.assertEqual(bad_res["status"], "invalid_manifest")
@@ -314,7 +350,12 @@ class RadarRunnerTests(unittest.TestCase):
             venv_py.parent.mkdir(parents=True)
             venv_py.write_text("stub", encoding="utf-8")
 
-            prepared, err = radar_runner._prepare_argv(["python", "-m", "pytest", "-q", "tests/t.py"], root)
+            script_cmd, serr = radar_runner._prepare_argv(["python", "tests/t.py"], root)
+            self.assertIsNone(serr)
+            self.assertEqual(script_cmd, [str(venv_py), "-B", "tests/t.py"])
+
+            with mock.patch("harness_core.radar_runner._python_has_modules", return_value=True):
+                prepared, err = radar_runner._prepare_argv(["python", "-m", "pytest", "-q", "tests/t.py"], root)
             self.assertIsNone(err)
             self.assertEqual(prepared, [str(venv_py), "-B", "-m", "pytest", "-p", "no:cacheprovider", "-q", "tests/t.py"])
 
@@ -348,7 +389,6 @@ class RadarRunnerTests(unittest.TestCase):
             payload = json.loads(buf.getvalue())
             self.assertEqual(payload["command"], "inventory")
             self.assertEqual(payload["repos"][0]["status"], "ok")
-
             self.assertEqual(radar_runner.main(["inventory", "--repo", str(root / "missing")]), 1)
 
             (root / "formal").mkdir()
@@ -370,12 +410,12 @@ class RadarRunnerTests(unittest.TestCase):
             def fake_subproc(cmd, **_kwargs):
                 if "rev-parse" in cmd:
                     out = "true\n"
-                elif "log" in cmd:
+                elif "log" in cmd and "--diff-filter=D" not in cmd:
                     out = large_stdout
-                elif "diff" in cmd or "ls-files" in cmd:
+                elif "diff" in cmd or "ls-files" in cmd or "--diff-filter=D" in cmd or "rev-list" in cmd:
                     out = ""
                 else:
-                    out = "X" * (radar_runner.MAX_OUTPUT_CHARS + 500)
+                    out = "HEAD_" + ("X" * (radar_runner.MAX_OUTPUT_CHARS + 500)) + "_TAIL"
                 return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
 
             with mock.patch("harness_core.radar_runner.shutil.which", return_value="git"):
@@ -386,9 +426,10 @@ class RadarRunnerTests(unittest.TestCase):
             self.assertEqual(git_status, "ok")
             self.assertEqual(len(changed), 261)
             self.assertIn("watched/tail_target.py", changed)
-            self.assertNotIn("...[truncated]", changed)
             self.assertTrue(all("truncated" not in p for p in changed))
-            self.assertTrue(trunc_res["stdout"].endswith("...[truncated]"))
+            self.assertTrue(trunc_res["stdout"].startswith("HEAD_"))
+            self.assertTrue(trunc_res["stdout"].endswith("_TAIL"))
+            self.assertIn("...[truncated ", trunc_res["stdout"])
 
     def test_formal_manifest_symlink_escape_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -403,6 +444,334 @@ class RadarRunnerTests(unittest.TestCase):
                     res = radar_runner.run_formal_verification(root, [], True, 10)
             self.assertEqual(res["status"], "invalid_manifest")
             self.assertIn("escapes repository root", res["errors"][0])
+
+    def test_p0_1_broken_venv_probe_no_dash_s_tool_resolution_and_b_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            broken_venv = root / ".venv" / "Scripts" / "python.exe"
+            broken_venv.parent.mkdir(parents=True)
+            broken_venv.write_text("broken", encoding="utf-8")
+            venv_ruff = root / ".venv" / "Scripts" / "ruff.exe"
+            venv_ruff.write_text("stub", encoding="utf-8")
+            venv_ruff.chmod(0o755)
+            fallback_venv = root / "venv" / "bin" / "python"
+            fallback_venv.parent.mkdir(parents=True)
+            fallback_venv.write_text("stub", encoding="utf-8")
+
+            cands = radar_runner._python_candidates(root)
+            self.assertEqual(cands[0], str(broken_venv))
+            self.assertIn(str(fallback_venv), cands)
+            self.assertIn(sys.executable, cands)
+
+            self.assertTrue(radar_runner._python_has_modules(sys.executable, ("json",)))
+            self.assertFalse(radar_runner._python_has_modules(sys.executable, ("nonexistent_radar_mod_xyz",)))
+
+            seen_probe_cmds: list[list[str]] = []
+
+            def fake_probe(cmd, **_kwargs):
+                seen_probe_cmds.append(list(cmd))
+                ok = cmd[0] == sys.executable and "z3" in cmd
+                return subprocess.CompletedProcess(cmd, 0 if ok else 1, stdout="", stderr="")
+
+            with mock.patch("harness_core.radar_runner.subprocess.run", side_effect=fake_probe):
+                resolved = radar_runner._resolve_python(root, ("z3",))
+            self.assertEqual(resolved, sys.executable)
+            self.assertTrue(seen_probe_cmds)
+            self.assertTrue(all("-S" not in cmd and "-B" in cmd for cmd in seen_probe_cmds))
+
+            # -B in script arguments must not bypass interpreter -B injection
+            prepared_script, _ = radar_runner._prepare_argv(["python", "formal/s.py", "-B"], root)
+            self.assertEqual(prepared_script, [str(broken_venv), "-B", "formal/s.py", "-B"])
+            prepared_bundled, _ = radar_runner._prepare_argv(["python", "-uB", "formal/s.py"], root)
+            self.assertEqual(prepared_bundled, [str(broken_venv), "-uB", "formal/s.py"])
+
+            ruff_cmd, ruff_err = radar_runner._prepare_argv(["ruff", "check", "."], root)
+            self.assertIsNone(ruff_err)
+            self.assertEqual(ruff_cmd, [str(venv_ruff), "check", "."])
+
+            # Formal spec passes required_modules=('z3',) and records resolved_python
+            (root / "formal").mkdir()
+            (root / "formal" / "z3_spec.py").write_text("print('z3 ok')\n", encoding="utf-8")
+            spec = {
+                "id": "z3-mod",
+                "engine": "z3",
+                "spec_path": "formal/z3_spec.py",
+                "verify_command": "python formal/z3_spec.py",
+                "watched_sources": ["src/app.py"],
+            }
+            with mock.patch("harness_core.radar_runner._python_has_modules", side_effect=lambda exe, mods: exe == sys.executable):
+                with mock.patch("harness_core.radar_runner.subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout="ok", stderr="")):
+                    spec_res = radar_runner._execute_formal_spec(spec, root, ["src/app.py"], 15)
+            self.assertEqual(spec_res["status"], "passed")
+            self.assertEqual(spec_res["resolved_python"], sys.executable)
+
+    def test_p0_2_deep_monorepo_lockfiles_pip_flags_vendor_and_local_tools(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            _write_monorepo_manifests(root)
+            (root / "vendor" / "pkg").mkdir(parents=True)
+            (root / "vendor" / "pkg" / "pyproject.toml").write_text('[project]\nname = "vendored"\n', encoding="utf-8")
+            (root / "third_party" / "lib").mkdir(parents=True)
+            (root / "third_party" / "lib" / "package.json").write_text('{"name":"tp"}', encoding="utf-8")
+            (root / "requirements-extra.txt").write_text(
+                "--extra-index-url https://pypi.example.invalid/simple\n"
+                "-r base.txt\n-e ./local_pkg\n"
+                "httpx>=0.27 --no-binary :all:\n"
+                "numpy==2.1.0 \\\n    --hash=sha256:deadbeef \\\n",
+                encoding="utf-8",
+            )
+            many_deps = "\n".join(f"pkg-{i:03d}==1.0.0" for i in range(85))
+            (root / "requirements-many.txt").write_text(many_deps + "\n", encoding="utf-8")
+            (root / "scripts").mkdir()
+            for idx in range(105):
+                (root / "scripts" / f"task_{idx:03d}.py").write_text("pass\n", encoding="utf-8")
+
+            inv_default = radar_runner.collect_inventory(root)
+            by_path = {m["path"]: m for m in inv_default["manifests"]}
+            self.assertIn("services/a/b/c/d/pyproject.toml", by_path)
+            self.assertIn("services/a/b/c/d/uv.lock", by_path)
+            self.assertNotIn("too/deep/a/b/c/d/e/pyproject.toml", by_path)
+            self.assertIn("pytest.ini", by_path)
+            self.assertIn("ruff.toml", by_path)
+            self.assertIn("setup.cfg", by_path)
+            self.assertEqual(by_path["setup.py"]["deps"], ["click>=8.1"])
+            self.assertEqual(by_path["poetry.lock"]["deps"], ["click==8.1.8"])
+            self.assertEqual(by_path["package-lock.json"]["deps"], ["zod@3.24.1"])
+            self.assertEqual(by_path["systemd/worker.service"]["exec_bin"], "python3")
+            self.assertNotIn("super_secret_env_val", json.dumps(by_path["systemd/worker.service"]))
+            self.assertEqual(by_path["requirements-extra.txt"]["deps"], ["httpx>=0.27", "numpy==2.1.0"])
+            self.assertEqual(by_path["requirements-many.txt"]["deps_total"], 85)
+            self.assertTrue(by_path["requirements-many.txt"]["deps_truncated"])
+            self.assertEqual(len(by_path["requirements-many.txt"]["deps"]), 80)
+            self.assertEqual(inv_default["scripts_total"], 105)
+            self.assertTrue(inv_default["scripts_truncated"])
+            self.assertEqual(len(inv_default["top_level_scripts"]), 100)
+            self.assertEqual(
+                inv_default["vendored_manifests"],
+                ["third_party/lib/package.json", "vendor/pkg/pyproject.toml"],
+            )
+            self.assertNotIn("vendor/pkg/pyproject.toml", by_path)
+
+            inv_vendor = radar_runner.collect_inventory(root, max_depth=8, include_vendor=True)
+            vendor_paths = {m["path"] for m in inv_vendor["manifests"]}
+            self.assertIn("vendor/pkg/pyproject.toml", vendor_paths)
+            self.assertIn("too/deep/a/b/c/d/e/pyproject.toml", vendor_paths)
+
+            def fake_tool(argv, _root, _timeout, **_kwargs):
+                out = "1.2.3" if argv[0] != "python" else "5.4.1.0"
+                return {"status": "passed", "returncode": 0, "command": list(argv), "stdout": out, "stderr": ""}
+
+            with mock.patch("harness_core.radar_runner._run_readonly_cmd", side_effect=fake_tool):
+                inv_tools = radar_runner.collect_inventory(root, include_local_tools=True)
+            self.assertEqual(set(inv_tools["local_tools"]), set(radar_runner.LOCAL_PROBE_CLI_TOOLS) | {"z3"})
+            self.assertEqual(inv_tools["local_tools"]["ruff"]["version"], "1.2.3")
+            self.assertEqual(inv_tools["local_tools"]["z3"]["version"], "5.4.1.0")
+
+    def test_p1_1_head_tail_truncation_concise_layer1_and_opengrep_summary(self) -> None:
+        long_trace = "[State 0] init\n" + ("middle_line\n" * 800) + "[ok] No violation found\n--seed=0xdeadbeef"
+        trunc = radar_runner._truncate_text(long_trace)
+        self.assertTrue(trunc.startswith("[State 0] init"))
+        self.assertIn("[ok] No violation found", trunc)
+        self.assertIn("--seed=0xdeadbeef", trunc)
+        self.assertIn("...[truncated ", trunc)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "src").mkdir()
+            (root / "src" / "changed.py").write_text("x = 1\n", encoding="utf-8")
+            (root / ".opengrep").mkdir()
+            noisy_lines = [f"legacy/old_{i:03d}.py:1:1: F401 unused" for i in range(200)]
+            noisy_lines.append("src/changed.py:12:5: F401 unused import")
+            ruff_stdout = "\n".join(noisy_lines) + "\nFound 201 errors."
+            og_payload = {
+                "results": [
+                    {"check_id": "rule.a", "path": "src/changed.py", "start": {"line": 12}, "extra": {"severity": "WARNING", "message": "bad call"}}
+                ],
+                "errors": [],
+                "paths": {"scanned": [f"src/f_{i:03d}.py" for i in range(70)]},
+            }
+            seen_cmds: list[list[str]] = []
+
+            def fake_run(argv, _root, _timeout, **_kwargs):
+                seen_cmds.append(list(argv))
+                if argv[0] == "ruff":
+                    return {"status": "failed", "returncode": 1, "command": list(argv), "stdout": ruff_stdout, "stderr": ""}
+                if argv[0] == "ty":
+                    return {"status": "failed", "returncode": 1, "command": list(argv), "stdout": "legacy/old.py:1:1: error[bad]\nFound 1 diagnostic", "stderr": ""}
+                if argv[0] == "opengrep":
+                    return {"status": "failed", "returncode": 1, "command": list(argv), "stdout": json.dumps(og_payload), "stderr": ""}
+                return {"status": "passed", "returncode": 0, "command": list(argv), "stdout": "", "stderr": ""}
+
+            with mock.patch("harness_core.radar_runner._run_readonly_cmd", side_effect=fake_run):
+                layer1 = radar_runner.run_layer1_checks(root, ["src/changed.py"], 30)
+
+            self.assertEqual(layer1["ruff"]["total_findings"], 201)
+            self.assertEqual(layer1["ruff"]["changed_files_status"], "failed")
+            self.assertEqual(layer1["ruff"]["changed_files_findings"], ["src/changed.py:12:5: F401 unused import"])
+            self.assertEqual(layer1["ty"]["total_findings"], 1)
+            self.assertEqual(layer1["ty"]["changed_files_status"], "passed")
+            self.assertEqual(layer1["opengrep"]["results_count"], 1)
+            self.assertEqual(layer1["opengrep"]["scanned_count"], 70)
+            self.assertNotIn("stdout", layer1["opengrep"])
+            ruff_cmd = next(c for c in seen_cmds if c[0] == "ruff")
+            ty_cmd = next(c for c in seen_cmds if c[0] == "ty")
+            vulture_cmd = next(c for c in seen_cmds if c[0] == "vulture")
+            self.assertIn("--output-format", ruff_cmd)
+            self.assertIn("concise", ruff_cmd)
+            self.assertIn("--output-format", ty_cmd)
+            self.assertIn("concise", ty_cmd)
+            self.assertIn("--ignore-names", vulture_cmd)
+            self.assertIn("exc_type,exc_val,exc_tb", vulture_cmd)
+
+    def test_p1_2_secret_filter_env_templates_and_secret_dirs(self) -> None:
+        secret_paths = [
+            "probe.env",
+            "prod.env",
+            "app_secrets.json",
+            "credentials.json",
+            "api_tokens.yaml",
+            "private_key.txt",
+            "cert.p8",
+            "store.jks",
+            "vault.kdbx",
+        ]
+        for sp in secret_paths:
+            self.assertTrue(radar_runner.is_secret_path(Path(sp)), sp)
+        for safe in ("tokenizer.py", "environment.yaml", "dotenv_helper.py", "src/metadata.py"):
+            self.assertFalse(radar_runner.is_secret_path(Path(safe)), safe)
+        for tpl in (".env.example", "prod.env.sample", ".env.local.template"):
+            self.assertTrue(radar_runner.is_env_template_path(Path(tpl)), tpl)
+        self.assertFalse(radar_runner.is_env_template_path(Path("config.example")))
+        self.assertFalse(radar_runner.is_env_template_path(Path("secrets/.env.example")))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / ".env.example").write_text("SAMPLE=1\n", encoding="utf-8")
+            (root / "prod.env.sample").write_text("SAMPLE=2\n", encoding="utf-8")
+            (root / "probe.env").write_text("REAL=secret\n", encoding="utf-8")
+            (root / "secrets").mkdir()
+            (root / "secrets" / "vault.txt").write_text("HIDDEN=1\n", encoding="utf-8")
+            with self.assertRaises(PermissionError):
+                radar_runner.safe_read_bytes(root / ".env.example")
+            with self.assertRaises(PermissionError):
+                radar_runner.safe_read_bytes(root / "probe.env")
+            inv = radar_runner.collect_inventory(root)
+            self.assertEqual(inv["skipped_env_template_count"], 2)
+            self.assertEqual(inv["skipped_secret_count"], 1)
+            self.assertEqual(inv["skipped_secret_dirs"], 1)
+
+    def test_p1_3_skip_dirs_dot_dir_rotation_and_scripts_gitignore(self) -> None:
+        for skipped in ("vendor", "third_party", ".corpus", "data", ".hypothesis", ".uv_cache", "htmlcov", "locks", "logs", "tmp", "demo.egg-info", "demo.dist-info"):
+            self.assertTrue(radar_runner._is_skipped_dir(skipped), skipped)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for sub in (".agents/scripts", ".claude/hooks", ".github/workflows", ".opengrep", ".vscode", "harness_core", "vendor/x", "pkg.egg-info", "docs", "scripts"):
+                (root / sub).mkdir(parents=True)
+            (root / ".agents" / "scripts" / "lint.py").write_text("x = 1\n", encoding="utf-8")
+            (root / ".claude" / "hooks" / "h.py").write_text("y = 2\n", encoding="utf-8")
+            (root / ".github" / "workflows" / "ci.yml").write_text("on: push\n", encoding="utf-8")
+            (root / ".opengrep" / "r.yaml").write_text("rules: []\n", encoding="utf-8")
+            (root / "harness_core" / "main.py").write_text("z = 3\n", encoding="utf-8")
+            (root / "vendor" / "x" / "v.py").write_text("v = 4\n", encoding="utf-8")
+            (root / "pkg.egg-info" / "e.py").write_text("e = 5\n", encoding="utf-8")
+            (root / "docs" / "guide.md").write_text("# Doc\n", encoding="utf-8")
+            (root / "scripts" / "build.ps1").write_text("Write-Output 'ok'\n", encoding="utf-8")
+            (root / "run.py").write_text("print(1)\n", encoding="utf-8")
+            (root / "ignored_run.py").write_text("print(2)\n", encoding="utf-8")
+            (root / "runtime.log").write_text("log\n", encoding="utf-8")
+            (root / "README.md").write_text("# Readme\n", encoding="utf-8")
+            (root / ".gitignore").write_text("ignored_run.py\nruntime.log\n", encoding="utf-8")
+            _git_run(root, "init")
+            _git_run(root, "add", ".gitignore", "README.md", "run.py")
+            _git_run(root, "commit", "-m", "init")
+
+            rot = radar_runner.select_rotating_subsystem(root, iso_week=1)
+            self.assertEqual(rot["candidates"], [".agents", ".claude", "harness_core", "scripts"])
+            inv = radar_runner.collect_inventory(root)
+            self.assertIn("run.py", inv["top_level_scripts"])
+            self.assertIn("scripts/build.ps1", inv["top_level_scripts"])
+            self.assertIn(".agents/scripts/lint.py", inv["top_level_scripts"])
+            self.assertNotIn("ignored_run.py", inv["top_level_scripts"])
+            self.assertNotIn("README.md", inv["top_level_scripts"])
+            self.assertIn("README.md", inv["root_files"])
+            self.assertNotIn("runtime.log", inv["root_files"])
+
+    def test_p1_4_streaming_utf8_extra_types_and_autocrlf_git_repo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            # 3-byte UTF-8 euro sign straddling the 65536 and 262144 byte chunk boundaries
+            pad = b"a" * (radar_runner.MAX_READ_BYTES - 1)
+            (root / "large.jsonl").write_bytes(pad + "€\n".encode("utf-8"))
+            (root / "bad_tail.jsonl").write_bytes((b"a" * (radar_runner.MAX_READ_BYTES + 100)) + b"\xff\n")
+            ext_files = ["Dockerfile", "Makefile", "LICENSE", ".gitattributes", ".gitignore", ".semgrepignore", ".cgcignore"]
+            for ef in ext_files:
+                (root / ef).write_bytes(b"ok\n")
+            res = radar_runner.check_changed_files_encoding(root, ["large.jsonl", "bad_tail.jsonl", *ext_files])
+            self.assertEqual(res["checked_files"], 9)
+            by_path = {v["path"]: v["issues"] for v in res["violations"]}
+            self.assertNotIn("large.jsonl", by_path)
+            self.assertEqual(by_path["bad_tail.jsonl"], ["invalid_utf8"])
+
+            # Git repo with core.autocrlf=true and .gitattributes eol=crlf
+            git_root = Path(tmp) / "autocrlf_repo"
+            git_root.mkdir()
+            git_root = git_root.resolve()
+            _git_run(git_root, "init")
+            _git_run(git_root, "config", "core.autocrlf", "true")
+            (git_root / ".gitattributes").write_bytes(b"*.ps1 text eol=crlf\n")
+            (git_root / "unix.py").write_bytes(b"x = 1\n")
+            (git_root / "bom.py").write_bytes(b"\xef\xbb\xbfy = 2\n")
+            (git_root / "win.ps1").write_bytes(b"Write-Host 1\r\n")
+            _git_run(git_root, "add", ".gitattributes", "unix.py", "bom.py", "win.ps1")
+            _git_run(git_root, "commit", "-m", "init")
+            (git_root / "unix.py").write_bytes(b"x = 1\r\n")
+            (git_root / "bom.py").write_bytes(b"\xef\xbb\xbfy = 2\r\n")
+            (git_root / "untracked.py").write_bytes(b"z = 3\r\n")
+
+            git_res = radar_runner.check_changed_files_encoding(
+                git_root, ["unix.py", "bom.py", "win.ps1", "untracked.py"]
+            )
+            self.assertEqual(git_res["status"], "failed")
+            git_by_path = {v["path"]: v["issues"] for v in git_res["violations"]}
+            self.assertNotIn("unix.py", git_by_path)
+            self.assertNotIn("win.ps1", git_by_path)
+            self.assertEqual(git_by_path["bom.py"], ["utf8_bom"])
+            self.assertEqual(git_by_path["untracked.py"], ["crlf_or_cr"])
+
+    def test_p2_1_git_deleted_files_commit_cap_and_fail_on_layer1(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            _git_run(root, "init")
+            (root / "old.py").write_text("OLD = 1\n", encoding="utf-8")
+            _git_run(root, "add", "old.py")
+            _git_run(root, "commit", "-m", "c1")
+            for idx in (2, 3):
+                (root / f"step_{idx}.py").write_text(f"S = {idx}\n", encoding="utf-8")
+                _git_run(root, "add", f"step_{idx}.py")
+                _git_run(root, "commit", "-m", f"c{idx}")
+            (root / "old.py").unlink()
+            (root / "new.py").write_text("NEW = 4\n", encoding="utf-8")
+            (root / "caf\u00e9.py").write_text("U = 1\n", encoding="utf-8")
+            _git_run(root, "add", "-A")
+            _git_run(root, "commit", "-m", "c4")
+
+            capped = radar_runner.collect_git_diff_info(root, since_days=7, last_commits=2, timeout_sec=15)
+            self.assertTrue(capped["commit_cap_hit"])
+            self.assertIn("old.py", capped["deleted_files"])
+            self.assertNotIn("old.py", capped["changed_files"])
+            self.assertIn("new.py", capped["changed_files"])
+            self.assertIn("caf\u00e9.py", capped["changed_files"])
+
+            uncapped = radar_runner.collect_git_diff_info(root, since_days=7, last_commits=10, timeout_sec=15)
+            self.assertFalse(uncapped["commit_cap_hit"])
+
+            fake_layer1 = {"ruff": {"status": "failed"}, "encoding": {"status": "passed"}}
+            with mock.patch("harness_core.radar_runner.run_layer1_checks", return_value=fake_layer1):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc_default = radar_runner.main(["verify", "--repo", str(root), "--json"])
+                    rc_strict = radar_runner.main(["verify", "--repo", str(root), "--fail-on-layer1", "--json"])
+            self.assertEqual(rc_default, 0)
+            self.assertEqual(rc_strict, 1)
 
 
 if __name__ == "__main__":

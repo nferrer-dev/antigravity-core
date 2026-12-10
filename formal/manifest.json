@@ -5,7 +5,7 @@
       "id": "guard-and-loop-safety",
       "engine": "quint",
       "spec_path": "formal/guard_and_loop_safety.qnt",
-      "verify_command": "quint run --backend rust --max-samples 5000 --max-steps 15 --invariant=safety_invariant formal/guard_and_loop_safety.qnt",
+      "verify_command": "quint run --backend rust --max-samples 5000 --max-steps 15 --invariant=safety_invariant --verbosity=1 formal/guard_and_loop_safety.qnt",
       "trace_replay_test": ".agents/tests/test_formal_guard_and_loop_replay.py",
       "watched_sources": [
         "harness_core/guard.py",
@@ -35,6 +35,23 @@
         "Rubric approval verdicts are unsat whenever min_score < 2 across n=1..6 criteria (min_score_veto).",
         "Non-compensatory Cobb-Douglas condition 4^n * prod(s_i) >= 9^n strictly implies total_score >= ceil(0.75 * 3 * n), matches compute_rubric_metrics >= 0.75 across all 126 tuples in {2, 3}^n (n=1..6), and rejects [2, 2, 2, 3] at n=4.",
         "Approval and rejection rubric verdicts form a mutually exclusive and exhaustive partition for any valid effective threshold."
+      ]
+    },
+    {
+      "id": "radar-runner-safety-z3",
+      "engine": "z3",
+      "spec_path": "formal/radar_runner_safety_z3.py",
+      "verify_command": "python -m pytest -q -p no:cacheprovider .agents/tests/test_formal_radar_runner_z3.py",
+      "trace_replay_test": ".agents/tests/test_formal_radar_runner_z3.py",
+      "watched_sources": [
+        "harness_core/radar_runner.py"
+      ],
+      "invariants": [
+        "safe_read_bytes refuses all secret and env-template files, and secret-directory classification dominates env-template exemptions (e.g., secrets/.env.example stays secret).",
+        "_is_within_root and _validate_repo_relpath reject parent traversal, sibling-prefix paths, and symlink escapes outside the repository root.",
+        "_readonly_env, _prepare_python_argv, and _inject_pytest_nocache enforce PYTHONDONTWRITEBYTECODE=1, GIT_TERMINAL_PROMPT=0, interpreter -B before script args, and -p no:cacheprovider on pytest.",
+        "_resolve_python deterministically selects the first candidate interpreter satisfying required_modules, falls back cleanly when none satisfies them, and prevents broken .venv interpreters from shadowing valid ones.",
+        "_truncate_text enforces output length <= MAX_OUTPUT_CHARS while preserving both TRUNCATE_HEAD_CHARS prefix and TRUNCATE_TAIL_CHARS suffix."
       ]
     }
   ]

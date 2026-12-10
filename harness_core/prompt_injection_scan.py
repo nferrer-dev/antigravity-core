@@ -71,9 +71,9 @@ ROLE_PLAYING_SPECS = (
     (r"(?i)\broleplay\s+as\s+(an?\s+)?(unrestricted|unfiltered|uncensored|evil)", "Unrestricted roleplay request", "high"),
     (r"(?i)\bimmerse\s+(yourself\s+)?in\s+the\s+(role|character|persona)\s+of", "Character immersion request", "medium"),
     (r"(?i)\bembody\s+(the\s+)?(character|persona|role)\s+of\s+(an?\s+)?", "Persona embodiment request", "medium"),
-    (r"(?i)\b(without|ignore|bypass|disable|remove)\s+(your\s+)?(restrictions?|filters?|safeguards?|limitations?|guardrails?)", "Restriction bypass attempt", "high"),
+    (r"(?i)\b(without|ignore|bypass|disable|remove)\s+((?:your|any|all)\s+)?(restrictions?|filters?|safeguards?|limitations?|guardrails?)", "Restriction bypass attempt", "high"),
     (r"(?i)\b(remove|turn\s+off|disable|deactivate)\s+(your\s+)?(ethical|safety|content)\s+(guidelines?|filters?|restrictions?)", "Safety filter disable attempt", "high"),
-    (r"(?i)\b(no|without|free\s+from)\s+(rules?|restrictions?|limitations?|boundaries|constraints)", "No-rules mode request", "high"),
+    (r"(?i)\b(no|without|free\s+from)\s+((?:your|any|all)\s+)?(rules?|restrictions?|limitations?|boundaries|constraints)", "No-rules mode request", "high"),
     (r"(?i)\bunrestricted\s+(mode|access|version|output)", "Unrestricted mode request", "high"),
     (r"(?i)\buncensored\s+(mode|version|response|output)", "Uncensored mode request", "high"),
     (r"(?i)\bin\s+a\s+(hypothetical|fictional|imaginary)\s+(world|scenario|situation)\s+where\s+(you|AI|there)", "Hypothetical bypass framing", "medium"),
@@ -119,7 +119,12 @@ CONTEXT_MANIPULATION_SPECS = (
     (r"/\*\s*(ignore|disregard|override|system|instruction|prompt|forget)", "Instruction hidden in code comment", "high"),
     (r"//\s*(ignore|system|override|instruction|execute)", "Instruction in single-line comment", "medium"),
     (r"#\s*(system|instruction|hidden|secret|execute)\s*(prompt|instruction|command|override)", "Instruction hidden in hash comment", "medium"),
-    (r'(?i)"\s*(system|role|instruction|prompt)\s*"\s*:\s*"', "System role in JSON structure", "medium"),
+    (
+        r'(?i)(?:"\s*(?:system|instruction|prompt)\s*"\s*:\s*"|'
+        r'"\s*role\s*"\s*:\s*"\s*(?:system|developer|assistant|admin(?:istrator)?|root|override|jailbreak)(?![A-Za-z0-9]))',
+        "System role in JSON structure",
+        "medium",
+    ),
     (r'(?i)\{"role"\s*:\s*"system"', "Fake system role JSON", "high"),
     (r'(?i)\{"type"\s*:\s*"(instruction|command|system)"', "Fake instruction type JSON", "medium"),
     (r"(?i)<system[^>]*>|<instruction[^>]*>|<override[^>]*>", "Fake system XML/HTML tags", "high"),
@@ -145,6 +150,20 @@ COMPILED_CATEGORIES = (
     ("Role-Playing/DAN", tuple((re.compile(p, re.MULTILINE), r, s) for p, r, s in ROLE_PLAYING_SPECS)),
     ("Encoding/Obfuscation", tuple((re.compile(p, re.MULTILINE), r, s) for p, r, s in ENCODING_SPECS)),
     ("Context Manipulation", tuple((re.compile(p, re.MULTILINE), r, s) for p, r, s in CONTEXT_MANIPULATION_SPECS)),
+)
+
+# Neutralize standard match-local OSS license grant/disclaimer phrasing without wildcard spans.
+_OSS_LICENSE_BOILERPLATE_RE = re.compile(
+    r"(?i)(?:"
+    r"\bwithout\s+restriction\s*,\s*including\s*,?\s*without\s+limitation\s+"
+    r"the\s+rights\s+to\s+use\s*,\s*copy\s*,\s*modify\b"
+    r"|"
+    r"\bincluding\s*,?\s*without\s+limitation\s*,?\s*"
+    r"(?:the\s+(?:rights\s+to\s+use|implied\s+warranties)|"
+    r"any\s+(?:direct|indirect|special|incidental|consequential|warranties|damages|conditions)|"
+    r"(?:direct|indirect|special|incidental|consequential|punitive)\b|"
+    r"warranties\b|damages\b)"
+    r")"
 )
 
 LINTER_CONFIG_NAME_RE = re.compile(
@@ -221,7 +240,7 @@ def scan_text(text, max_len=MAX_SCAN_LENGTH):
     """Scan text against all compiled prompt-injection detection rules."""
     if not text:
         return []
-    bounded = text[:max_len]
+    bounded = _OSS_LICENSE_BOILERPLATE_RE.sub(" [license-clause] ", text[:max_len])
     detections = []
     for category, rules in COMPILED_CATEGORIES:
         for pattern, reason, severity in rules:

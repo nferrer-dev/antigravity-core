@@ -8,6 +8,9 @@ and validates/executes diff-triggered `formal/manifest.json` specifications.
 from __future__ import annotations
 
 import argparse
+import ast
+import codecs
+import configparser
 from datetime import date
 import json
 import os
@@ -23,11 +26,21 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 SCHEMA_VERSION = 1
 DEFAULT_TIMEOUT_SEC = 120
+DEFAULT_INVENTORY_MAX_DEPTH = 6
 MAX_READ_BYTES = 262144
+MAX_LOCKFILE_BYTES = 8 * 1024 * 1024
+MAX_ENCODING_CHECK_BYTES = 8 * 1024 * 1024
+ENCODING_CHUNK_BYTES = 65536
 MAX_DEPS_PER_MANIFEST = 80
 MAX_OUTPUT_CHARS = 4000
+TRUNCATE_HEAD_CHARS = 1800
+TRUNCATE_TAIL_CHARS = 1800
 MAX_SCRIPTS_LISTED = 100
+MAX_CHANGED_FINDINGS = 50
+MAX_OPENGREP_RESULTS = 50
+MAX_VENDORED_MANIFESTS = 100
 
+VENDOR_DIRS = frozenset({"vendor", "third_party"})
 SKIP_DIRS = frozenset(
     {
         ".git",
@@ -47,8 +60,32 @@ SKIP_DIRS = frozenset(
         ".turbo",
         "target",
         ".cache",
+        "vendor",
+        "third_party",
+        ".corpus",
+        "data",
+        ".hypothesis",
+        ".uv_cache",
+        "htmlcov",
+        "locks",
+        "logs",
+        "tmp",
     }
 )
+SKIP_DIR_SUFFIXES = (".egg-info", ".dist-info")
+ROTATION_EXCLUDED_DOT_DIRS = frozenset({".git", ".github", ".opengrep", ".vscode", ".idea"})
+SCRIPT_EXTS = frozenset({".py", ".sh", ".ps1", ".bat", ".cmd", ".js", ".ts", ".rb"})
+LAYER1_EXTRA_EXCLUDES = (
+    "vendor",
+    "third_party",
+    ".corpus",
+    "data",
+    ".hypothesis",
+    "*.egg-info",
+    "*.dist-info",
+)
+VENV_TOOLS = frozenset({"ruff", "ty", "vulture", "pytest"})
+
 MANIFEST_EXACT_NAMES = frozenset(
     {
         "pyproject.toml",
@@ -59,6 +96,14 @@ MANIFEST_EXACT_NAMES = frozenset(
         "Makefile",
         "CMakeLists.txt",
         ".pre-commit-config.yaml",
+        "pytest.ini",
+        "ruff.toml",
+        ".ruff.toml",
+        "setup.cfg",
+        "setup.py",
+        "uv.lock",
+        "package-lock.json",
+        "poetry.lock",
     }
 )
 MANIFEST_PATTERNS = (
@@ -66,10 +111,14 @@ MANIFEST_PATTERNS = (
     re.compile(r"^docker-compose.*\.ya?ml$", re.IGNORECASE),
 )
 SECRET_NAME_RE = re.compile(
-    r"^(?:\.env(?:\.|$)|id_rsa(?:$|[._-])|id_ed25519(?:$|[._-])|secrets?(?:$|\.))",
+    r"(?:\.env(?:\.|$)|^id_rsa(?:$|[._-])|^id_ed25519(?:$|[._-])"
+    r"|(?:^|[._-])(?:secrets?|credentials?|tokens?|private[_-]?key)(?:$|[._-]))",
     re.IGNORECASE,
 )
-SECRET_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx"})
+SECRET_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx", ".p8", ".jks", ".kdbx"})
+ENV_TEMPLATE_SUFFIXES = (".example", ".sample", ".template")
+ENV_TEMPLATE_PREFIX_RE = re.compile(r"\.env(?:\.|$)", re.IGNORECASE)
+
 ALLOWED_FORMAL_ENGINES = frozenset({"quint", "z3", "lean"})
 ALLOWED_MANIFEST_KEYS = frozenset({"schema_version", "specs", "$schema"})
 ALLOWED_SPEC_KEYS = frozenset(
@@ -107,6 +156,7 @@ TEXT_CHECK_EXTS = frozenset(
         ".py",
         ".md",
         ".json",
+        ".jsonl",
         ".toml",
         ".yaml",
         ".yml",
@@ -123,6 +173,17 @@ TEXT_CHECK_EXTS = frozenset(
         ".txt",
         ".cfg",
         ".ini",
+    }
+)
+TEXT_CHECK_EXACT_NAMES = frozenset(
+    {
+        "Dockerfile",
+        "Makefile",
+        "LICENSE",
+        ".gitattributes",
+        ".gitignore",
+        ".semgrepignore",
+        ".cgcignore",
     }
 )
 CODE_EXTS = frozenset(
@@ -148,22 +209,44 @@ CODE_EXTS = frozenset(
         ".lean",
     }
 )
-FORBIDDEN_CONTROL_BYTES = frozenset(
-    set(range(0x00, 0x09)) | {0x0B, 0x0C} | set(range(0x0E, 0x20))
-)
+CONTROL_BYTES_RE = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 URL_CRED_RE = re.compile(r"(https?://)[^@\s/]+@", re.IGNORECASE)
 PRECOMMIT_REPO_RE = re.compile(r"^\s*-\s*repo:\s*(\S+)")
 PRECOMMIT_REV_RE = re.compile(r"^\s*rev:\s*([^\s#]+)")
 PRECOMMIT_ID_RE = re.compile(r"^\s*-\s*id:\s*([^\s#]+)")
 MAKE_TARGET_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9_.-]*)\s*:")
-VULTURE_EXCLUDES = ",".join(sorted(SKIP_DIRS))
+LOCK_KV_RE = re.compile(r'^(name|version)\s*=\s*"([^"]+)"')
+CONCISE_DIAG_RE = re.compile(r"^(.+?):\d+(?::\d+)?:\s")
+PYTHON_EXE_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?(?:\.exe)?$", re.IGNORECASE)
+PYTHON_ARG_TAKING_FLAGS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
+MODULE_PROBE_CODE = (
+    "import importlib.util, sys; "
+    "sys.exit(0 if all(importlib.util.find_spec(m) for m in sys.argv[1:]) else 1)"
+)
+LOCAL_PROBE_CLI_TOOLS = ("ruff", "ty", "vulture", "opengrep", "zizmor", "quint", "pytest")
+
+
+def _is_secret_segment(part: str) -> bool:
+    return bool(SECRET_NAME_RE.search(part))
 
 
 def is_secret_path(path: Path) -> bool:
     """Return True if path or any segment matches a protected secret/key file."""
     if path.suffix.lower() in SECRET_SUFFIXES:
         return True
-    return any(bool(SECRET_NAME_RE.match(part)) for part in path.parts)
+    return any(_is_secret_segment(part) for part in path.parts)
+
+
+def is_env_template_path(path: Path) -> bool:
+    """Return True for checked-in env template files outside secret directories."""
+    name_low = path.name.lower()
+    for suffix in ENV_TEMPLATE_SUFFIXES:
+        if name_low.endswith(suffix):
+            prefix = path.name[: len(path.name) - len(suffix)]
+            if ENV_TEMPLATE_PREFIX_RE.search(prefix):
+                return not any(_is_secret_segment(part) for part in path.parts[:-1])
+            return False
+    return False
 
 
 def _is_within_root(path: Path, repo_root: Path) -> bool:
@@ -177,8 +260,8 @@ def _is_within_root(path: Path, repo_root: Path) -> bool:
 
 
 def safe_read_bytes(path: Path, max_bytes: int = MAX_READ_BYTES) -> bytes:
-    """Read up to max_bytes from path after refusing any secret/key file."""
-    if is_secret_path(path):
+    """Read up to max_bytes from path after refusing secret and env-template files."""
+    if is_secret_path(path) or is_env_template_path(path):
         raise PermissionError(f"Refused to read protected secret file: {path}")
     with path.open("rb") as handle:
         return handle.read(max_bytes)
@@ -200,10 +283,30 @@ def _norm_rel(raw: str) -> str:
     return cleaned.rstrip("/")
 
 
+def _is_skipped_dir(name: str) -> bool:
+    return name in SKIP_DIRS or name.endswith(SKIP_DIR_SUFFIXES)
+
+
 def _is_manifest_file(name: str) -> bool:
     if name in MANIFEST_EXACT_NAMES:
         return True
     return any(bool(pat.match(name)) for pat in MANIFEST_PATTERNS)
+
+
+def _is_manifest_path(rel_path: Path) -> bool:
+    if _is_manifest_file(rel_path.name):
+        return True
+    return rel_path.suffix.lower() == ".service" and "systemd" in {p.lower() for p in rel_path.parent.parts}
+
+
+def _bounded_deps(deps: Sequence[str]) -> Dict[str, Any]:
+    redacted = [_redact_url_creds(d) for d in deps]
+    total = len(redacted)
+    return {
+        "deps": redacted[:MAX_DEPS_PER_MANIFEST],
+        "deps_total": total,
+        "deps_truncated": total > MAX_DEPS_PER_MANIFEST,
+    }
 
 
 def _extract_dep_groups(groups: Any, prefix: str) -> List[str]:
@@ -231,7 +334,7 @@ def _parse_pyproject(path: Path) -> Dict[str, Any]:
         "name": str(proj.get("name", "")),
         "requires_python": str(proj.get("requires-python", "")),
         "tools": sorted(str(k) for k in tool.keys()),
-        "deps": [_redact_url_creds(d) for d in deps[:MAX_DEPS_PER_MANIFEST]],
+        **_bounded_deps(deps),
     }
 
 
@@ -247,7 +350,7 @@ def _collect_json_dep_sections(data: Mapping[str, Any]) -> List[str]:
 def _parse_package_json(path: Path) -> Dict[str, Any]:
     data = json.loads(safe_read_text(path))
     if not isinstance(data, dict):
-        return {"kind": "node-package", "error": "non-object package.json"}
+        return {"kind": "node-package", "error": "non-object package.json", **_bounded_deps([])}
     scripts = data.get("scripts")
     engines = data.get("engines")
     deps = _collect_json_dep_sections(data)
@@ -256,17 +359,28 @@ def _parse_package_json(path: Path) -> Dict[str, Any]:
         "name": str(data.get("name", "")),
         "engines": engines if isinstance(engines, dict) else {},
         "scripts": sorted(str(k) for k in scripts.keys()) if isinstance(scripts, dict) else [],
-        "deps": [_redact_url_creds(d) for d in deps[:MAX_DEPS_PER_MANIFEST]],
+        **_bounded_deps(deps),
     }
+
+
+def _strip_pip_line(raw_line: str) -> Optional[str]:
+    line = raw_line.split("#", 1)[0].strip()
+    if not line or line == "\\" or line.startswith("-"):
+        return None
+    line = line.rstrip("\\").strip()
+    line = re.split(r"\s+--", line, maxsplit=1)[0].strip()
+    if not line or line.startswith("-"):
+        return None
+    return line
 
 
 def _parse_requirements(path: Path) -> Dict[str, Any]:
     deps: List[str] = []
     for raw_line in safe_read_text(path).splitlines():
-        line = raw_line.split("#", 1)[0].strip()
-        if line:
-            deps.append(_redact_url_creds(line))
-    return {"kind": "python-requirements", "deps": deps[:MAX_DEPS_PER_MANIFEST]}
+        cleaned = _strip_pip_line(raw_line)
+        if cleaned:
+            deps.append(cleaned)
+    return {"kind": "python-requirements", **_bounded_deps(deps)}
 
 
 def _parse_pre_commit(path: Path) -> Dict[str, Any]:
@@ -282,7 +396,7 @@ def _parse_pre_commit(path: Path) -> Dict[str, Any]:
         m_id = PRECOMMIT_ID_RE.match(line)
         if m_id:
             hooks.append(f"hook:{m_id.group(1)}")
-    return {"kind": "pre-commit", "deps": hooks[:MAX_DEPS_PER_MANIFEST]}
+    return {"kind": "pre-commit", **_bounded_deps(hooks)}
 
 
 def _parse_cargo_toml(path: Path) -> Dict[str, Any]:
@@ -298,7 +412,7 @@ def _parse_cargo_toml(path: Path) -> Dict[str, Any]:
         "kind": "rust-cargo",
         "name": str(pkg.get("name", "")),
         "edition": str(pkg.get("edition", "")),
-        "deps": deps[:MAX_DEPS_PER_MANIFEST],
+        **_bounded_deps(deps),
     }
 
 
@@ -322,7 +436,7 @@ def _parse_go_mod(path: Path) -> Dict[str, Any]:
     for raw_line in safe_read_text(path).splitlines():
         line = raw_line.split("//", 1)[0].strip()
         _step_go_mod_line(line, state)
-    return {"kind": "go-mod", "name": state["name"], "go": state["go"], "deps": state["deps"][:MAX_DEPS_PER_MANIFEST]}
+    return {"kind": "go-mod", "name": state["name"], "go": state["go"], **_bounded_deps(state["deps"])}
 
 
 def _parse_container_or_build(path: Path) -> Dict[str, Any]:
@@ -330,110 +444,450 @@ def _parse_container_or_build(path: Path) -> Dict[str, Any]:
     name_low = path.name.lower()
     if name_low == "dockerfile":
         imgs = [ln.strip() for ln in lines if ln.strip().upper().startswith("FROM ")]
-        return {"kind": "dockerfile", "deps": imgs[:MAX_DEPS_PER_MANIFEST]}
+        return {"kind": "dockerfile", **_bounded_deps(imgs)}
     if name_low.startswith("docker-compose"):
         imgs = [ln.strip() for ln in lines if ln.lstrip().startswith("image:")]
-        return {"kind": "docker-compose", "deps": imgs[:MAX_DEPS_PER_MANIFEST]}
+        return {"kind": "docker-compose", **_bounded_deps(imgs)}
     if name_low == "makefile":
         targets = [m.group(1) for ln in lines for m in [MAKE_TARGET_RE.match(ln)] if m]
-        return {"kind": "makefile", "deps": targets[:MAX_DEPS_PER_MANIFEST]}
-    cmake = [ln.strip() for ln in lines if ln.strip().startswith(("cmake_minimum_required", "project(", "find_package("))]
-    return {"kind": "cmake", "deps": cmake[:MAX_DEPS_PER_MANIFEST]}
+        return {"kind": "makefile", **_bounded_deps(targets)}
+    cmake = [
+        ln.strip()
+        for ln in lines
+        if ln.strip().startswith(("cmake_minimum_required", "project(", "find_package("))
+    ]
+    return {"kind": "cmake", **_bounded_deps(cmake)}
+
+
+def _parse_pytest_ini(path: Path) -> Dict[str, Any]:
+    cfg = configparser.ConfigParser(interpolation=None)
+    cfg.read_string(safe_read_text(path))
+    sec = cfg["pytest"] if "pytest" in cfg else (cfg["tool:pytest"] if "tool:pytest" in cfg else None)
+    return {
+        "kind": "pytest-ini",
+        "minversion": sec.get("minversion", "") if sec else "",
+        "testpaths": sec.get("testpaths", "") if sec else "",
+        "sections": list(cfg.sections()),
+        **_bounded_deps([]),
+    }
+
+
+def _parse_ruff_toml(path: Path) -> Dict[str, Any]:
+    data = tomllib.loads(safe_read_text(path))
+    return {
+        "kind": "ruff-config",
+        "target_version": str(data.get("target-version", "")),
+        "line_length": data.get("line-length"),
+        **_bounded_deps([]),
+    }
+
+
+def _parse_setup_cfg(path: Path) -> Dict[str, Any]:
+    cfg = configparser.ConfigParser(interpolation=None)
+    cfg.read_string(safe_read_text(path))
+    name = cfg.get("metadata", "name", fallback="")
+    py_req = cfg.get("options", "python_requires", fallback="")
+    raw_req = cfg.get("options", "install_requires", fallback="")
+    deps = [ln.strip() for ln in raw_req.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    return {"kind": "python-setup-cfg", "name": name, "requires_python": py_req, **_bounded_deps(deps)}
+
+
+def _extract_setup_call(tree: ast.AST) -> Optional[ast.Call]:
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        if (isinstance(fn, ast.Name) and fn.id == "setup") or (
+            isinstance(fn, ast.Attribute) and fn.attr == "setup"
+        ):
+            return node
+    return None
+
+
+def _extract_str_list(node: ast.AST) -> List[str]:
+    if not isinstance(node, (ast.List, ast.Tuple)):
+        return []
+    return [elt.value for elt in node.elts if isinstance(elt, ast.Constant) and isinstance(elt.value, str)]
+
+
+def _parse_setup_py(path: Path) -> Dict[str, Any]:
+    tree = ast.parse(safe_read_text(path))
+    call = _extract_setup_call(tree)
+    name = ""
+    deps: List[str] = []
+    if call is not None:
+        for kw in call.keywords:
+            if kw.arg == "name" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                name = kw.value.value
+            elif kw.arg == "install_requires":
+                deps = _extract_str_list(kw.value)
+    return {"kind": "python-setup", "name": name, **_bounded_deps(deps)}
+
+
+def _flush_lock_pkg(pkg_name: str, pkg_ver: str, deps: List[str]) -> None:
+    if pkg_name and pkg_ver:
+        deps.append(f"{pkg_name}=={pkg_ver}")
+    elif pkg_name:
+        deps.append(pkg_name)
+
+
+def _parse_toml_lockfile(path: Path, kind: str) -> Dict[str, Any]:
+    deps: List[str] = []
+    in_pkg = False
+    pkg_name = ""
+    pkg_ver = ""
+    for raw_line in safe_read_text(path, max_bytes=MAX_LOCKFILE_BYTES).splitlines():
+        stripped = raw_line.strip()
+        if stripped == "[[package]]":
+            _flush_lock_pkg(pkg_name, pkg_ver, deps)
+            in_pkg, pkg_name, pkg_ver = True, "", ""
+        elif stripped.startswith("["):
+            _flush_lock_pkg(pkg_name, pkg_ver, deps)
+            in_pkg, pkg_name, pkg_ver = False, "", ""
+        elif in_pkg:
+            m = LOCK_KV_RE.match(stripped)
+            if m and m.group(1) == "name":
+                pkg_name = m.group(2)
+            elif m and m.group(1) == "version":
+                pkg_ver = m.group(2)
+    _flush_lock_pkg(pkg_name, pkg_ver, deps)
+    return {"kind": kind, **_bounded_deps(deps)}
+
+
+def _npm_v3_deps(packages: Mapping[str, Any]) -> List[str]:
+    deps: List[str] = []
+    for pkg_key, meta in packages.items():
+        if not isinstance(pkg_key, str) or not pkg_key or not isinstance(meta, dict):
+            continue
+        pkg_name = pkg_key.rsplit("node_modules/", 1)[-1]
+        if not pkg_name:
+            continue
+        ver = str(meta.get("version", ""))
+        deps.append(f"{pkg_name}@{ver}" if ver else pkg_name)
+    return sorted(set(deps))
+
+
+def _npm_legacy_deps(legacy: Mapping[str, Any]) -> List[str]:
+    deps: List[str] = []
+    for pkg_name, meta in legacy.items():
+        ver = str(meta.get("version", "")) if isinstance(meta, dict) else ""
+        deps.append(f"{pkg_name}@{ver}" if ver else str(pkg_name))
+    return sorted(set(deps))
+
+
+def _extract_npm_lock_deps(data: Mapping[str, Any]) -> List[str]:
+    packages = data.get("packages")
+    if isinstance(packages, dict):
+        return _npm_v3_deps(packages)
+    legacy = data.get("dependencies")
+    if isinstance(legacy, dict):
+        return _npm_legacy_deps(legacy)
+    return []
+
+
+def _parse_package_lock_json(path: Path) -> Dict[str, Any]:
+    data = json.loads(safe_read_text(path, max_bytes=MAX_LOCKFILE_BYTES))
+    if not isinstance(data, dict):
+        return {"kind": "npm-lock", "error": "non-object package-lock.json", **_bounded_deps([])}
+    return {
+        "kind": "npm-lock",
+        "name": str(data.get("name", "")),
+        "lockfile_version": data.get("lockfileVersion"),
+        **_bounded_deps(_extract_npm_lock_deps(data)),
+    }
+
+
+def _parse_systemd_service(path: Path) -> Dict[str, Any]:
+    info: Dict[str, str] = {"description": "", "type": "", "restart": "", "exec_bin": ""}
+    for raw_line in safe_read_text(path).splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("#", ";", "[")) or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key_low = key.strip().lower()
+        val_clean = val.strip()
+        if key_low in ("description", "type", "restart"):
+            info[key_low] = val_clean
+        elif key_low == "execstart" and val_clean:
+            first_tok = val_clean.lstrip("-@:+!").split(None, 1)[0]
+            info["exec_bin"] = Path(first_tok).name
+    return {"kind": "systemd-service", **info, **_bounded_deps([])}
+
+
+EXACT_MANIFEST_PARSERS = {
+    "pyproject.toml": _parse_pyproject,
+    "package.json": _parse_package_json,
+    ".pre-commit-config.yaml": _parse_pre_commit,
+    "Cargo.toml": _parse_cargo_toml,
+    "go.mod": _parse_go_mod,
+    "pytest.ini": _parse_pytest_ini,
+    "ruff.toml": _parse_ruff_toml,
+    ".ruff.toml": _parse_ruff_toml,
+    "setup.cfg": _parse_setup_cfg,
+    "setup.py": _parse_setup_py,
+    "package-lock.json": _parse_package_lock_json,
+}
 
 
 def _parse_manifest_file(path: Path) -> Dict[str, Any]:
     name = path.name
+    name_low = name.lower()
     try:
-        if name == "pyproject.toml":
-            return _parse_pyproject(path)
-        if name == "package.json":
-            return _parse_package_json(path)
-        if name == ".pre-commit-config.yaml":
-            return _parse_pre_commit(path)
-        if name == "Cargo.toml":
-            return _parse_cargo_toml(path)
-        if name == "go.mod":
-            return _parse_go_mod(path)
-        if name.lower().startswith("requirements"):
+        if name == "uv.lock":
+            return _parse_toml_lockfile(path, "uv-lock")
+        if name == "poetry.lock":
+            return _parse_toml_lockfile(path, "poetry-lock")
+        if name_low.endswith(".service"):
+            return _parse_systemd_service(path)
+        parser = EXACT_MANIFEST_PARSERS.get(name)
+        if parser is not None:
+            return parser(path)
+        if name_low.startswith("requirements"):
             return _parse_requirements(path)
         return _parse_container_or_build(path)
-    except (OSError, ValueError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        return {"kind": "unparsed", "error": str(exc)}
+    except (
+        OSError,
+        ValueError,
+        SyntaxError,
+        UnicodeDecodeError,
+        configparser.Error,
+        tomllib.TOMLDecodeError,
+    ) as exc:
+        return {"kind": "unparsed", "error": str(exc), **_bounded_deps([])}
 
 
 def _keep_walk_dir(name: str) -> bool:
-    return name not in SKIP_DIRS and not is_secret_path(Path(name))
+    return not _is_skipped_dir(name) and not is_secret_path(Path(name))
 
 
-def _walk_repo_for_inventory(repo_root: Path) -> Tuple[List[Path], int]:
-    """Find manifest files up to depth 2 while counting/skipping secret files."""
-    manifest_paths: List[Path] = []
-    skipped_secrets = 0
+def _prune_walk_dirnames(
+    dirnames: List[str], depth: int, max_depth: int, in_vendor: bool, include_vendor: bool
+) -> int:
+    if depth >= max_depth or (in_vendor and not include_vendor and depth >= min(max_depth, 3)):
+        dirnames[:] = []
+        return 0
+    kept: List[str] = []
+    secret_dirs = 0
+    for d in sorted(dirnames):
+        if d in VENDOR_DIRS:
+            kept.append(d)
+        elif _is_skipped_dir(d):
+            continue
+        elif is_secret_path(Path(d)):
+            secret_dirs += 1
+        else:
+            kept.append(d)
+    dirnames[:] = kept
+    return secret_dirs
+
+
+def _classify_walk_file(
+    fp: Path, repo_root: Path, in_vendor: bool, include_vendor: bool, state: Dict[str, Any]
+) -> None:
+    rel = fp.relative_to(repo_root)
+    if is_env_template_path(rel):
+        state["env_templates"] += 1
+        return
+    if is_secret_path(rel):
+        state["secrets"] += 1
+        return
+    if not _is_manifest_path(rel) or not _is_within_root(fp, repo_root):
+        return
+    if in_vendor and not include_vendor:
+        state["vendored_manifests"].append(rel.as_posix())
+    else:
+        state["manifest_paths"].append(fp)
+
+
+def _walk_repo_for_inventory(
+    repo_root: Path, max_depth: int = DEFAULT_INVENTORY_MAX_DEPTH, include_vendor: bool = False
+) -> Dict[str, Any]:
+    """Find manifests up to max_depth while tracking secrets, env templates, and vendor paths."""
+    state: Dict[str, Any] = {
+        "manifest_paths": [],
+        "vendored_manifests": [],
+        "secrets": 0,
+        "env_templates": 0,
+        "secret_dirs": 0,
+    }
     for dirpath, dirnames, filenames in os.walk(repo_root, topdown=True, followlinks=False):
         rel_dir = Path(dirpath).relative_to(repo_root)
         depth = 0 if str(rel_dir) == "." else len(rel_dir.parts)
-        dirnames[:] = [] if depth >= 2 else sorted(d for d in dirnames if _keep_walk_dir(d))
+        in_vendor = any(p in VENDOR_DIRS for p in rel_dir.parts)
+        state["secret_dirs"] += _prune_walk_dirnames(dirnames, depth, max_depth, in_vendor, include_vendor)
         for fname in sorted(filenames):
-            fp = Path(dirpath) / fname
-            if is_secret_path(fp.relative_to(repo_root)):
-                skipped_secrets += 1
-            elif _is_manifest_file(fname) and _is_within_root(fp, repo_root):
-                manifest_paths.append(fp)
-    return manifest_paths, skipped_secrets
+            _classify_walk_file(Path(dirpath) / fname, repo_root, in_vendor, include_vendor, state)
+    return {
+        "manifest_paths": state["manifest_paths"],
+        "vendored_manifests": sorted(state["vendored_manifests"])[:MAX_VENDORED_MANIFESTS],
+        "skipped_secret_count": state["secrets"],
+        "skipped_env_template_count": state["env_templates"],
+        "skipped_secret_dirs": state["secret_dirs"],
+    }
 
 
 def _is_safe_top_entry(entry: Path, repo_root: Path) -> bool:
-    if entry.name in SKIP_DIRS or is_secret_path(Path(entry.name)):
+    if _is_skipped_dir(entry.name) or is_secret_path(Path(entry.name)):
         return False
     return _is_within_root(entry, repo_root)
 
 
-def _collect_scripts_dir(repo_root: Path) -> List[str]:
-    scripts_dir = repo_root / "scripts"
-    if not scripts_dir.is_dir() or not _is_within_root(scripts_dir, repo_root):
+def _git_ignored_paths(repo_root: Path, rel_paths: Sequence[str], timeout_sec: int = 10) -> Set[str]:
+    if not rel_paths or shutil.which("git") is None:
+        return set()
+    payload = ("\x00".join(rel_paths) + "\x00").encode("utf-8")
+    try:
+        proc = subprocess.run(
+            [
+                "git",
+                "--no-pager",
+                "-c",
+                "safe.directory=*",
+                "-c",
+                "core.quotepath=false",
+                "check-ignore",
+                "-z",
+                "--stdin",
+            ],
+            shell=False,
+            cwd=str(repo_root),
+            env=_readonly_env(),
+            input=payload,
+            capture_output=True,
+            text=False,
+            timeout=min(timeout_sec, 10),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    if proc.returncode != 0:
+        return set()
+    return {_norm_rel(tok) for tok in proc.stdout.decode("utf-8", errors="replace").split("\x00") if tok}
+
+
+def _collect_named_scripts_dir(repo_root: Path, rel_dir: str) -> List[str]:
+    target_dir = repo_root / rel_dir
+    if not target_dir.is_dir() or not _is_within_root(target_dir, repo_root):
         return []
     out: List[str] = []
-    for item in sorted(scripts_dir.iterdir(), key=lambda p: p.name):
-        if item.is_file() and not is_secret_path(Path("scripts") / item.name):
-            out.append(f"scripts/{item.name}")
+    for item in sorted(target_dir.iterdir(), key=lambda p: p.name):
+        rel = f"{rel_dir}/{item.name}"
+        if (
+            item.is_file()
+            and item.suffix.lower() in SCRIPT_EXTS
+            and not is_secret_path(Path(rel))
+            and _is_within_root(item, repo_root)
+        ):
+            out.append(rel)
     return out
 
 
-def _collect_top_level_entries(repo_root: Path) -> Tuple[List[str], List[str]]:
+def _collect_top_level_entries(repo_root: Path) -> Tuple[List[str], List[str], List[str]]:
     dirs: List[str] = []
-    scripts: List[str] = []
+    raw_scripts: List[str] = []
+    raw_root_files: List[str] = []
     for entry in sorted(repo_root.iterdir(), key=lambda p: p.name):
         if not _is_safe_top_entry(entry, repo_root):
             continue
         if entry.is_dir():
             dirs.append(entry.name)
         elif entry.is_file() and not _is_manifest_file(entry.name):
-            scripts.append(entry.name)
-    scripts.extend(_collect_scripts_dir(repo_root))
-    return dirs, scripts[:MAX_SCRIPTS_LISTED]
+            if entry.suffix.lower() in SCRIPT_EXTS:
+                raw_scripts.append(entry.name)
+            else:
+                raw_root_files.append(entry.name)
+    raw_scripts.extend(_collect_named_scripts_dir(repo_root, "scripts"))
+    raw_scripts.extend(_collect_named_scripts_dir(repo_root, ".agents/scripts"))
+    ignored = _git_ignored_paths(repo_root, raw_scripts + raw_root_files)
+    scripts = [p for p in raw_scripts if _norm_rel(p) not in ignored]
+    root_files = [p for p in raw_root_files if _norm_rel(p) not in ignored]
+    return dirs, scripts, root_files
 
 
-def collect_inventory(repo_path: Path) -> Dict[str, Any]:
+def _probe_z3_tool(repo_root: Path, timeout_sec: int) -> Dict[str, Any]:
+    code = "import importlib.metadata, z3; print(importlib.metadata.version('z3-solver'))"
+    res = _run_readonly_cmd(
+        ["python", "-B", "-c", code],
+        repo_root,
+        min(timeout_sec, 10),
+        required_modules=("z3",),
+    )
+    if res["status"] != "passed":
+        res = _run_readonly_cmd(
+            ["python", "-B", "-c", "import z3; print(z3.get_version_string())"],
+            repo_root,
+            min(timeout_sec, 10),
+            required_modules=("z3",),
+        )
+    py_path = res["command"][0] if res["command"] else None
+    if res["status"] == "passed":
+        ver = next((ln.strip() for ln in res["stdout"].splitlines() if ln.strip()), "")
+        return {"status": "available", "version": ver, "python": py_path}
+    return {"status": "unavailable", "version": "", "python": py_path}
+
+
+def _probe_one_cli_tool(name: str, repo_root: Path, timeout_sec: int) -> Dict[str, Any]:
+    res = _run_readonly_cmd([name, "--version"], repo_root, min(timeout_sec, 10))
+    if name == "pytest" and res["status"] == "unavailable":
+        res = _run_readonly_cmd(
+            ["python", "-B", "-m", "pytest", "--version"],
+            repo_root,
+            min(timeout_sec, 10),
+            required_modules=("pytest",),
+        )
+    passed = res["status"] == "passed"
+    raw_out = res["stdout"] or res["stderr"]
+    ver = next((ln.strip() for ln in raw_out.splitlines() if ln.strip()), "") if passed else ""
+    cmd = res["command"]
+    return {
+        "status": "available" if passed else res["status"],
+        "version": ver,
+        "path": cmd[0] if passed and cmd else None,
+    }
+
+
+def probe_local_tools(repo_root: Path, timeout_sec: int = 10) -> Dict[str, Any]:
+    """Probe installed local tooling versions read-only without mutating the repo."""
+    tools = {name: _probe_one_cli_tool(name, repo_root, timeout_sec) for name in LOCAL_PROBE_CLI_TOOLS}
+    tools["z3"] = _probe_z3_tool(repo_root, timeout_sec)
+    return tools
+
+
+def collect_inventory(
+    repo_path: Path,
+    max_depth: int = DEFAULT_INVENTORY_MAX_DEPTH,
+    include_vendor: bool = False,
+    include_local_tools: bool = False,
+) -> Dict[str, Any]:
     """Collect read-only manifest, dependency, and structure inventory for one repo."""
     if not repo_path.is_dir():
         return {"repo": str(repo_path), "status": "error", "error": "Repository directory does not exist"}
     repo_root = repo_path.resolve()
-    manifest_paths, skipped_secrets = _walk_repo_for_inventory(repo_root)
+    walk = _walk_repo_for_inventory(repo_root, max_depth=max(0, max_depth), include_vendor=include_vendor)
     manifests = []
-    for mp in manifest_paths:
+    for mp in walk["manifest_paths"]:
         parsed = _parse_manifest_file(mp)
         parsed["path"] = mp.relative_to(repo_root).as_posix()
         manifests.append(parsed)
-    dirs, scripts = _collect_top_level_entries(repo_root)
-    return {
+    dirs, scripts, root_files = _collect_top_level_entries(repo_root)
+    scripts_total = len(scripts)
+    report: Dict[str, Any] = {
         "repo": str(repo_root),
         "status": "ok",
         "manifests": manifests,
+        "vendored_manifests": walk["vendored_manifests"],
         "top_level_dirs": dirs,
-        "top_level_scripts": scripts,
+        "top_level_scripts": scripts[:MAX_SCRIPTS_LISTED],
+        "scripts_total": scripts_total,
+        "scripts_truncated": scripts_total > MAX_SCRIPTS_LISTED,
+        "root_files": root_files[:MAX_SCRIPTS_LISTED],
         "has_formal_manifest": (repo_root / "formal" / "manifest.json").is_file(),
-        "skipped_secret_count": skipped_secrets,
+        "skipped_secret_count": walk["skipped_secret_count"],
+        "skipped_env_template_count": walk["skipped_env_template_count"],
+        "skipped_secret_dirs": walk["skipped_secret_dirs"],
     }
+    if include_local_tools:
+        report["local_tools"] = probe_local_tools(repo_root)
+    return report
 
 
 def _readonly_env() -> Dict[str, str]:
@@ -443,14 +897,100 @@ def _readonly_env() -> Dict[str, str]:
     return env
 
 
-def _resolve_python(repo_root: Path) -> str:
-    for candidate in (
-        repo_root / ".venv" / "Scripts" / "python.exe",
-        repo_root / ".venv" / "bin" / "python",
-    ):
-        if candidate.is_file():
-            return str(candidate)
-    return sys.executable
+def _dedupe_exe_paths(raw: Sequence[str]) -> List[str]:
+    seen: Set[str] = set()
+    unique: List[str] = []
+    for exe in raw:
+        try:
+            key = os.path.normcase(os.path.realpath(exe))
+        except OSError:
+            key = os.path.normcase(exe)
+        if key not in seen:
+            seen.add(key)
+            unique.append(exe)
+    return unique
+
+
+def _python_candidates(repo_root: Path) -> List[str]:
+    raw: List[str] = []
+    for venv_dir in (".venv", "venv"):
+        for candidate in (
+            repo_root / venv_dir / "Scripts" / "python.exe",
+            repo_root / venv_dir / "bin" / "python",
+        ):
+            if candidate.is_file():
+                raw.append(str(candidate))
+    if sys.executable:
+        raw.append(sys.executable)
+    for cmd_name in ("python", "python3"):
+        if found := shutil.which(cmd_name):
+            raw.append(found)
+    return _dedupe_exe_paths(raw)
+
+
+def _python_has_modules(python_exe: str, modules: Sequence[str], timeout_sec: int = 10) -> bool:
+    top_mods = [m.split(".", 1)[0] for m in modules if m]
+    if not top_mods:
+        return True
+    try:
+        # Never pass -S here: site-packages must remain enabled to detect installed modules.
+        proc = subprocess.run(
+            [python_exe, "-B", "-c", MODULE_PROBE_CODE, *top_mods],
+            shell=False,
+            env=_readonly_env(),
+            capture_output=True,
+            text=True,
+            timeout=min(timeout_sec, 10),
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _resolve_python(repo_root: Path, required_modules: Sequence[str] = ()) -> str:
+    candidates = _python_candidates(repo_root)
+    if not candidates:
+        return sys.executable
+    if not required_modules:
+        return candidates[0]
+    for cand in candidates:
+        if _python_has_modules(cand, required_modules):
+            return cand
+    return candidates[0]
+
+
+def _resolve_venv_tool(tool_name: str, repo_root: Path) -> Optional[str]:
+    if "/" in tool_name or "\\" in tool_name:
+        return None
+    base = Path(tool_name).stem.lower()
+    if base not in VENV_TOOLS:
+        return None
+    for venv_dir in (".venv", "venv"):
+        for sub_dir, suffix in (("Scripts", ".exe"), ("Scripts", ".cmd"), ("Scripts", ""), ("bin", "")):
+            cand = repo_root / venv_dir / sub_dir / f"{base}{suffix}"
+            if cand.is_file() and os.access(cand, os.X_OK):
+                return str(cand)
+    return None
+
+
+def _is_dont_write_bytecode_flag(tok: str) -> bool:
+    return tok == "-B" or (not tok.startswith("--") and "B" in tok[1:])
+
+
+def _inspect_python_args(args: Sequence[str]) -> Tuple[bool, Optional[str]]:
+    has_b = False
+    idx = 0
+    while idx < len(args):
+        tok = args[idx]
+        if tok == "-m":
+            mod = args[idx + 1].split(".", 1)[0] if idx + 1 < len(args) else None
+            return has_b, mod
+        if tok in ("-c", "-", "--") or not tok.startswith("-"):
+            return has_b, None
+        if _is_dont_write_bytecode_flag(tok):
+            has_b = True
+        idx += 2 if tok in PYTHON_ARG_TAKING_FLAGS else 1
+    return has_b, None
 
 
 def _inject_pytest_nocache(args: List[str]) -> List[str]:
@@ -469,27 +1009,54 @@ def _inject_pytest_nocache(args: List[str]) -> List[str]:
     return out
 
 
-def _prepare_argv(argv: Sequence[str], repo_root: Path) -> Tuple[Optional[List[str]], Optional[str]]:
+def _prepare_python_argv(
+    cmd: List[str], repo_root: Path, required_modules: Sequence[str]
+) -> List[str]:
+    has_b, invoked_mod = _inspect_python_args(cmd[1:])
+    mods = tuple(dict.fromkeys(([invoked_mod] if invoked_mod else []) + list(required_modules)))
+    is_explicit_path = "/" in cmd[0] or "\\" in cmd[0]
+    py_exe = cmd[0] if is_explicit_path else _resolve_python(repo_root, mods)
+    rest = list(cmd[1:]) if has_b else ["-B"] + list(cmd[1:])
+    return [py_exe] + _inject_pytest_nocache(rest)
+
+
+def _prepare_pytest_argv(
+    cmd: List[str], repo_root: Path, required_modules: Sequence[str]
+) -> Tuple[Optional[List[str]], Optional[str]]:
+    if required_modules:
+        mods = tuple(dict.fromkeys(["pytest", *required_modules]))
+        py_exe = _resolve_python(repo_root, mods)
+        tail = cmd[1:] if "no:cacheprovider" in cmd else ["-p", "no:cacheprovider"] + cmd[1:]
+        return [py_exe, "-B", "-m", "pytest"] + tail, None
+    resolved = _resolve_venv_tool(cmd[0], repo_root) or shutil.which(cmd[0])
+    if resolved is None:
+        return None, f"Executable not found: {cmd[0]}"
+    tail = cmd[1:] if "no:cacheprovider" in cmd else ["-p", "no:cacheprovider"] + cmd[1:]
+    return [resolved] + tail, None
+
+
+def _prepare_argv(
+    argv: Sequence[str], repo_root: Path, required_modules: Sequence[str] = ()
+) -> Tuple[Optional[List[str]], Optional[str]]:
     if not argv:
         return None, "Empty command"
     cmd = list(argv)
     head_name = Path(cmd[0]).name.lower()
-    if head_name in ("python", "python3", "python.exe"):
-        rest = cmd[1:] if "-B" in cmd[1:] else ["-B"] + cmd[1:]
-        return [_resolve_python(repo_root)] + _inject_pytest_nocache(rest), None
-    resolved = shutil.which(cmd[0])
+    if PYTHON_EXE_RE.match(head_name):
+        return _prepare_python_argv(cmd, repo_root, required_modules), None
+    if head_name in ("pytest", "pytest.exe"):
+        return _prepare_pytest_argv(cmd, repo_root, required_modules)
+    resolved = _resolve_venv_tool(cmd[0], repo_root) or shutil.which(cmd[0])
     if resolved is None:
         return None, f"Executable not found: {cmd[0]}"
-    cmd[0] = resolved
-    if head_name in ("pytest", "pytest.exe") and "no:cacheprovider" not in cmd:
-        cmd = [resolved, "-p", "no:cacheprovider"] + cmd[1:]
-    return cmd, None
+    return [resolved] + cmd[1:], None
 
 
 def _truncate_text(text: str) -> str:
     if len(text) <= MAX_OUTPUT_CHARS:
         return text
-    return text[:MAX_OUTPUT_CHARS] + "\n...[truncated]"
+    omitted = len(text) - TRUNCATE_HEAD_CHARS - TRUNCATE_TAIL_CHARS
+    return f"{text[:TRUNCATE_HEAD_CHARS]}\n...[truncated {omitted} chars]...\n{text[-TRUNCATE_TAIL_CHARS:]}"
 
 
 def _maybe_truncate(text: str, truncate: bool) -> str:
@@ -497,9 +1064,13 @@ def _maybe_truncate(text: str, truncate: bool) -> str:
 
 
 def _run_readonly_cmd(
-    argv: Sequence[str], repo_root: Path, timeout_sec: int, truncate: bool = True
+    argv: Sequence[str],
+    repo_root: Path,
+    timeout_sec: int,
+    truncate: bool = True,
+    required_modules: Sequence[str] = (),
 ) -> Dict[str, Any]:
-    prepared, err = _prepare_argv(argv, repo_root)
+    prepared, err = _prepare_argv(argv, repo_root, required_modules=required_modules)
     if prepared is None:
         return {"status": "unavailable", "returncode": None, "command": list(argv), "stdout": "", "stderr": err or ""}
     try:
@@ -535,7 +1106,7 @@ def _run_readonly_cmd(
 
 def _git_lines(repo_root: Path, git_args: Sequence[str], timeout_sec: int) -> Tuple[int, List[str]]:
     res = _run_readonly_cmd(
-        ["git", "--no-pager", "-c", "safe.directory=*"] + list(git_args),
+        ["git", "--no-pager", "-c", "safe.directory=*", "-c", "core.quotepath=false"] + list(git_args),
         repo_root,
         timeout_sec,
         truncate=False,
@@ -550,30 +1121,64 @@ def _keep_changed_rel(rel: str) -> bool:
     if not rel:
         return False
     parts = Path(rel).parts
-    if any(p in SKIP_DIRS for p in parts):
+    if any(_is_skipped_dir(p) for p in parts):
         return False
     return not is_secret_path(Path(rel))
+
+
+def _check_commit_cap_hit(repo_root: Path, since_days: int, last_commits: int, timeout_sec: int) -> bool:
+    if last_commits <= 0:
+        return False
+    rc, count_lines = _git_lines(
+        repo_root,
+        ["rev-list", "--count", f"--since={since_days} days ago", f"--max-count={last_commits + 1}", "HEAD"],
+        timeout_sec,
+    )
+    if rc != 0 or not count_lines:
+        return False
+    try:
+        return int(count_lines[0]) > last_commits
+    except ValueError:
+        return False
+
+
+def collect_git_diff_info(
+    repo_root: Path, since_days: int, last_commits: int, timeout_sec: int
+) -> Dict[str, Any]:
+    """Collect changed files, deleted files, and commit-cap status using read-only git."""
+    rc, inside = _git_lines(repo_root, ["rev-parse", "--is-inside-work-tree"], timeout_sec)
+    if rc != 0 or inside != ["true"]:
+        return {"git_status": "not_git_repo", "changed_files": [], "deleted_files": [], "commit_cap_hit": False}
+    since_arg = f"--since={since_days} days ago"
+    _, log_files = _git_lines(repo_root, ["log", since_arg, "-n", str(last_commits), "--name-only", "--pretty=format:"], timeout_sec)
+    _, wt_files = _git_lines(repo_root, ["diff", "--name-only", "HEAD"], timeout_sec)
+    _, untracked = _git_lines(repo_root, ["ls-files", "--others", "--exclude-standard"], timeout_sec)
+    _, del_wt = _git_lines(repo_root, ["diff", "--name-only", "--diff-filter=D", "HEAD"], timeout_sec)
+    _, del_log = _git_lines(
+        repo_root,
+        ["log", since_arg, "-n", str(last_commits), "--diff-filter=D", "--name-only", "--pretty=format:"],
+        timeout_sec,
+    )
+    deleted_set = {
+        rel for rel in (del_wt + del_log) if _keep_changed_rel(rel) and not (repo_root / rel).exists()
+    }
+    changed_set = {
+        rel for rel in (log_files + wt_files + untracked) if _keep_changed_rel(rel) and rel not in deleted_set
+    }
+    return {
+        "git_status": "ok",
+        "changed_files": sorted(changed_set),
+        "deleted_files": sorted(deleted_set),
+        "commit_cap_hit": _check_commit_cap_hit(repo_root, since_days, last_commits, timeout_sec),
+    }
 
 
 def collect_changed_files(
     repo_root: Path, since_days: int, last_commits: int, timeout_sec: int
 ) -> Tuple[str, List[str]]:
     """Collect changed repo-relative paths using read-only git commands."""
-    rc, inside = _git_lines(repo_root, ["rev-parse", "--is-inside-work-tree"], timeout_sec)
-    if rc != 0 or inside != ["true"]:
-        return "not_git_repo", []
-    changed: Set[str] = set()
-    _, log_files = _git_lines(
-        repo_root,
-        ["log", f"--since={since_days} days ago", "-n", str(last_commits), "--name-only", "--pretty=format:"],
-        timeout_sec,
-    )
-    changed.update(log_files)
-    _, wt_files = _git_lines(repo_root, ["diff", "--name-only", "HEAD"], timeout_sec)
-    changed.update(wt_files)
-    _, untracked = _git_lines(repo_root, ["ls-files", "--others", "--exclude-standard"], timeout_sec)
-    changed.update(untracked)
-    return "ok", sorted(rel for rel in changed if _keep_changed_rel(rel))
+    info = collect_git_diff_info(repo_root, since_days, last_commits, timeout_sec)
+    return str(info["git_status"]), list(info["changed_files"])
 
 
 def _dir_has_code(dir_path: Path) -> bool:
@@ -585,22 +1190,26 @@ def _dir_has_code(dir_path: Path) -> bool:
     return False
 
 
-def _is_rotating_candidate(entry: Path, repo_root: Path) -> bool:
-    if not entry.is_dir() or entry.name.startswith("."):
-        return False
-    return _is_safe_top_entry(entry, repo_root)
+def _classify_rotation_dir(
+    entry: Path, repo_root: Path, all_dirs: List[str], code_dirs: List[str]
+) -> None:
+    if not entry.is_dir() or not _is_safe_top_entry(entry, repo_root):
+        return
+    if entry.name.startswith("."):
+        if entry.name not in ROTATION_EXCLUDED_DOT_DIRS and _dir_has_code(entry):
+            code_dirs.append(entry.name)
+        return
+    all_dirs.append(entry.name)
+    if _dir_has_code(entry):
+        code_dirs.append(entry.name)
 
 
 def select_rotating_subsystem(repo_root: Path, iso_week: Optional[int] = None) -> Dict[str, Any]:
-    """Deterministically pick 1 top-level directory by ISO week modulo count."""
+    """Deterministically pick 1 top-level code directory (including harness dot-dirs) by ISO week."""
     all_dirs: List[str] = []
     code_dirs: List[str] = []
     for entry in sorted(repo_root.iterdir(), key=lambda p: p.name):
-        if not _is_rotating_candidate(entry, repo_root):
-            continue
-        all_dirs.append(entry.name)
-        if _dir_has_code(entry):
-            code_dirs.append(entry.name)
+        _classify_rotation_dir(entry, repo_root, all_dirs, code_dirs)
     candidates = code_dirs if code_dirs else all_dirs
     week = date.today().isocalendar().week if iso_week is None else iso_week
     selected = candidates[week % len(candidates)] if candidates else None
@@ -617,66 +1226,338 @@ def _has_file_with_ext(repo_root: Path, exts: Sequence[str]) -> bool:
     return False
 
 
-def _inspect_text_bytes(raw: bytes) -> List[str]:
-    issues: List[str] = []
-    if raw.startswith(b"\xef\xbb\xbf"):
-        issues.append("utf8_bom")
-    if b"\r" in raw:
-        issues.append("crlf_or_cr")
-    if any(b in FORBIDDEN_CONTROL_BYTES for b in raw):
-        issues.append("control_bytes")
+def _scan_text_chunk(
+    chunk: bytes, decoder: codecs.IncrementalDecoder, check_cr: bool, flags: Dict[str, bool]
+) -> None:
+    if check_cr and not flags["cr"] and b"\r" in chunk:
+        flags["cr"] = True
+    if not flags["ctrl"] and CONTROL_BYTES_RE.search(chunk):
+        flags["ctrl"] = True
+    if not flags["utf8"]:
+        try:
+            decoder.decode(chunk, final=False)
+        except UnicodeDecodeError:
+            flags["utf8"] = True
+
+
+def _format_encoding_issues(flags: Mapping[str, bool]) -> List[str]:
+    ordered = (("bom", "utf8_bom"), ("cr", "crlf_or_cr"), ("ctrl", "control_bytes"), ("utf8", "invalid_utf8"))
+    return [label for key, label in ordered if flags[key]]
+
+
+def _finalize_utf8_stream(
+    decoder: codecs.IncrementalDecoder, hit_cap: bool, flags: Dict[str, bool]
+) -> None:
+    if hit_cap or flags["utf8"]:
+        return
     try:
-        raw.decode("utf-8")
+        decoder.decode(b"", final=True)
     except UnicodeDecodeError:
-        issues.append("invalid_utf8")
-    return issues
+        flags["utf8"] = True
+
+
+def _stream_inspect_text_file(
+    path: Path, check_cr: bool = True, max_bytes: int = MAX_ENCODING_CHECK_BYTES
+) -> List[str]:
+    if is_secret_path(path) or is_env_template_path(path):
+        raise PermissionError(f"Refused to read protected secret file: {path}")
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    flags = {"bom": False, "cr": False, "ctrl": False, "utf8": False}
+    read_total = 0
+    hit_cap = False
+    with path.open("rb") as handle:
+        while read_total < max_bytes:
+            chunk = handle.read(min(ENCODING_CHUNK_BYTES, max_bytes - read_total))
+            if not chunk:
+                break
+            flags["bom"] = flags["bom"] or (read_total == 0 and chunk.startswith(b"\xef\xbb\xbf"))
+            read_total += len(chunk)
+            _scan_text_chunk(chunk, decoder, check_cr, flags)
+        else:
+            hit_cap = bool(handle.read(1))
+    _finalize_utf8_stream(decoder, hit_cap, flags)
+    return _format_encoding_issues(flags)
 
 
 def _is_checkable_text_file(repo_root: Path, rel: str) -> bool:
     fp = repo_root / rel
     if is_secret_path(Path(rel)) or not fp.is_file():
         return False
-    return fp.suffix.lower() in TEXT_CHECK_EXTS and _is_within_root(fp, repo_root)
+    is_text_name = fp.suffix.lower() in TEXT_CHECK_EXTS or fp.name in TEXT_CHECK_EXACT_NAMES
+    return is_text_name and _is_within_root(fp, repo_root)
 
 
-def check_changed_files_encoding(repo_root: Path, changed_files: Sequence[str]) -> Dict[str, Any]:
+def _git_eol_attrs(repo_root: Path, rel_paths: Sequence[str], timeout_sec: int) -> Dict[str, str]:
+    if not rel_paths or shutil.which("git") is None:
+        return {}
+    payload = ("\x00".join(rel_paths) + "\x00").encode("utf-8")
+    try:
+        proc = subprocess.run(
+            [
+                "git",
+                "--no-pager",
+                "-c",
+                "safe.directory=*",
+                "-c",
+                "core.quotepath=false",
+                "check-attr",
+                "-z",
+                "eol",
+                "--stdin",
+            ],
+            shell=False,
+            cwd=str(repo_root),
+            env=_readonly_env(),
+            input=payload,
+            capture_output=True,
+            text=False,
+            timeout=min(timeout_sec, 15),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    if proc.returncode != 0:
+        return {}
+    tokens = proc.stdout.decode("utf-8", errors="replace").split("\x00")
+    return {
+        _norm_rel(tokens[idx]): tokens[idx + 2].lower()
+        for idx in range(0, len(tokens) - 2, 3)
+        if tokens[idx]
+    }
+
+
+def _git_index_blob_has_cr(repo_root: Path, rel: str, timeout_sec: int) -> Optional[bool]:
+    if shutil.which("git") is None:
+        return None
+    try:
+        proc = subprocess.run(
+            ["git", "--no-pager", "-c", "safe.directory=*", "show", f":{rel}"],
+            shell=False,
+            cwd=str(repo_root),
+            env=_readonly_env(),
+            capture_output=True,
+            text=False,
+            timeout=min(timeout_sec, 10),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return b"\r" in proc.stdout if proc.returncode == 0 else None
+
+
+def _git_encoding_context(
+    repo_root: Path, checkable: Sequence[str], timeout_sec: int
+) -> Dict[str, Any]:
+    rc, inside = _git_lines(repo_root, ["rev-parse", "--is-inside-work-tree"], timeout_sec)
+    if rc != 0 or inside != ["true"]:
+        return {"autocrlf_true": False, "eol_attrs": {}, "dirty_or_untracked": set()}
+    _, cfg_lines = _git_lines(repo_root, ["config", "--get", "core.autocrlf"], timeout_sec)
+    autocrlf_true = bool(cfg_lines and cfg_lines[0].lower() == "true")
+    eol_attrs = _git_eol_attrs(repo_root, checkable, timeout_sec)
+    dirty_or_untracked: Set[str] = set()
+    if autocrlf_true:
+        _, wt_dirty = _git_lines(repo_root, ["diff", "--name-only"], timeout_sec)
+        _, untracked = _git_lines(repo_root, ["ls-files", "--others", "--exclude-standard"], timeout_sec)
+        dirty_or_untracked.update(wt_dirty)
+        dirty_or_untracked.update(untracked)
+    return {
+        "autocrlf_true": autocrlf_true,
+        "eol_attrs": eol_attrs,
+        "dirty_or_untracked": dirty_or_untracked,
+    }
+
+
+def _inspect_repo_file_encoding(
+    repo_root: Path, rel: str, ctx: Mapping[str, Any], timeout_sec: int
+) -> List[str]:
+    fp = repo_root / rel
+    if ctx["eol_attrs"].get(rel, "") == "crlf":
+        return _stream_inspect_text_file(fp, check_cr=False)
+    if ctx["autocrlf_true"] and rel not in ctx["dirty_or_untracked"]:
+        blob_cr = _git_index_blob_has_cr(repo_root, rel, timeout_sec)
+        if blob_cr is None:
+            return _stream_inspect_text_file(fp, check_cr=True)
+        issues = _stream_inspect_text_file(fp, check_cr=False)
+        if blob_cr and "crlf_or_cr" not in issues:
+            issues.append("crlf_or_cr")
+        return issues
+    return _stream_inspect_text_file(fp, check_cr=True)
+
+
+def check_changed_files_encoding(
+    repo_root: Path, changed_files: Sequence[str], timeout_sec: int = 30
+) -> Dict[str, Any]:
     """Verify UTF-8 no-BOM LF hygiene on existing non-secret changed text files."""
-    checked = 0
+    checkable = [rel for rel in changed_files if _is_checkable_text_file(repo_root, rel)]
+    ctx = _git_encoding_context(repo_root, checkable, timeout_sec)
     violations: List[Dict[str, Any]] = []
-    for rel in changed_files:
-        if not _is_checkable_text_file(repo_root, rel):
-            continue
-        checked += 1
+    for rel in checkable:
         try:
-            issues = _inspect_text_bytes(safe_read_bytes(repo_root / rel))
+            issues = _inspect_repo_file_encoding(repo_root, rel, ctx, timeout_sec)
         except (OSError, PermissionError) as exc:
             issues = [f"read_error:{exc}"]
         if issues:
             violations.append({"path": rel, "issues": issues})
-    return {"status": "failed" if violations else "passed", "checked_files": checked, "violations": violations}
+    return {
+        "status": "failed" if violations else "passed",
+        "checked_files": len(checkable),
+        "violations": violations,
+    }
+
+
+def _vulture_excludes_for_repo(repo_root: Path) -> str:
+    root_posix = repo_root.as_posix().rstrip("/")
+    patterns: List[str] = []
+    for entry in sorted(SKIP_DIRS) + list(SKIP_DIR_SUFFIXES):
+        pat = f"*{entry}" if entry.endswith("-info") else entry
+        patterns.append(f"{root_posix}/{pat}/*")
+        patterns.append(f"{root_posix}/*/{pat}/*")
+    return ",".join(patterns)
+
+
+def _relativize_diag_path(raw_path: str, repo_root: Path) -> str:
+    cleaned = raw_path.strip()
+    p = Path(cleaned)
+    if p.is_absolute():
+        try:
+            return _norm_rel(p.resolve().relative_to(repo_root).as_posix())
+        except ValueError:
+            pass
+    return _norm_rel(cleaned)
+
+
+def _summarize_concise_diagnostics(
+    res: Dict[str, Any], repo_root: Path, changed_files: Sequence[str]
+) -> Dict[str, Any]:
+    changed_py = {_norm_rel(p) for p in changed_files if p.endswith(".py")}
+    if res["status"] not in ("passed", "failed"):
+        return {
+            **res,
+            "stdout": _truncate_text(res["stdout"]),
+            "stderr": _truncate_text(res["stderr"]),
+            "total_findings": 0,
+            "changed_files_findings_count": 0,
+            "changed_files_findings": [],
+            "changed_files_status": res["status"],
+        }
+    total_findings = 0
+    changed_lines: List[str] = []
+    for line in res["stdout"].splitlines():
+        m = CONCISE_DIAG_RE.match(line)
+        if not m:
+            continue
+        total_findings += 1
+        if _relativize_diag_path(m.group(1), repo_root) in changed_py:
+            changed_lines.append(line)
+    changed_status = "skipped" if not changed_py else ("failed" if changed_lines else "passed")
+    return {
+        **res,
+        "stdout": _truncate_text(res["stdout"]),
+        "stderr": _truncate_text(res["stderr"]),
+        "total_findings": total_findings,
+        "changed_files_findings_count": len(changed_lines),
+        "changed_files_findings": changed_lines[:MAX_CHANGED_FINDINGS],
+        "changed_files_status": changed_status,
+    }
+
+
+def _compact_opengrep_item(item: Any) -> Dict[str, Any]:
+    if not isinstance(item, dict):
+        return {"raw": _truncate_text(str(item))}
+    extra = item.get("extra") if isinstance(item.get("extra"), dict) else {}
+    start = item.get("start") if isinstance(item.get("start"), dict) else {}
+    return {
+        "check_id": str(item.get("check_id", "")),
+        "path": _norm_rel(str(item.get("path", ""))),
+        "line": start.get("line"),
+        "severity": str(extra.get("severity", "")),
+        "message": str(extra.get("message", ""))[:200],
+    }
+
+
+def _parse_opengrep_json(raw_stdout: str) -> Tuple[Optional[Mapping[str, Any]], Optional[str]]:
+    try:
+        data = json.loads(raw_stdout)
+    except ValueError as exc:
+        return None, str(exc)
+    if not isinstance(data, dict):
+        return None, None
+    return data, None
+
+
+def _as_list(val: Any) -> List[Any]:
+    return val if isinstance(val, list) else []
+
+
+def _summarize_opengrep(res: Dict[str, Any]) -> Dict[str, Any]:
+    if res["status"] not in ("passed", "failed") or not res["stdout"]:
+        return {**res, "stdout": _truncate_text(res["stdout"]), "stderr": _truncate_text(res["stderr"])}
+    data, parse_err = _parse_opengrep_json(res["stdout"])
+    if data is None:
+        extra = {"parse_error": parse_err} if parse_err else {}
+        return {**res, "stdout": _truncate_text(res["stdout"]), "stderr": _truncate_text(res["stderr"]), **extra}
+    raw_results = _as_list(data.get("results"))
+    raw_errors = _as_list(data.get("errors"))
+    paths_obj = data.get("paths")
+    scanned = _as_list(paths_obj.get("scanned")) if isinstance(paths_obj, dict) else []
+    return {
+        "status": res["status"],
+        "returncode": res["returncode"],
+        "command": res["command"],
+        "results_count": len(raw_results),
+        "errors_count": len(raw_errors),
+        "scanned_count": len(scanned),
+        "results": [_compact_opengrep_item(item) for item in raw_results[:MAX_OPENGREP_RESULTS]],
+        "results_truncated": len(raw_results) > MAX_OPENGREP_RESULTS,
+        "stderr": _truncate_text(res["stderr"]),
+    }
 
 
 def run_layer1_checks(repo_root: Path, changed_files: Sequence[str], timeout_sec: int) -> Dict[str, Any]:
     """Run read-only Layer 1 static, security, and encoding checks."""
     has_py = _has_file_with_ext(repo_root, (".py",))
     results: Dict[str, Any] = {}
-    py_cmds = (
-        ("ruff", ["ruff", "check", "--no-cache", "."]),
-        ("ty", ["ty", "check"]),
-        ("vulture", ["vulture", "--min-confidence", "80", "--exclude", VULTURE_EXCLUDES, "."]),
-    )
-    for name, cmd in py_cmds:
-        results[name] = (
-            _run_readonly_cmd(cmd, repo_root, timeout_sec)
-            if has_py
-            else {"status": "skipped", "reason": "no python files"}
+    if has_py:
+        ruff_cmd = [
+            "ruff",
+            "check",
+            "--no-cache",
+            "--output-format",
+            "concise",
+            "--extend-exclude",
+            ",".join(LAYER1_EXTRA_EXCLUDES),
+            ".",
+        ]
+        ty_cmd = ["ty", "check", "--output-format", "concise"] + [
+            arg for pat in LAYER1_EXTRA_EXCLUDES for arg in ("--exclude", pat)
+        ]
+        results["ruff"] = _summarize_concise_diagnostics(
+            _run_readonly_cmd(ruff_cmd, repo_root, timeout_sec, truncate=False), repo_root, changed_files
         )
+        results["ty"] = _summarize_concise_diagnostics(
+            _run_readonly_cmd(ty_cmd, repo_root, timeout_sec, truncate=False), repo_root, changed_files
+        )
+        vulture_cmd = [
+            "vulture",
+            "--min-confidence",
+            "80",
+            "--ignore-names",
+            "exc_type,exc_val,exc_tb",
+            "--exclude",
+            _vulture_excludes_for_repo(repo_root),
+            ".",
+        ]
+        results["vulture"] = _run_readonly_cmd(vulture_cmd, repo_root, timeout_sec)
+    else:
+        for name in ("ruff", "ty", "vulture"):
+            results[name] = {"status": "skipped", "reason": "no python files"}
     og_dir = repo_root / ".opengrep"
     results["opengrep"] = (
-        _run_readonly_cmd(
-            ["opengrep", "scan", "--config", ".opengrep", "--quiet", "--json", "--error"],
-            repo_root,
-            timeout_sec,
+        _summarize_opengrep(
+            _run_readonly_cmd(
+                ["opengrep", "scan", "--config", ".opengrep", "--quiet", "--json", "--error"],
+                repo_root,
+                timeout_sec,
+                truncate=False,
+            )
         )
         if og_dir.exists()
         else {"status": "skipped", "reason": "no .opengrep config"}
@@ -688,7 +1569,7 @@ def run_layer1_checks(repo_root: Path, changed_files: Sequence[str], timeout_sec
         if has_wf
         else {"status": "skipped", "reason": "no .github/workflows"}
     )
-    results["encoding"] = check_changed_files_encoding(repo_root, changed_files)
+    results["encoding"] = check_changed_files_encoding(repo_root, changed_files, timeout_sec=timeout_sec)
     return results
 
 
@@ -863,6 +1744,29 @@ def _is_distinct_replay(trace: Any, verify_argv: Sequence[str]) -> bool:
     return _norm_rel(trace) not in {_norm_rel(a) for a in verify_argv}
 
 
+def _extract_resolved_python(steps: Sequence[Mapping[str, Any]]) -> Optional[str]:
+    for step in steps:
+        cmd = step.get("command")
+        if isinstance(cmd, list) and cmd:
+            head = str(cmd[0])
+            if PYTHON_EXE_RE.match(Path(head).name):
+                return head
+    return None
+
+
+def _build_spec_result(
+    spec_id: str, engine: str, status: str, matched_paths: List[str], steps: List[Dict[str, Any]]
+) -> Dict[str, Any]:
+    return {
+        "id": spec_id,
+        "engine": engine,
+        "status": status,
+        "triggered_by": matched_paths,
+        "resolved_python": _extract_resolved_python(steps),
+        "steps": steps,
+    }
+
+
 def _execute_formal_spec(
     spec: Mapping[str, Any], repo_root: Path, matched_paths: List[str], timeout_sec: int
 ) -> Dict[str, Any]:
@@ -875,27 +1779,35 @@ def _execute_formal_spec(
             "engine": engine,
             "status": "failed",
             "triggered_by": matched_paths,
+            "resolved_python": None,
             "steps": [],
             "error": f"Missing spec_path: {spec_rel}",
         }
+    req_mods: Tuple[str, ...] = ("z3",) if engine == "z3" else ()
     steps: List[Dict[str, Any]] = []
     if engine == "quint":
         tc = _run_readonly_cmd(["quint", "typecheck", spec_rel], repo_root, timeout_sec)
         steps.append({"step": "quint_typecheck", **tc})
         if tc["status"] != "passed":
-            return {"id": spec_id, "engine": engine, "status": tc["status"], "triggered_by": matched_paths, "steps": steps}
+            return _build_spec_result(spec_id, engine, tc["status"], matched_paths, steps)
     verify_argv = shlex.split(str(spec["verify_command"]), posix=True)
-    vres = _run_readonly_cmd(verify_argv, repo_root, timeout_sec)
+    vres = _run_readonly_cmd(verify_argv, repo_root, timeout_sec, required_modules=req_mods)
     steps.append({"step": "verify_command", **vres})
     if vres["status"] != "passed":
-        return {"id": spec_id, "engine": engine, "status": vres["status"], "triggered_by": matched_paths, "steps": steps}
+        return _build_spec_result(spec_id, engine, vres["status"], matched_paths, steps)
     trace = spec.get("trace_replay_test")
     if _is_distinct_replay(trace, verify_argv):
-        tres = _run_readonly_cmd(["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", str(trace)], repo_root, timeout_sec)
+        replay_mods = tuple(dict.fromkeys(("pytest",) + req_mods))
+        tres = _run_readonly_cmd(
+            ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", str(trace)],
+            repo_root,
+            timeout_sec,
+            required_modules=replay_mods,
+        )
         steps.append({"step": "trace_replay_test", **tres})
         if tres["status"] != "passed":
-            return {"id": spec_id, "engine": engine, "status": tres["status"], "triggered_by": matched_paths, "steps": steps}
-    return {"id": spec_id, "engine": engine, "status": "passed", "triggered_by": matched_paths, "steps": steps}
+            return _build_spec_result(spec_id, engine, tres["status"], matched_paths, steps)
+    return _build_spec_result(spec_id, engine, "passed", matched_paths, steps)
 
 
 def _aggregate_formal_status(spec_results: Sequence[Mapping[str, Any]]) -> str:
@@ -936,7 +1848,16 @@ def run_formal_verification(
     for spec in data["specs"]:
         triggered, matched = should_trigger_spec(spec, changed_files, force_formal)
         if not triggered:
-            spec_results.append({"id": spec["id"], "engine": spec["engine"], "status": "skipped", "triggered_by": [], "steps": []})
+            spec_results.append(
+                {
+                    "id": spec["id"],
+                    "engine": spec["engine"],
+                    "status": "skipped",
+                    "triggered_by": [],
+                    "resolved_python": None,
+                    "steps": [],
+                }
+            )
         else:
             spec_results.append(_execute_formal_spec(spec, repo_root, matched, timeout_sec))
     return {"status": _aggregate_formal_status(spec_results), "specs": spec_results, "errors": []}
@@ -954,15 +1875,20 @@ def verify_repo(
     if not repo_path.is_dir():
         return {"repo": str(repo_path), "status": "error", "error": "Repository directory does not exist"}
     repo_root = repo_path.resolve()
-    git_status, changed_files = collect_changed_files(repo_root, since_days, last_commits, timeout_sec)
+    diff_info = collect_git_diff_info(repo_root, since_days, last_commits, timeout_sec)
+    changed_files: List[str] = list(diff_info["changed_files"])
+    deleted_files: List[str] = list(diff_info["deleted_files"])
+    formal_trigger_files = sorted(set(changed_files) | set(deleted_files))
     rotation = select_rotating_subsystem(repo_root) if rotate_subsystem else None
     layer1 = run_layer1_checks(repo_root, changed_files, timeout_sec)
-    formal = run_formal_verification(repo_root, changed_files, force_formal, timeout_sec)
+    formal = run_formal_verification(repo_root, formal_trigger_files, force_formal, timeout_sec)
     return {
         "repo": str(repo_root),
         "status": "ok",
-        "git_status": git_status,
+        "git_status": diff_info["git_status"],
         "changed_files": changed_files,
+        "deleted_files": deleted_files,
+        "commit_cap_hit": diff_info["commit_cap_hit"],
         "rotating_subsystem": rotation,
         "layer1": layer1,
         "formal": formal,
@@ -972,7 +1898,7 @@ def verify_repo(
 def _check_secret_refusal(env_file: Path) -> None:
     try:
         safe_read_bytes(env_file)
-        raise AssertionError("Expected PermissionError for .env file")
+        raise AssertionError("Expected PermissionError for secret/template file")
     except PermissionError:
         pass
 
@@ -980,11 +1906,29 @@ def _check_secret_refusal(env_file: Path) -> None:
 def _self_test_manifest_and_rotation(root: Path) -> None:
     assert validate_formal_manifest(["not-a-dict"], root)
     assert validate_formal_manifest({"schema_version": True, "specs": []}, root)
-    bad_spec = {"id": "s1", "engine": "z3", "spec_path": "../escape.py", "verify_command": "python -m pytest", "watched_sources": ["src"]}
+    bad_spec = {
+        "id": "s1",
+        "engine": "z3",
+        "spec_path": "../escape.py",
+        "verify_command": "python -m pytest",
+        "watched_sources": ["src"],
+    }
     assert validate_formal_manifest({"schema_version": 1, "specs": [bad_spec]}, root)
-    shell_spec = {"id": "s2", "engine": "z3", "spec_path": "formal/s.py", "verify_command": "python a.py; whoami", "watched_sources": ["src"]}
+    shell_spec = {
+        "id": "s2",
+        "engine": "z3",
+        "spec_path": "formal/s.py",
+        "verify_command": "python a.py; whoami",
+        "watched_sources": ["src"],
+    }
     assert validate_formal_manifest({"schema_version": 1, "specs": [shell_spec]}, root)
-    valid_spec = {"id": "s3", "engine": "z3", "spec_path": "formal/s.py", "verify_command": "python formal/s.py", "watched_sources": ["src/core"]}
+    valid_spec = {
+        "id": "s3",
+        "engine": "z3",
+        "spec_path": "formal/s.py",
+        "verify_command": "python formal/s.py",
+        "watched_sources": ["src/core"],
+    }
     assert validate_formal_manifest({"schema_version": 1, "specs": [valid_spec]}, root) == []
     assert should_trigger_spec(valid_spec, ["src/core/mod.py"], False)[0] is True
     assert should_trigger_spec(valid_spec, ["docs/readme.md"], False)[0] is False
@@ -1001,18 +1945,38 @@ def _run_self_test() -> int:
         (root / "alpha").mkdir()
         (root / "alpha" / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
         (root / "src" / "core" / "mod.py").write_text("X = 1\n", encoding="utf-8")
+        (root / "services" / "a" / "b" / "c" / "d").mkdir(parents=True)
+        (root / "services" / "a" / "b" / "c" / "d" / "pyproject.toml").write_text('[project]\nname = "deep"\n', encoding="utf-8")
         (root / "pyproject.toml").write_text('[project]\nname = "demo"\ndependencies = ["jsonschema>=4.0"]\n', encoding="utf-8")
         (root / ".env").write_text("TOKEN=secret\n", encoding="utf-8")
+        (root / ".env.example").write_text("TOKEN=example\n", encoding="utf-8")
         _check_secret_refusal(root / ".env")
+        _check_secret_refusal(root / ".env.example")
+        assert is_env_template_path(Path(".env.example")) is True
+        assert _is_skipped_dir("pkg.egg-info") is True
+        trunc = _truncate_text("HEAD" + ("x" * 5000) + "TAIL")
+        assert trunc.startswith("HEAD") and trunc.endswith("TAIL") and "truncated" in trunc
         inv = collect_inventory(root)
-        assert inv["status"] == "ok" and inv["skipped_secret_count"] == 1 and inv["has_formal_manifest"] is False
+        assert inv["status"] == "ok" and inv["skipped_secret_count"] == 1 and inv["skipped_env_template_count"] == 1
+        assert any(m["path"].endswith("services/a/b/c/d/pyproject.toml") for m in inv["manifests"])
         _self_test_manifest_and_rotation(root)
         (root / "formal").mkdir()
         (root / "formal" / "s.py").write_text("print('ok')\n", encoding="utf-8")
-        manifest = {"schema_version": 1, "specs": [{"id": "s3", "engine": "z3", "spec_path": "formal/s.py", "verify_command": "python formal/s.py", "watched_sources": ["src/core"]}]}
+        manifest = {
+            "schema_version": 1,
+            "specs": [
+                {
+                    "id": "s3",
+                    "engine": "z3",
+                    "spec_path": "formal/s.py",
+                    "verify_command": "python formal/s.py",
+                    "watched_sources": ["src/core"],
+                }
+            ],
+        }
         (root / "formal" / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
         formal_res = run_formal_verification(root, ["src/core/mod.py"], False, 30)
-        assert formal_res["status"] == "passed"
+        assert formal_res["status"] == "passed" and formal_res["specs"][0]["resolved_python"] is not None
         assert not (root / "formal" / "__pycache__").exists()
         assert _run_readonly_cmd(["__nonexistent_radar_bin__"], root, 5)["status"] == "unavailable"
         timeout_res = _run_readonly_cmd(["python", "-c", "import time; time.sleep(2)"], root, 1)
@@ -1029,6 +1993,9 @@ def _build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
     p_inv = sub.add_parser("inventory", help="Collect read-only repository manifests and script inventory.")
     p_inv.add_argument("--repo", action="append", required=True, help="Target repository path (repeatable).")
+    p_inv.add_argument("--max-depth", type=int, default=DEFAULT_INVENTORY_MAX_DEPTH, help="Max directory depth.")
+    p_inv.add_argument("--include-vendor", action="store_true", help="Include vendor/third_party manifests.")
+    p_inv.add_argument("--include-local-tools", action="store_true", help="Probe local tool versions read-only.")
     p_inv.add_argument("--json", action="store_true", help="Emit JSON output.")
     p_ver = sub.add_parser("verify", help="Run read-only Layer 1 checks and diff-triggered formal verification.")
     p_ver.add_argument("--repo", action="append", required=True, help="Target repository path (repeatable).")
@@ -1036,6 +2003,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ver.add_argument("--last-commits", type=int, default=15, help="Maximum commits in git diff window.")
     p_ver.add_argument("--rotate-subsystem", action="store_true", help="Select weekly rotating code directory.")
     p_ver.add_argument("--force-formal", action="store_true", help="Run all manifest formal specs regardless of diff.")
+    p_ver.add_argument("--fail-on-layer1", action="store_true", help="Exit 1 when any Layer 1 check fails.")
     p_ver.add_argument("--timeout-sec", type=int, default=DEFAULT_TIMEOUT_SEC, help="Per-command timeout seconds.")
     p_ver.add_argument("--json", action="store_true", help="Emit JSON output.")
     return parser
@@ -1050,9 +2018,23 @@ def _emit_report(payload: Mapping[str, Any], as_json: bool) -> None:
         print(f"- {item['repo']}: status={item['status']}")
 
 
+def _layer1_failed(layer1: Mapping[str, Any]) -> bool:
+    for res in layer1.values():
+        if isinstance(res, Mapping) and res.get("status") in {"failed", "error", "timeout"}:
+            return True
+    return False
+
+
 def _dispatch_verify(args: argparse.Namespace) -> int:
     repos = [
-        verify_repo(Path(r), args.since_days, args.last_commits, args.rotate_subsystem, args.force_formal, args.timeout_sec)
+        verify_repo(
+            Path(r),
+            args.since_days,
+            args.last_commits,
+            args.rotate_subsystem,
+            args.force_formal,
+            args.timeout_sec,
+        )
         for r in args.repo
     ]
     _emit_report({"schema_version": SCHEMA_VERSION, "command": "verify", "repos": repos}, args.json)
@@ -1060,6 +2042,8 @@ def _dispatch_verify(args: argparse.Namespace) -> int:
         if item["status"] != "ok":
             return 1
         if item["formal"]["status"] not in {"passed", "skipped", "no_manifest"}:
+            return 1
+        if args.fail_on_layer1 and _layer1_failed(item.get("layer1", {})):
             return 1
     return 0
 
@@ -1071,7 +2055,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.self_test:
         return _run_self_test()
     if args.command == "inventory":
-        repos = [collect_inventory(Path(r)) for r in args.repo]
+        repos = [
+            collect_inventory(
+                Path(r),
+                max_depth=args.max_depth,
+                include_vendor=args.include_vendor,
+                include_local_tools=args.include_local_tools,
+            )
+            for r in args.repo
+        ]
         _emit_report({"schema_version": SCHEMA_VERSION, "command": "inventory", "repos": repos}, args.json)
         return 0 if all(r["status"] == "ok" for r in repos) else 1
     if args.command == "verify":
