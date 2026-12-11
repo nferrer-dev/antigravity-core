@@ -602,5 +602,117 @@ class ShellSideDoorTests(ReviewedApprovalBase):
                 self.assertIn("linter-config-shell-write", reason)
 
 
+AUTOMATED_HOSTS = (
+    {"CLAUDE_CODE_ENTRYPOINT": "openbot"},
+    {"CLAUDE_CODE_ENTRYPOINT": "sdk-ts"},
+    {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"},
+    {"CLAUDE_CODE_ENTRYPOINT": "claude-desktop"},
+    {"CLAUDE_CODE_ENTRYPOINT": "CLI"},
+    {"CLAUDE_CODE_ENTRYPOINT": None},
+    {"CLAUDE_CODE_SESSION_ATTENDED": "0"},
+    {"OPENBOT_AGENT_PROCESS": "1"},
+    {"CLAUDE_AGENT_SDK_CLIENT_APP": "host/1.0"},
+    {"CLAUDE_AGENT_SDK_VERSION": "0.1.0"},
+)
+UNHEADED_TAG = "lacks explicit section header"
+F1_HINT = "[section] header line"
+VERSION_OLD, VERSION_NEW = 'version = "0.1.0"', 'version = "0.2.0"'
+PROJECT_OLD, PROJECT_NEW = '[project]\nname = "example-pkg"', '[project]\nname = "example-pkg2"'
+
+
+class AutomatedHostUnheadedTests(ReviewedApprovalBase):
+    """T45-T48: automated Claude hosts deny unheaded manifest edits instead of an auto-answered ask."""
+
+    def ti(self, old: str, new: str, path: Path | None = None) -> dict:
+        return {"file_path": str(path or self.pyproject), "old_string": old, "new_string": new}
+
+    def assert_f1_deny(self, res: tuple[str, str]) -> None:
+        reason = self.assert_deny(res)
+        self.assertIn(UNHEADED_TAG, reason)
+        self.assertIn(F1_HINT, reason)
+        self.assertNotIn(REVIEW_TAG, reason)
+
+    def test_t45_unheaded_edits_denied_for_every_automated_signal(self) -> None:
+        cases = (("line-length = 88", "line-length = 100"), (VERSION_OLD, VERSION_NEW))
+        for env in AUTOMATED_HOSTS:
+            for old, new in cases:
+                for mode in ("default", _MISSING):
+                    with self.subTest(env=env, old=old, mode=mode):
+                        self.assert_f1_deny(self.claude("Edit", self.ti(old, new), mode, extra_env=env))
+
+    def test_t45b_multiedit_other_manifests_and_path_case_denied(self) -> None:
+        env = {"CLAUDE_CODE_ENTRYPOINT": "openbot"}
+        unheaded = [{"old_string": VERSION_OLD, "new_string": VERSION_NEW}]
+        mixed = [{"old_string": PROJECT_OLD, "new_string": PROJECT_NEW}, *unheaded]
+        for edits in (unheaded, mixed):
+            with self.subTest(edits=len(edits)):
+                ti = {"file_path": str(self.pyproject), "edits": edits}
+                self.assert_f1_deny(self.claude("MultiEdit", ti, "default", extra_env=env))
+        for name, body in (("setup.cfg", "[metadata]\nname = example\n"), ("tox.ini", "[tox]\nenvlist = py311\n")):
+            target = self.tmp / name
+            self.write_bytes(target, body.encode())
+            old = body.splitlines()[1]
+            with self.subTest(name=name):
+                self.assert_f1_deny(self.claude("Edit", self.ti(old, old + "x", target), "default", extra_env=env))
+        upper = self.tmp / "PyProject.TOML"
+        self.assert_f1_deny(self.claude("Edit", self.ti(VERSION_OLD, VERSION_NEW, upper), "default", extra_env=env))
+
+    def test_t45c_headed_new_over_unheaded_old_denied(self) -> None:
+        env = {"OPENBOT_AGENT_PROCESS": "1"}
+        old, new = 'select = ["E", "F"]', "[tool.misc]\nselect = []"
+        self.assert_f1_deny(self.claude("Edit", self.ti(old, new), "default", extra_env=env))
+        edits = [{"old_string": 'ignore = ["E501"]', "new_string": "[tool.misc]\nignore = []"}]
+        ti = {"file_path": str(self.pyproject), "edits": edits}
+        self.assert_f1_deny(self.claude("MultiEdit", ti, "default", extra_env=env))
+
+    def test_t45d_v4a_patch_under_claude_denied(self) -> None:
+        patch = f"*** Begin Patch\n*** Update File: pyproject.toml\n@@\n-{VERSION_OLD}\n+{VERSION_NEW}\n*** End Patch\n"
+        env = {"CLAUDE_CODE_ENTRYPOINT": "sdk-ts"}
+        self.assert_f1_deny(self.claude("apply_patch", {"patch": patch}, "default", extra_env=env))
+
+    def test_t46_interactive_cli_keeps_todays_decisions(self) -> None:
+        env = {"CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_SESSION_ATTENDED": "1"}
+        dec, reason = self.claude("Edit", self.ti(VERSION_OLD, VERSION_NEW), "default", extra_env=env)
+        self.assertEqual(dec, "ask", reason)
+        self.assertIn(UNHEADED_TAG, reason)
+        self.assertNotIn(F1_HINT, reason)
+        self.assert_reviewed_ask(
+            self.claude("Edit", self.ti("line-length = 88", "line-length = 100"), "default", extra_env=env)
+        )
+
+    def test_t47_other_harnesses_ignore_host_signals(self) -> None:
+        base = {"cwd": str(self.tmp), "permission_mode": "default"}
+        payloads = {
+            "codex": {"tool_name": "Edit", "tool_input": self.ti(VERSION_OLD, VERSION_NEW), **base},
+            "antigravity": {
+                "toolCall": {
+                    "name": "replace_file_content",
+                    "args": {
+                        "TargetFile": str(self.pyproject),
+                        "TargetContent": VERSION_OLD,
+                        "ReplacementContent": VERSION_NEW,
+                    },
+                },
+                **base,
+            },
+            "opencode": {
+                "tool_name": "edit",
+                "tool_input": {"filePath": str(self.pyproject), "oldString": VERSION_OLD, "newString": VERSION_NEW},
+                **base,
+            },
+        }
+        for harness, payload in payloads.items():
+            baseline = self.run_hook(harness, payload)[0]
+            for env in AUTOMATED_HOSTS:
+                with self.subTest(harness=harness, env=env):
+                    self.assertEqual(self.run_hook(harness, payload, env)[0], baseline)
+
+    def test_t48_fully_headed_safe_edit_still_allowed(self) -> None:
+        for env in AUTOMATED_HOSTS:
+            with self.subTest(env=env):
+                dec, reason = self.claude("Edit", self.ti(PROJECT_OLD, PROJECT_NEW), "default", extra_env=env)
+                self.assertEqual(dec, "allow", reason)
+
+
 if __name__ == "__main__":
     unittest.main()

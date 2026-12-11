@@ -1200,6 +1200,23 @@ def _reviewed_or(ctx: dict, raw: str, pis, fallback: tuple[str, str, str]) -> tu
     return fallback if hit is None else hit
 
 
+def _automated_unheaded_deny(ctx: dict, raw: str, norm: str) -> tuple[str, str, str] | None:
+    """Deny unheaded manifest edits in Claude hosts that may answer an ask without a person."""
+    if ctx.get("harness") != "claude" or _review_human_host():
+        return None
+    unheaded = _is_partial_pkg_manifest_edit(ctx, norm)
+    if not unheaded and _rx_search(_PKG_MANIFEST_PAT, norm) and not ctx.get("has_v4a"):
+        unheaded = ctx.get("tool") in _PARTIAL_EDIT_TOOLS and _texts_lack_leading_header(_pkg_old_blobs(ctx))
+    if not unheaded:
+        return None
+    return (
+        "deny",
+        "harness-config-self-tampering",
+        f"Partial edit to {raw} lacks explicit section header; an automated host may answer a prompt without "
+        "a person, so re-issue the edit with old and new text both starting at its [section] header line",
+    )
+
+
 def _check_linter_or_pkg_tamper(
     ctx: dict, raw: str, norm: str, joined_text: str
 ) -> tuple[str, str, str] | None:
@@ -1219,6 +1236,9 @@ def _check_linter_or_pkg_tamper(
     overwrite_hit = _check_pkg_overwrite_tamper(pis, ctx, raw, norm)
     if overwrite_hit is not None:
         return overwrite_hit
+    automated_hit = _automated_unheaded_deny(ctx, raw, norm)
+    if automated_hit is not None:
+        return automated_hit
     if _is_partial_pkg_manifest_edit(ctx, norm):
         unheaded = ("force_ask", "harness-config-self-tampering", f"Partial edit to {raw} lacks explicit section header")
         return _reviewed_or(ctx, raw, pis, unheaded)
