@@ -168,7 +168,7 @@ _OSS_LICENSE_BOILERPLATE_RE = re.compile(
 
 LINTER_CONFIG_NAME_RE = re.compile(
     r"(?i)(?:^|[\\/])(?:"
-    r"\.(?:eslintrc|prettierrc|flake8|pylintrc|stylelintrc|editorconfig|ruff\.toml|mypy\.ini)(?:\.[^\\/]*)?|"
+    r"\.(?:eslintrc|prettierrc|flake8|pylintrc|stylelintrc|editorconfig|ruff\.toml|mypy\.ini|ty\.toml)(?:\.[^\\/]*)?|"
     r"(?:eslint|prettier)\.config\.[^\\/]+|"
     r"ruff\.toml|mypy\.ini|ty\.toml"
     r")$"
@@ -186,8 +186,9 @@ _INI_LINTER_SECTION_RE = re.compile(
 _TOOL_DOTTED_LINTER_RE = re.compile(r"(?im)^\s*(?:" + _LINTER_RE_NAMES + r")\s*\.")
 _BARE_TOOL_SECTION_RE = re.compile(r"(?im)^\s*\[\s*['\"]?tool['\"]?\s*\]")
 MONITORED_HOOK_TOOLS = frozenset({
-    "read", "read_file", "view_file", "webfetch", "read_url_content",
-    "websearch", "bash", "shell", "run_command", "grep", "grep_search",
+    "read", "read_file", "view_file", "webfetch", "web_fetch", "fetch_url",
+    "read_url_content", "websearch", "web_search", "search_web",
+    "bash", "shell", "run_command", "grep", "grep_search",
     "glob", "find_by_name", "task", "subagent", "invoke_subagent",
 })
 
@@ -350,7 +351,7 @@ def _extract_source_label(tool_name, tool_input):
     """Summarize the source path, URL, or command from hook input args."""
     if not isinstance(tool_input, dict):
         return "%s output" % tool_name
-    for key in ("Path", "AbsolutePath", "file_path", "path", "Url", "url", "CommandLine", "command"):
+    for key in ("Path", "AbsolutePath", "file_path", "path", "Url", "url", "Query", "query", "CommandLine", "command"):
         val = tool_input.get(key)
         if val:
             s_val = str(val)

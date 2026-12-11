@@ -60,9 +60,9 @@ _HARNESS_SUBTREE_PAT = (
 _TAMPER_DIR_PAT = rf"(?i)(?:(?:^|[\\/])harness_core[\\/]|(?:^|[\\/]){_HARNESS_SUBTREE_PAT}$)"
 _LINTER_TAMPER_PREFILTER_PAT = (
     r"(?i)(?:^|[\\/])(?:"
-    r"\.(?:eslintrc|prettierrc|flake8|pylintrc|stylelintrc|editorconfig|ruff\.toml|mypy\.ini)(?:\.[^\\/]*)?|"
+    r"\.(?:eslintrc|prettierrc|flake8|pylintrc|stylelintrc|editorconfig|ruff\.toml|mypy\.ini|ty\.toml)(?:\.[^\\/]*)?|"
     r"(?:eslint|prettier)\.config\.[^\\/]+|"
-    r"ruff\.toml|mypy\.ini|pyproject\.toml|setup\.cfg|tox\.ini"
+    r"ruff\.toml|mypy\.ini|ty\.toml|pyproject\.toml|setup\.cfg|tox\.ini"
     r")$"
 )
 _GENERATED_OUT_PAT = r"(?i)[\\/](?:dist|build|\.next|out|target)[\\/]"

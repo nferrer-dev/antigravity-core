@@ -1,6 +1,6 @@
 # Antigravity Core — Claude Code Constitution
 
-This repository is the Antigravity Core SOP: a standard operating procedure for disciplined agentic engineering maintained across three autonomous harnesses. This file and the `.claude` tree serve Claude Code, encoding the full Stage 0-5 pipeline, consensus mechanics, and deterministic safety protocols in Claude Code's native tool vocabulary.
+This repository is the Antigravity Core SOP: a standard operating procedure for disciplined agentic engineering maintained across four autonomous harnesses (Antigravity, Claude Code, Codex, and OpenCode). This file and the `.claude` tree serve Claude Code, encoding the full Stage 0-5 pipeline, consensus mechanics, and deterministic safety protocols in Claude Code's native tool vocabulary.
 
 ## Isolation Rule
 

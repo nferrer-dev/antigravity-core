@@ -558,14 +558,39 @@ class RadarRunnerTests(unittest.TestCase):
             self.assertIn("too/deep/a/b/c/d/e/pyproject.toml", vendor_paths)
 
             def fake_tool(argv, _root, _timeout, **_kwargs):
-                out = "1.2.3" if argv[0] != "python" else "5.4.1.0"
-                return {"status": "passed", "returncode": 0, "command": list(argv), "stdout": out, "stderr": ""}
+                tool = argv[0]
+                if tool == "python":
+                    return {"status": "passed", "returncode": 0, "command": list(argv), "stdout": "5.5.0.0", "stderr": ""}
+                if tool == "dcg":
+                    return {"status": "passed", "returncode": 0, "command": list(argv), "stdout": "0.18.1\n", "stderr": "banner box\n"}
+                if tool == "cgc":
+                    return {"status": "passed", "returncode": 0, "command": list(argv), "stdout": "", "stderr": "CodeGraphContext 0.6.15\n"}
+                if tool == "agnix":
+                    return {"status": "unavailable", "returncode": None, "command": [], "stdout": "", "stderr": "not found"}
+                ver_out = "uv 0.13.14" if tool == "uv" else ("betterleaks version 1.10.1" if tool == "betterleaks" else "1.2.3")
+                return {"status": "passed", "returncode": 0, "command": list(argv), "stdout": ver_out, "stderr": ""}
 
-            with mock.patch("harness_core.radar_runner._run_readonly_cmd", side_effect=fake_tool):
+            seen_probe_calls: list[tuple[list[str], int]] = []
+
+            def recording_tool(argv, _root, timeout_sec, **_kwargs):
+                seen_probe_calls.append((list(argv), timeout_sec))
+                return fake_tool(argv, _root, timeout_sec, **_kwargs)
+
+            with mock.patch("harness_core.radar_runner._run_readonly_cmd", side_effect=recording_tool):
                 inv_tools = radar_runner.collect_inventory(root, include_local_tools=True)
+            expected_cli = {"ruff", "ty", "vulture", "opengrep", "zizmor", "quint", "pytest", "uv", "agnix", "dcg", "betterleaks", "cgc"}
+            self.assertTrue(expected_cli.issubset(set(radar_runner.LOCAL_PROBE_CLI_TOOLS)))
             self.assertEqual(set(inv_tools["local_tools"]), set(radar_runner.LOCAL_PROBE_CLI_TOOLS) | {"z3"})
             self.assertEqual(inv_tools["local_tools"]["ruff"]["version"], "1.2.3")
-            self.assertEqual(inv_tools["local_tools"]["z3"]["version"], "5.4.1.0")
+            self.assertEqual(inv_tools["local_tools"]["uv"]["version"], "uv 0.13.14")
+            self.assertEqual(inv_tools["local_tools"]["dcg"]["version"], "0.18.1")
+            self.assertEqual(inv_tools["local_tools"]["betterleaks"]["version"], "betterleaks version 1.10.1")
+            self.assertEqual(inv_tools["local_tools"]["cgc"]["version"], "CodeGraphContext 0.6.15")
+            self.assertEqual(inv_tools["local_tools"]["agnix"], {"status": "unavailable", "version": "", "path": None})
+            self.assertEqual(inv_tools["local_tools"]["z3"]["version"], "5.5.0.0")
+            cli_calls = [call for call in seen_probe_calls if call[0][0] != "python"]
+            self.assertEqual(sorted(c[0][0] for c in cli_calls), sorted(radar_runner.LOCAL_PROBE_CLI_TOOLS))
+            self.assertTrue(all(cmd == [cmd[0], "--version"] and t <= 10 for cmd, t in cli_calls))
 
     def test_p1_1_head_tail_truncation_concise_layer1_and_opengrep_summary(self) -> None:
         long_trace = "[State 0] init\n" + ("middle_line\n" * 800) + "[ok] No violation found\n--seed=0xdeadbeef"

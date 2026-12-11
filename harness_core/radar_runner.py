@@ -223,7 +223,20 @@ MODULE_PROBE_CODE = (
     "import importlib.util, sys; "
     "sys.exit(0 if all(importlib.util.find_spec(m) for m in sys.argv[1:]) else 1)"
 )
-LOCAL_PROBE_CLI_TOOLS = ("ruff", "ty", "vulture", "opengrep", "zizmor", "quint", "pytest")
+LOCAL_PROBE_CLI_TOOLS = (
+    "ruff",
+    "ty",
+    "vulture",
+    "opengrep",
+    "zizmor",
+    "quint",
+    "pytest",
+    "uv",
+    "agnix",
+    "dcg",
+    "betterleaks",
+    "cgc",
+)
 
 
 def _is_secret_segment(part: str) -> bool:

@@ -18,7 +18,7 @@ Generic, repo-agnostic playbook for monitoring upstream open-source releases, to
    Review:
    - Pinned dependencies and lockfiles across `pyproject.toml`, `package.json`, `requirements*.txt`, `uv.lock`, `package-lock.json`, `poetry.lock`, `Cargo.toml`, `go.mod`, `.pre-commit-config.yaml`, `pytest.ini`, `ruff.toml`/`.ruff.toml`, `setup.cfg`, `setup.py`, `Dockerfile`, `docker-compose*.yml`, `Makefile`, `CMakeLists.txt`, and `systemd/*.service`.
    - `deps_total`/`deps_truncated`, `scripts_total`/`scripts_truncated`, `top_level_scripts`, `root_files`, `vendored_manifests`, and `has_formal_manifest`.
-   - `local_tools` (`ruff`, `ty`, `vulture`, `opengrep`, `zizmor`, `quint`, `pytest`, `z3`) so recommendations compare upstream versions against actually installed local versions and never emit stale alerts.
+   - `local_tools` (`ruff`, `ty`, `vulture`, `opengrep`, `zizmor`, `quint`, `pytest`, `uv`, `agnix`, `dcg`, `betterleaks`, `cgc`, `z3`) so recommendations compare upstream versions against actually installed local versions and never emit stale alerts.
 
 2. **Check Deduplication Memory (`sota-radar`)**
    Search `sota-radar` memory before ranking candidates. Skip releases, tools, or recommendations already reported or declined within a **30-day deduplication window** unless a new security CVE, breaking deprecation, or major capability improvement changed the recommendation.
@@ -28,7 +28,7 @@ Generic, repo-agnostic playbook for monitoring upstream open-source releases, to
 
 3. **Search Upstream OSS Releases (Including the Radar Self-Upgrade Track)**
    Query official release feeds, changelogs, and primary repositories across the project's configured tracks using generic OSS keywords only.
-   Always include a dedicated **Radar Self-Upgrade Track** covering the radar toolchain itself: static analyzers (`ruff`, `ty`, `vulture`), security/secret/prompt scanners (`opengrep`, `zizmor`), formal verifiers (`quint`, `z3-solver`), and verification patterns.
+   Always include a dedicated **Radar Self-Upgrade Track** covering the radar toolchain itself: package/packaging tools (`uv`), static and agent-config analyzers (`ruff`, `ty`, `vulture`, `agnix`), security/secret/guard scanners (`opengrep`, `zizmor`, `dcg`, `betterleaks`), code-graph/formal verifiers (`cgc`, `quint`, `z3-solver`), and verification patterns.
    Verify version numbers, release dates, and license/runtime fit from primary sources. Always cite **canonical upstream URLs** (GitHub repository/release, PyPI, npm, crates.io, or official project docs) and never emit search grounding redirect URLs.
 
 4. **Compose-Before-Building Evaluation**

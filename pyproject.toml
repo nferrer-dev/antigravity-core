@@ -13,13 +13,13 @@ dependencies = []
 verify = [
     "jsonschema>=4.20",
     "tomlkit>=0.12",
-    "ty>=1.0.0",
-    "pytest>=9.0",
-    "z3-solver>=5.4.1.0",
+    "ty>=1.4.0",
+    "pytest>=9.2.0",
+    "z3-solver>=5.5.0",
     "crosshair-tool>=0.0.113",
 ]
 lint = [
-    "ruff==0.17.6",
+    "ruff==0.17.7",
     "deptry>=0.23",
     "vulture>=2.14",
 ]

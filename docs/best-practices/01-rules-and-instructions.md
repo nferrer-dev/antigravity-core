@@ -117,7 +117,7 @@ description: Enforce Generative UI HTML widget and Mermaid diagram structural ru
 
 ### 3.2 Modular `.claude/rules/*.md` Decomposition (Claude Code)
 
-In Claude Code, [`CLAUDE.md`](../../CLAUDE.md) (`72` lines / `9,284` bytes) acts as a
+In Claude Code, [`CLAUDE.md`](../../CLAUDE.md) (`72` lines / `9,331` bytes) acts as a
 high-signal routing table while domain-specific rules are decomposed into 7
 focused modules under [`.claude/rules/`](../../.claude/rules/):
 

@@ -27,6 +27,8 @@ FORBIDDEN_TOKENS = (
     "CLAUDE" + ".md",
     ".claude" + "/",
     ".agents" + "/",
+    ".open" + "code/",
+    "OPEN" + "CODE.md",
     "Task" + " tool",
     "Task" + " call",
     "Task" + " calls",
@@ -277,7 +279,7 @@ def check_inv7_edge_cases(root):
 
 
 def check_inv8_vocabulary(root):
-    """Verify absence of Antigravity-only or Claude-only vocabulary."""
+    """Verify absence of Antigravity-, Claude-, or OpenCode-only vocabulary."""
     return _vc.check_inv8_vocabulary(
         root,
         ".codex",

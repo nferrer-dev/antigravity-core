@@ -249,7 +249,7 @@ class TestWave3SupplyChainAndHardening(unittest.TestCase):
         pyproj = tomllib.loads(pyproj_path.read_bytes().decode("utf-8"))
         self.assertEqual(pyproj["project"]["dependencies"], [])
         verify_deps = pyproj["project"]["optional-dependencies"]["verify"]
-        self.assertTrue(any("ty>=1.0.0" in d for d in verify_deps))
+        self.assertTrue(any("ty>=1.4.0" in d for d in verify_deps))
         ty_cfg = pyproj.get("tool", {}).get("ty")
         self.assertIsInstance(ty_cfg, dict, "Missing [tool.ty] in pyproject.toml")
         self.assertIn("python-version", ty_cfg.get("environment", {}))

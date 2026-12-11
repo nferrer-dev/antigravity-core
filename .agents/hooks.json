@@ -15,7 +15,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "read_url_content|WebFetch|view_file|read_file|Read|call_mcp_tool|mcp_.*|mcp__.*",
+        "matcher": "read_url_content|search_web|WebFetch|WebSearch|view_file|read_file|Read|call_mcp_tool|mcp_.*|mcp__.*",
         "hooks": [
           {
             "type": "command",

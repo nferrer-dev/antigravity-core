@@ -44,7 +44,9 @@ jobs:
           java-version: "21"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.14"
 
       - name: Cache Python tool downloads
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -76,7 +78,7 @@ jobs:
           fi
           export PATH="$BIN_DIR:$PATH"
 
-          npm install -g knip@6.48.0 @informalsystems/quint@0.34.0
+          npm install -g knip@6.48.0 @informalsystems/quint@0.35.0
           uv tool install zizmor
           if [ "${RUNNER_OS:-}" = "Windows" ]; then
             UV_BIN="$(uv tool dir --bin 2>/dev/null || true)"
@@ -133,9 +135,10 @@ jobs:
           fi
 
       - name: Run prek pre-commit hooks
-        uses: j178/prek-action@0bb87d7f00b0c99306c8bcb8b8beba1eb581c037 # v1
+        uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
         with:
-          extra_args: --all-files
+          prek-version: "0.6.1"
+          extra-args: --all-files
 
       - name: Audit workflows with zizmor
         run: zizmor .github/workflows/
@@ -157,7 +160,7 @@ jobs:
 
       - name: Lint agent configs with agnix (advisory)
         continue-on-error: true
-        run: uvx --from agnix==0.64.1 agnix .
+        run: uvx --from agnix==0.66.0 agnix .
 
       - name: Validate .agents tree invariants
         run: python .agents/tests/validate_tree.py
@@ -290,7 +293,7 @@ jobs:
           scan-args: "-r ."
 
       - name: Scan plugin bundle with Trivy
-        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: "fs"
           scan-ref: "./dist/antigravity-core-plugin"

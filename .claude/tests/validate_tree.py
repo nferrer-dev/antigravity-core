@@ -26,6 +26,8 @@ FORBIDDEN_TOKENS = (
     "moma_" + "search",
     ".age" + "nts/",
     ".cod" + "ex/",
+    ".open" + "code/",
+    "OPEN" + "CODE.md",
 )
 FORBIDDEN_PS1_CALL = _vc.FORBIDDEN_PS1_CALL
 SCAN_EXTENSIONS = {".md", ".json", ".ps1", ".py", ".js"}
