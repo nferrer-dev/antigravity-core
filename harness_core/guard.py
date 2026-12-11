@@ -117,6 +117,22 @@ _SHELL_TAMPER_OP_PAT = (
     + _HARNESS_SUBTREE_PAT
     + r")"
 )
+_LINTER_CFG_NAME_PAT = (
+    r"(?<![\w-])(?:pyproject\.toml|setup\.cfg|tox\.ini|ruff\.toml|ty\.toml|mypy\.ini|pytest\.ini|"
+    r"\.flake8|\.pylintrc)(?![\w.-])"
+)
+_LINTER_CFG_SHELL_WRITE_PAT = (
+    r"(?i)(?:>>?|Out-File|Set-Content|Add-Content|Clear-Content|Copy-Item|Move-Item|Remove-Item|"
+    r"New-Item|Rename-Item|\b(?:cp|mv|rm|del|tee|sc|ac|ni)\b|WriteAllText|WriteAllLines|AppendAllText|"
+    r"\bsed\b[^\r\n]*?\s(?:-i|--in-place)|\bperl\b[^\r\n]*?\s-[A-Za-z]*i|\bg?awk\b[^\r\n]*?\s-i\s*inplace)"
+    r"[^\r\n]*?" + _LINTER_CFG_NAME_PAT
+)
+_LINTER_CFG_PY_WRITE_PAT = (
+    r"(?i)\bpython(?:\d+(?:\.\d+)?)?(?:\.exe)?\b[^\r\n]*?\s-[A-Za-z]*c\b"
+    r"(?=[^\r\n]*?" + _LINTER_CFG_NAME_PAT + r")"
+    r"(?=[^\r\n]*?(?:\.write|write_text|write_bytes|shutil\.|os\.(?:replace|rename|remove|unlink)|"
+    r"\.unlink\(|\.rename\(|open\([^)]*?['\"][rbt+]*[wax][rbt+]*['\"]))"
+)
 _EGRESS_PAT = (
     r"(?i)(?:\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|nc|ncat|ssh|scp|rsync)\b|"
     r"\bpython(?:\d+(?:\.\d+)?)?\b[^\n]*(?:urllib|requests|httpx|socket))"
@@ -393,6 +409,7 @@ def _extract_ctx(payload: dict, harness: str) -> dict:
         "cwd": _first_str(payload, "cwd"),
         "art_dir": _first_str(payload, "artifactDirectoryPath"),
         "conv_id": _first_str(payload, "conversationId", "session_id", "thread_id"),
+        "perm_mode": payload.get("permission_mode") if isinstance(payload.get("permission_mode"), str) else "",
         "paths": paths,
         "texts": texts,
         "has_v4a": has_v4a,
@@ -741,6 +758,448 @@ def _scan_pkg_tamper_blobs(
     return None
 
 
+_REVIEW_RULE = "pyproject-tool-section-review"
+_REVIEW_CAP = 131072
+_REVIEW_MAX_LEAVES = 40
+_REVIEW_MAX_VALUE = 120
+_REVIEW_COVERED = frozenset({"ruff", "ty", "pytest"})
+_REVIEW_EDIT_KEYS = frozenset({"file_path", "old_string", "new_string", "replace_all"})
+_REVIEW_MULTI_KEYS = frozenset({"file_path", "edits"})
+_REVIEW_ITEM_KEYS = frozenset({"old_string", "new_string", "replace_all"})
+_REVIEW_NEUTRAL_KEYS = frozenset({
+    "line-length", "indent-width", "target-version", "quote-style", "indent-style",
+    "line-ending", "docstring-code-format", "minversion", "markers",
+})
+_REVIEW_GROWING_KEYS = frozenset({"select", "extend-select"})
+_REVIEW_PYTEST_BAD_SHORT = frozenset("cpo")
+_REVIEW_PYTEST_ARG_SHORT = frozenset("kmrWn")
+_REVIEW_PYTEST_BAD_LONG = frozenset({"--config-file", "--rootdir", "--confcutdir", "--override-ini", "--pyargs"})
+_REVIEW_PLAIN_KEY_PAT = r"\A[A-Za-z0-9_-]+\Z"
+_REVIEW_ABSENT = object()
+_REVIEW_HUMAN_ENTRYPOINTS = frozenset({"cli"})
+_REVIEW_HOST_BLOCK_VARS = ("OPENBOT_AGENT_PROCESS", "CLAUDE_AGENT_SDK_CLIENT_APP", "CLAUDE_AGENT_SDK_VERSION")
+
+
+def _review_tomllib():
+    """Return the stdlib TOML parser, or None when this interpreter lacks it."""
+    try:
+        import tomllib
+    except ImportError:
+        return None
+    return tomllib
+
+
+def _review_item(item, allowed: frozenset) -> tuple[str, str, bool] | None:
+    """Validate one Edit-shaped mapping and return (old, new, replace_all)."""
+    if not isinstance(item, dict) or not set(item) <= allowed:
+        return None
+    old, new = item.get("old_string"), item.get("new_string")
+    rep = item.get("replace_all", False)
+    if not (isinstance(old, str) and old and isinstance(new, str) and isinstance(rep, bool)):
+        return None
+    return None if _review_replay_risk(new) else (old, new, rep)
+
+
+def _review_replay_risk(new: str) -> bool:
+    """Empty or trailing-whitespace replacements may be rewritten by the Edit tool, so skip review."""
+    lines = (line.removesuffix("\r") for line in new.split("\n"))
+    return not new or any(line != line.rstrip() for line in lines)
+
+
+def _review_multi_items(args: dict) -> list | None:
+    """Return MultiEdit operations when the top-level and per-item keys are all known."""
+    edits = args.get("edits")
+    if not set(args) <= _REVIEW_MULTI_KEYS or not isinstance(edits, list) or not edits:
+        return None
+    items = [_review_item(e, _REVIEW_ITEM_KEYS) for e in edits]
+    return None if any(i is None for i in items) else items
+
+
+def _review_edit_list(ctx: dict) -> list | None:
+    """Return the Edit/MultiEdit operations when every argument key is known, else None."""
+    args, tool = ctx.get("args") or {}, ctx.get("tool")
+    if tool == "MultiEdit":
+        return _review_multi_items(args)
+    one = _review_item(args, _REVIEW_EDIT_KEYS) if tool == "Edit" else None
+    return [one] if one else None
+
+
+def _review_human_host() -> bool:
+    """Fail closed unless the host is the interactive terminal CLI; SDK hosts may auto-answer an ask."""
+    env = os.environ
+    if env.get("CLAUDE_CODE_ENTRYPOINT") not in _REVIEW_HUMAN_ENTRYPOINTS:
+        return False
+    if env.get("CLAUDE_CODE_SESSION_ATTENDED", "1") == "0":
+        return False
+    return not any(env.get(name) for name in _REVIEW_HOST_BLOCK_VARS)
+
+
+def _review_eligible(ctx: dict) -> bool:
+    """Only an interactive Claude Edit/MultiEdit on one pyproject.toml may reach the reviewed prompt."""
+    if ctx.get("harness") != "claude" or ctx.get("perm_mode") != "default" or ctx.get("has_v4a"):
+        return False
+    if not _review_human_host():
+        return False
+    paths = ctx.get("paths") or []
+    return len(paths) == 1 and os.path.basename(paths[0]).lower() == "pyproject.toml"
+
+
+def _review_lf(text: str) -> str | None:
+    """Convert CRLF to LF; a lone CR makes the text unreviewable."""
+    text = text.replace("\r\n", "\n")
+    return None if "\r" in text else text
+
+
+def _review_norm_edits(edits: list | None) -> list | None:
+    """Normalize edit strings to LF line endings, or None on a lone CR."""
+    if edits is None:
+        return None
+    out = []
+    for old, new, rep in edits:
+        old_lf, new_lf = _review_lf(old), _review_lf(new)
+        if old_lf is None or new_lf is None:
+            return None
+        out.append((old_lf, new_lf, rep))
+    return out
+
+
+def _review_resolve(raw: str, ctx: dict) -> str | None:
+    """Resolve the target to exactly one existing absolute file path."""
+    if os.path.isabs(raw):
+        return os.path.abspath(raw) if os.path.isfile(raw) else None
+    roots = (ctx.get("cwd") or "", os.environ.get("CLAUDE_PROJECT_DIR", ""))
+    found = {
+        os.path.normcase(os.path.abspath(os.path.join(root, raw)))
+        for root in roots
+        if root and os.path.isfile(os.path.join(root, raw))
+    }
+    return found.pop() if len(found) == 1 else None
+
+
+def _review_decode(data: bytes) -> str | None:
+    """Strictly decode UTF-8, drop one BOM, and require consistent line endings."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    text = text.removeprefix("\ufeff")
+    crlf = text.count("\r\n")
+    if crlf and crlf != text.count("\n"):
+        return None
+    return _review_lf(text)
+
+
+def _review_read(raw: str, ctx: dict) -> tuple[str, bytes, str] | None:
+    """Return (absolute path, raw bytes, LF text) for a bounded, strictly decodable manifest."""
+    path = _review_resolve(raw, ctx)
+    if path is None:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read(_REVIEW_CAP + 1)
+    except OSError:
+        return None
+    text = _review_decode(data) if len(data) <= _REVIEW_CAP else None
+    return None if text is None else (path, data, text)
+
+
+def _review_offsets(text: str, old: str, rep: bool) -> list[int] | None:
+    """Return match offsets: exactly one without replace_all, at least one with it."""
+    offs, start = [], 0
+    idx = text.find(old, start)
+    while idx >= 0:
+        offs.append(idx)
+        start = idx + len(old)
+        idx = text.find(old, start)
+    if not offs or (not rep and len(offs) != 1):
+        return None
+    return offs
+
+
+def _review_simulate(text: str, edits: list) -> tuple[str, list] | None:
+    """Apply edits in order and record (text the edit applied to, match offsets) per edit."""
+    spans = []
+    for old, new, rep in edits:
+        offs = _review_offsets(text, old, rep)
+        if offs is None:
+            return None
+        spans.append((text, offs))
+        text = text.replace(old, new) if rep else text.replace(old, new, 1)
+    return text, spans
+
+
+def _review_parse(toml, text: str) -> dict | None:
+    try:
+        return toml.loads(text)
+    except (ValueError, RecursionError):
+        return None
+
+
+def _review_flatten(node, prefix: tuple, out: dict) -> dict:
+    """Flatten nested tables to {key path: leaf}; lists, scalars and empty tables are leaves."""
+    if isinstance(node, dict) and node:
+        for key, val in node.items():
+            _review_flatten(val, prefix + (key,), out)
+    else:
+        out[prefix] = node
+    return out
+
+
+def _review_tables(node, prefix: tuple = ()) -> list[tuple]:
+    """List the key paths of every table in a parsed document."""
+    if not isinstance(node, dict):
+        return []
+    found = [prefix] if prefix else []
+    for key, val in node.items():
+        found.extend(_review_tables(val, prefix + (key,)))
+    return found
+
+
+def _review_get(node, path: tuple):
+    for key in path:
+        if not isinstance(node, dict) or key not in node:
+            return _REVIEW_ABSENT
+        node = node[key]
+    return node
+
+
+def _review_is_tool(path: tuple, names) -> bool:
+    return len(path) >= 2 and path[0] == "tool" and path[1] in names
+
+
+def _review_scope_problem(changed: list) -> str | None:
+    if all(_review_is_tool(p, _REVIEW_COVERED) for p in changed):
+        return None
+    return "the edit also changes settings outside [tool.ruff], [tool.ty] and [tool.pytest]"
+
+
+def _review_bad_pytest_token(tok: str) -> bool:
+    if tok.startswith("@"):
+        return True
+    if tok.startswith("--"):
+        return tok.split("=", 1)[0] in _REVIEW_PYTEST_BAD_LONG
+    if not tok.startswith("-"):
+        return False
+    for ch in tok[1:]:
+        if ch in _REVIEW_PYTEST_BAD_SHORT:
+            return True
+        if ch in _REVIEW_PYTEST_ARG_SHORT or not ch.isalpha():
+            return False
+    return False
+
+
+def _review_addopts_tokens(item: str) -> list[str] | None:
+    """Tokens pytest may see for one addopts item: whitespace, shell-style and quote-stripped forms."""
+    import shlex
+
+    try:
+        shell = shlex.split(item, posix=True)
+    except ValueError:
+        return None
+    return item.split() + shell + [item.strip().strip("\"'")]
+
+
+def _review_addopts_bad(value) -> bool:
+    """Deny addopts that load other config files, plugins, or ini overrides."""
+    items = value if isinstance(value, list) else [value]
+    if not all(isinstance(i, str) for i in items):
+        return True
+    for item in items:
+        tokens = _review_addopts_tokens(item)
+        if tokens is None or any(_review_bad_pytest_token(tok) for tok in tokens):
+            return True
+    return False
+
+
+def _review_path_indirection(path: tuple, post_leaves: dict) -> str | None:
+    if path[:3] == ("tool", "ruff", "extend"):
+        return "the edit changes tool.ruff.extend, which loads settings from another file"
+    if path[1] == "ty" and any(str(c).startswith("extend") for c in path[2:]):
+        return "the edit changes a tool.ty extend key, which loads settings from another file"
+    is_addopts = path[1] == "pytest" and path[-1] == "addopts" and path in post_leaves
+    if is_addopts and _review_addopts_bad(post_leaves[path]):
+        return "the edit adds a pytest option that loads another config, plugin or ini override"
+    return None
+
+
+def _review_indirection_problem(changed: list, post_leaves: dict) -> str | None:
+    """Deny keys that pull settings from somewhere the prompt cannot show."""
+    for path in changed:
+        problem = _review_path_indirection(path, post_leaves)
+        if problem:
+            return problem
+    return None
+
+
+def _review_table_problem(pre: dict, post: dict) -> str | None:
+    for path in _review_tables(pre):
+        if _review_is_tool(path, _REVIEW_COVERED) and not isinstance(_review_get(post, path), dict):
+            return "the edit removes an existing linter/test table"
+    return None
+
+
+def _review_text_problem(edits: list) -> str | None:
+    for old, new, _ in edits:
+        for text in (old, new):
+            if '"""' in text or "'''" in text:
+                return "the edit text contains a multi-line string delimiter"
+            if _rx_search(_BIDI_CTRL_PAT, text) or _rx_search(_ANSI_ESC_PAT, text):
+                return "the edit text contains hidden control characters"
+    return None
+
+
+def _review_header_covered(toml, line: str) -> bool:
+    """True when a table header line, parsed alone, names a covered tool table."""
+    doc = _review_parse(toml, line.strip())
+    path: list = []
+    while isinstance(doc, dict) and len(doc) == 1:
+        key, doc = next(iter(doc.items()))
+        path.append(key)
+        if isinstance(doc, list) and doc:
+            doc = doc[-1]
+    return _review_is_tool(tuple(path), _REVIEW_COVERED)
+
+
+def _review_header_index(text: str) -> tuple[list[int], list[str]]:
+    """Return start offsets and text of every line that looks like a table header."""
+    starts, lines, pos = [], [], 0
+    for line in text.split("\n"):
+        if line.lstrip().startswith("["):
+            starts.append(pos)
+            lines.append(line)
+        pos += len(line) + 1
+    return starts, lines
+
+
+def _review_span_problem(toml, edits: list, spans: list) -> str | None:
+    """Every header in the edit text and the table owning each match must be covered."""
+    import bisect
+
+    for old, new, _ in edits:
+        for line in _review_header_index(old)[1] + _review_header_index(new)[1]:
+            if not _review_header_covered(toml, line):
+                return "the edit text contains a table header outside the covered sections"
+    for text, offs in spans:
+        starts, lines = _review_header_index(text)
+        for off in offs:
+            idx = bisect.bisect_right(starts, off) - 1
+            if idx < 0 or not _review_header_covered(toml, lines[idx]):
+                return "an edit lands outside [tool.ruff], [tool.ty] or [tool.pytest]"
+    return None
+
+
+def _review_problem(toml, edits: list, spans: list, diff: tuple) -> str | None:
+    """Run every review check in order; the first failure explains the deny."""
+    changed, pre, post, post_leaves = diff
+    if len(changed) > _REVIEW_MAX_LEAVES:
+        return f"the edit changes {len(changed)} settings; the limit is {_REVIEW_MAX_LEAVES}"
+    return (
+        _review_scope_problem(changed)
+        or _review_indirection_problem(changed, post_leaves)
+        or _review_table_problem(pre, post)
+        or _review_text_problem(edits)
+        or _review_span_problem(toml, edits, spans)
+    )
+
+
+def _review_key(path: tuple) -> str:
+    return ".".join(
+        c if _rx_search(_REVIEW_PLAIN_KEY_PAT, c) else json.dumps(c, ensure_ascii=True) for c in path
+    )
+
+
+def _review_value(val, full: bool = False) -> str:
+    """Render a value for the prompt; only NEUTRAL rows may be shortened."""
+    if val is _REVIEW_ABSENT:
+        return "(absent)"
+    text = json.dumps(val, ensure_ascii=True, sort_keys=True, default=str)
+    if full or len(text) <= _REVIEW_MAX_VALUE:
+        return text
+    return f"{text[:_REVIEW_MAX_VALUE]}...(+{len(text) - _REVIEW_MAX_VALUE} chars)"
+
+
+def _review_is_neutral(path: tuple, old, new) -> bool:
+    """NEUTRAL only for known non-loosening keys present on both sides, or select lists that only grow."""
+    if old is _REVIEW_ABSENT or new is _REVIEW_ABSENT:
+        return False
+    if path[-1] in _REVIEW_NEUTRAL_KEYS:
+        return True
+    return (
+        path[-1] in _REVIEW_GROWING_KEYS
+        and isinstance(old, list)
+        and isinstance(new, list)
+        and all(item in new for item in old)
+    )
+
+
+def _review_prompt(abs_path: str, data: bytes, changed: list, pre_leaves: dict, post_leaves: dict) -> str:
+    """Build the human-facing prompt: path, hash, and every changed key, MAY LOOSEN first."""
+    import hashlib
+
+    rows = []
+    for path in changed:
+        old, new = pre_leaves.get(path, _REVIEW_ABSENT), post_leaves.get(path, _REVIEW_ABSENT)
+        neutral = _review_is_neutral(path, old, new)
+        label = "NEUTRAL" if neutral else "MAY LOOSEN"
+        key = _review_key(path)
+        shown = f"{_review_value(old, full=not neutral)} -> {_review_value(new, full=not neutral)}"
+        rows.append((neutral, key, f"  {label} {key}: {shown}"))
+    rows.sort(key=lambda row: (row[0], row[1]))
+    lines = [
+        "Human review required: this edit changes only linter/test settings in pyproject.toml.",
+        f"File: {json.dumps(abs_path, ensure_ascii=True)} (sha256 {hashlib.sha256(data).hexdigest()[:12]} before edit)",
+        f"{len(rows)} change(s), MAY LOOSEN first:",
+    ]
+    lines.extend(row[2] for row in rows)
+    lines.append("Approve only if you intended this. Agents cannot approve this prompt.")
+    return "\n".join(lines)
+
+
+def _review_inputs(ctx: dict, raw: str) -> tuple | None:
+    """Collect parser, file snapshot and normalized edits, or None when review cannot run."""
+    if not _review_eligible(ctx):
+        return None
+    toml = _review_tomllib()
+    edits = _review_norm_edits(_review_edit_list(ctx))
+    loaded = _review_read(raw, ctx) if toml is not None and edits is not None else None
+    if loaded is None:
+        return None
+    return (toml, edits) + loaded
+
+
+def _review_pyproject_edit(ctx: dict, raw: str, pis) -> tuple[str, str, str] | None:
+    """Reviewed approval path: force_ask, deny, or None (keep today's decision)."""
+    inputs = _review_inputs(ctx, raw)
+    if inputs is None:
+        return None
+    toml, edits, abs_path, data, text = inputs
+    pre = _review_parse(toml, text)
+    sim = _review_simulate(text, edits) if pre is not None else None
+    if sim is None:
+        return None
+    post = _review_parse(toml, sim[0])
+    if post is None:
+        return ("deny", "harness-config-self-tampering", f"{_REVIEW_RULE}: the edit leaves the file unparseable")
+    pre_leaves, post_leaves = _review_flatten(pre, (), {}), _review_flatten(post, (), {})
+    keys = set(pre_leaves) | set(post_leaves)
+    changed = sorted(
+        k for k in keys if pre_leaves.get(k, _REVIEW_ABSENT) != post_leaves.get(k, _REVIEW_ABSENT)
+    )
+    linter_names = set(getattr(pis, "_LINTER_TOOL_SUBTREES", ())) | _REVIEW_COVERED
+    if not any(_review_is_tool(p, linter_names) for p in changed):
+        return None
+    problem = _review_problem(toml, edits, sim[1], (changed, pre, post, post_leaves))
+    if problem:
+        return ("deny", "harness-config-self-tampering", f"{_REVIEW_RULE}: {problem}")
+    return ("force_ask", _REVIEW_RULE, _review_prompt(abs_path, data, changed, pre_leaves, post_leaves))
+
+
+def _reviewed_or(ctx: dict, raw: str, pis, fallback: tuple[str, str, str]) -> tuple[str, str, str]:
+    """Replace today's pyproject decision only when the reviewed path reaches a verdict."""
+    hit = _review_pyproject_edit(ctx, raw, pis)
+    return fallback if hit is None else hit
+
+
 def _check_linter_or_pkg_tamper(
     ctx: dict, raw: str, norm: str, joined_text: str
 ) -> tuple[str, str, str] | None:
@@ -756,12 +1215,13 @@ def _check_linter_or_pkg_tamper(
         )
     blob_hit = _scan_pkg_tamper_blobs(pis, ctx, raw, norm, joined_text)
     if blob_hit is not None:
-        return blob_hit
+        return _reviewed_or(ctx, raw, pis, blob_hit)
     overwrite_hit = _check_pkg_overwrite_tamper(pis, ctx, raw, norm)
     if overwrite_hit is not None:
         return overwrite_hit
     if _is_partial_pkg_manifest_edit(ctx, norm):
-        return ("force_ask", "harness-config-self-tampering", f"Partial edit to {raw} lacks explicit section header")
+        unheaded = ("force_ask", "harness-config-self-tampering", f"Partial edit to {raw} lacks explicit section header")
+        return _reviewed_or(ctx, raw, pis, unheaded)
     return None
 
 
@@ -2145,12 +2605,25 @@ def _check_rm_force(seg: str) -> tuple[str, str, str] | None:
     return None
 
 
+def _is_linter_cfg_shell_write(seg: str) -> bool:
+    """True when a shell segment writes, moves or deletes a linter/test config or package manifest."""
+    if "." not in seg:
+        return False
+    return bool(_rx_search(_LINTER_CFG_SHELL_WRITE_PAT, seg) or _rx_search(_LINTER_CFG_PY_WRITE_PAT, seg))
+
+
 def _check_secret_and_tamper_seg(seg: str) -> tuple[str, str, str] | None:
     """Run fast-prefiltered secret and tamper regex checks for a shell segment."""
     if _has_any(seg, _SECRET_HINTS) and _rx_search(_INLINE_SECRET_PAT, seg):
         return ("deny", "inline-secret-token", "Blocked inline secret token in shell command")
     if "." in seg and _rx_search(_SHELL_SECRET_READ_PAT, seg):
         return ("deny", "secret-file-shell-read", "Blocked shell read targeting secret credentials file")
+    if _is_linter_cfg_shell_write(seg):
+        return (
+            "deny",
+            "linter-config-shell-write",
+            "Blocked shell write to a linter/test config or package manifest; use the Edit tool so a human can review it",
+        )
     if ("." in seg or "harness_core" in seg.lower()) and _rx_search(_SHELL_TAMPER_OP_PAT, seg):
         return ("force_ask", "harness-config-self-tampering", "Shell modification targets protected harness config")
     return None
