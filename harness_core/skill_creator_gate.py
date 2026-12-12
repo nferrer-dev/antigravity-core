@@ -508,7 +508,9 @@ def _probe_skill_tool(tool_name: str, args: list[str]) -> dict[str, str]:
     if not binary:
         return {"tool": tool_name, "status": "TOOL_UNAVAILABLE", "engine": "unavailable"}
     try:
-        proc = subprocess.run([binary, *args], capture_output=True, text=True, timeout=20)
+        proc = subprocess.run(
+            [binary, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         return {"tool": tool_name, "status": "FAIL", "engine": engine, "detail": str(exc)[:180]}
     status = "PASS" if proc.returncode == 0 else "FAIL"

@@ -902,7 +902,7 @@ def _run_repo_ruff_check(repo_root: Path, pyproj_text: str) -> List[str]:
     ]
     try:
         proc = subprocess.run(
-            cmd, cwd=str(repo_root), capture_output=True, text=True, timeout=30
+            cmd, cwd=str(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30
         )
     except (OSError, subprocess.SubprocessError):
         return []
@@ -925,7 +925,7 @@ def _get_git_tracked_files(
     cmd = ["git", "-C", str(repo_root), "ls-files"] + list(extra_args)
     try:
         proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=15
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15
         )
     except (OSError, subprocess.SubprocessError):
         return []
@@ -2212,12 +2212,14 @@ def _opengrep_has_findings(stdout: str) -> bool:
 def _run_oss_subprocess(cmd: List[str], repo_root: Path, tool: str) -> Dict[str, Any]:
     """Execute resolved OSS adapter subprocess and normalize PASS/FAIL receipt."""
     try:
-        proc = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, timeout=30)
+        proc = subprocess.run(
+            cmd, cwd=str(repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         return {"tool": tool, "status": "FAIL", "engine": tool, "detail": str(exc)[:180]}
     failed = proc.returncode != 0 or (tool == "opengrep" and _opengrep_has_findings(proc.stdout or ""))
     status = "FAIL" if failed else "PASS"
-    detail = (proc.stdout + proc.stderr).strip()[:200]
+    detail = ((proc.stdout or "") + (proc.stderr or "")).strip()[:200]
     return {"tool": tool, "status": status, "engine": tool, "detail": detail}
 
 
@@ -2385,6 +2387,12 @@ def _compute_audit_status(
     return "PASS", unavail
 
 
+def _stdout_safe(text: str) -> str:
+    """Escape the characters that the current stdout encoding cannot print."""
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    return text.encode(encoding, "backslashreplace").decode(encoding)
+
+
 def _print_audit_repo_text(
     gaps: Sequence[str],
     adapters: Sequence[Dict[str, Any]],
@@ -2394,10 +2402,10 @@ def _print_audit_repo_text(
     if unavail:
         print(f"OSS adapters TOOL_UNAVAILABLE: {', '.join(unavail)}", file=sys.stderr)
     for gap in gaps:
-        print(gap)
+        print(_stdout_safe(gap))
     for ad in adapters:
         if ad["status"] == "FAIL":
-            print(f"{ad['tool']}: {ad.get('detail', 'failed')}")
+            print(_stdout_safe(f"{ad['tool']}: {ad.get('detail', 'failed')}"))
 
 
 def _run_audit_repo_cli(args: argparse.Namespace) -> int:
