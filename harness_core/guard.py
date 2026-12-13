@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import time
 
 _SHELL_TOOLS = frozenset({
     "run_command", "execute_command", "Bash", "PowerShell", "exec_command", "shell_command", "shell", "command",
@@ -233,6 +234,17 @@ def _merge_hit(
     if cur is None:
         return cand
     return cand if _DECISION_RANK.get(cand[0], 0) > _DECISION_RANK.get(cur[0], 0) else cur
+
+
+def _safe_error_text(val: object, limit: int = 240) -> str:
+    """Format an error/value safely without raising on broken __str__ or lone surrogates."""
+    try:
+        raw = str(val)
+    except Exception:
+        raw = type(val).__name__
+    cleaned = raw.encode("utf-8", errors="replace").decode("utf-8", errors="replace")
+    collapsed = " ".join(cleaned.split())
+    return collapsed[:limit] if len(collapsed) > limit else collapsed
 
 
 def _find_script_in_parents(rel_candidates: tuple[str, ...]):
@@ -476,7 +488,7 @@ def _load_taint_json(path_str: str) -> tuple[dict | None, str]:
         with open(path_str, encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        return None, f"corrupt-web-taint-marker: {name} invalid JSON ({exc})"
+        return None, f"corrupt-web-taint-marker: {name} invalid JSON ({_safe_error_text(exc)})"
     if not isinstance(data, dict):
         return None, f"corrupt-web-taint-marker: {name} must be a JSON object"
     return data, ""
@@ -549,6 +561,857 @@ def _record_web_taint(ctx: dict, url: str) -> None:
 
 def _norm_path(raw: str) -> str:
     return raw.strip().replace("/", "\\")
+
+
+_PATH_MAX_CHARS = 32767
+_ALIAS_BUDGET_S = 1.0
+_PRETOOL_WATCHDOG_TIMEOUT_S = 3.8
+_POSTTOOL_WATCHDOG_TIMEOUT_S = 2.5
+_REVERSE_TOP_EXACT = frozenset({
+    ".aws", ".ssh", ".kube", ".docker", ".gnupg", ".claude", ".codex", ".opencode",
+    ".agents", ".gemini", "harness_core", "scratch", ".git", "dist", "build",
+    ".next", "out", "target", "brain", ".env", ".netrc", ".npmrc", ".pypirc",
+    ".git-credentials",
+})
+_REVERSE_SUB_DIRS = frozenset({".ssh", ".claude", ".codex", ".opencode", ".agents", ".gemini"})
+_REVERSE_EXTRA_REL = (
+    (".aws", "credentials"),
+    (".aws", "config"),
+    (".docker", "config.json"),
+    (".kube", "config"),
+    (".gemini", "antigravity"),
+    (".gemini", "antigravity", "mcp_config.json"),
+)
+_SHELL_ADS_PAT = r"(?i):(?:[^\\/\s'\":]*:)?\$(?:DATA|INDEX_ALLOCATION)\b"
+_SHELL_DRIVE_SAFE_STREAM_PAT = (
+    r"(?<![A-Za-z0-9:])([A-Za-z0-9_.-]{2,}):([A-Za-z0-9_.$@-]+)(?=[\\/'\"\s),;}\]>|<&]|$)"
+)
+_SHELL_URL_TOKEN_PAT = r"(?i)\b[a-z][a-z0-9+.-]*://[^\s'\"]+"
+
+
+def _effective_base_cwd(ctx: dict) -> str | None:
+    """Resolve effective working directory from payload cwd, project env, or process cwd."""
+    candidates = (
+        ctx.get("cwd") or "",
+        os.environ.get("CLAUDE_PROJECT_DIR", ""),
+        os.environ.get("CODEX_PROJECT_DIR", ""),
+        os.environ.get("OPENCODE_PROJECT_DIR", ""),
+    )
+    for cand in candidates:
+        if isinstance(cand, str) and cand.strip():
+            return cand.strip()
+    try:
+        return os.getcwd()
+    except OSError:
+        return None
+
+
+def _win_loopback_hosts() -> frozenset[str]:
+    """Return local hostnames considered loopback for UNC resolution (zero DNS)."""
+    import socket
+
+    hosts = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+    comp = (os.environ.get("COMPUTERNAME") or "").strip().lower()
+    dom = (os.environ.get("USERDNSDOMAIN") or "").strip().lower()
+    if comp:
+        hosts.add(comp)
+        if dom:
+            hosts.add(f"{comp}.{dom}")
+    try:
+        hn = socket.gethostname().strip().lower()
+        if hn:
+            hosts.add(hn)
+    except OSError:
+        pass
+    return frozenset(hosts)
+
+
+def _is_loopback_ip(addr: object) -> bool:
+    """Return True if an ipaddress object is loopback or unspecified (0.0.0.0 / ::)."""
+    return bool(getattr(addr, "is_loopback", False) or getattr(addr, "is_unspecified", False))
+
+
+def _is_win_loopback_host(host: str) -> bool:
+    """Return True when UNC host identifies the local machine or loopback IP."""
+    import ipaddress
+
+    h = host.lower().rstrip(".")
+    if not h or h in _win_loopback_hosts():
+        return True
+    if h.endswith(".ipv6-literal.net"):
+        h = h[: -len(".ipv6-literal.net")].split("s", 1)[0].split("%", 1)[0].replace("-", ":")
+    try:
+        addr = ipaddress.ip_address(h.strip("[]"))
+    except ValueError:
+        return False
+    mapped = getattr(addr, "ipv4_mapped", None)
+    return _is_loopback_ip(addr) or (mapped is not None and _is_loopback_ip(mapped))
+
+
+def _parse_share_entry(name: str, val: object, shares: dict[str, str]) -> None:
+    """Record Path=<dir> from one LanmanServer Shares REG_MULTI_SZ value."""
+    if not isinstance(val, (list, tuple)):
+        return
+    for entry in val:
+        if isinstance(entry, str) and entry.lower().startswith("path="):
+            shares[name.lower()] = entry[5:]
+            return
+
+
+def _win_local_shares() -> dict[str, str] | None:
+    """Read local LanmanServer Shares table via winreg; return None if unreadable on Windows."""
+    if os.name != "nt":
+        return {}
+    try:
+        import winreg
+
+        shares: dict[str, str] = {}
+        key_path = r"SYSTEM\CurrentControlSet\Services\LanmanServer\Shares"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path) as key:
+            idx = 0
+            while True:
+                try:
+                    name, val, _ = winreg.EnumValue(key, idx)
+                except OSError:
+                    break
+                idx += 1
+                _parse_share_entry(name, val, shares)
+        return shares
+    except OSError:
+        return None
+
+
+def _win_split_unc(w: str) -> tuple[str, str, str] | None:
+    """Extract (host, share, tail) from a backslash-normalized UNC path, or None if incomplete."""
+    parts = [seg for seg in w[2:].split("\\") if seg]
+    if len(parts) < 2:
+        return None
+    return parts[0], parts[1], "\\".join(parts[2:])
+
+
+def _win_admin_share_path(share: str, tail: str) -> str | None:
+    """Resolve X$ or ADMIN$ loopback share name, or None for non-admin shares."""
+    import ntpath
+
+    if len(share) == 2 and share[1] == "$":
+        if share[0].isalpha():
+            return f"{share[0].upper()}:\\{tail}"
+    if share.lower() == "admin$":
+        sys_root = os.environ.get("SystemRoot") or "C:\\Windows"
+        return ntpath.join(sys_root, tail) if tail else sys_root
+    return None
+
+
+def _win_map_loopback_unc(
+    share: str,
+    tail: str,
+    raw: str,
+    shares: dict[str, str] | None,
+) -> tuple[str | None, str | None]:
+    """Resolve one loopback UNC share name to its local path or fail closed."""
+    import ntpath
+
+    admin = _win_admin_share_path(share, tail)
+    if admin is not None:
+        return admin, None
+    share_low = share.lower()
+    if shares is None or share_low not in shares:
+        return None, f"Unmapped loopback UNC share in Windows path: {raw}"
+    base = shares[share_low]
+    return (ntpath.join(base, tail) if tail else base), None
+
+
+def _win_map_unc(w: str, raw: str, shares: dict[str, str] | None) -> tuple[str | None, str | None]:
+    """Fold loopback UNC admin/local shares; preserve remote/WSL UNC or fail closed on unknown local share."""
+    split = _win_split_unc(w)
+    if split is None:
+        return None, f"Incomplete Windows UNC path: {raw}"
+    host, share, tail = split
+    if not _is_win_loopback_host(host):
+        return w, None
+    return _win_map_loopback_unc(share, tail, raw, shares)
+
+
+def _win_strip_device_prefix(w: str, raw: str) -> tuple[str | None, str | None]:
+    """Strip \\\\?\\, \\\\.\\, or \\??\\ prefixes when targeting a drive or UNC root."""
+    if not w.startswith(("\\\\?\\", "\\\\.\\", "\\??\\")):
+        return w, None
+    rest = w[4:]
+    if rest[:4].lower() == "unc\\":
+        return "\\\\" + rest[4:], None
+    is_drv = len(rest) >= 3 and rest[0].isalpha() and rest[1:3] == ":\\"
+    if is_drv:
+        return rest, None
+    return None, f"Unsupported Windows device path: {raw}"
+
+
+def _win_unfold_prefix(w: str, raw: str, shares: dict[str, str] | None) -> tuple[str | None, str | None]:
+    """Unfold Win32/NT device prefixes and reject unsupported namespaces or drive-relative paths."""
+    stripped, err = _win_strip_device_prefix(w, raw)
+    if err or stripped is None:
+        return None, err
+    has_drv = len(stripped) >= 2 and stripped[0].isalpha() and stripped[1] == ":"
+    if has_drv and (len(stripped) == 2 or stripped[2] != "\\"):
+        return None, f"Drive-relative Windows path unresolved: {raw}"
+    if stripped.startswith("\\\\"):
+        return _win_map_unc(stripped, raw, shares)
+    return stripped, None
+
+
+def _win_clean_segments(tail: str, raw: str) -> tuple[list[str] | None, str | None]:
+    """Strip NTFS stream suffixes and Win32 trailing dots/spaces cleanly per segment."""
+    out: list[str] = []
+    for seg in tail.split("\\"):
+        if not seg:
+            continue
+        base = seg.split(":", 1)[0]
+        if not base:
+            return None, f"Empty stream stem in Windows path: {raw}"
+        if not base.strip(" "):
+            return None, f"Whitespace-only Windows path segment: {raw}"
+        sp_trim = base.rstrip(" ")
+        if sp_trim in (".", ".."):
+            out.append(sp_trim)
+            continue
+        cleaned = base.rstrip(". ")
+        if not cleaned:
+            if not base.startswith("."):
+                return None, f"Invalid Windows path segment: {raw}"
+            cleaned = "..."
+        out.append(cleaned)
+    return out, None
+
+
+def _win_split_root_and_tail(w: str) -> tuple[str, str, bool]:
+    """Split unfolded Windows path into (root_prefix, tail, is_rooted)."""
+    import ntpath
+
+    if len(w) >= 3 and w[0].isalpha() and w[1:3] == ":\\":
+        return w[:3], w[3:], True
+    if w.startswith("\\\\"):
+        drv, rest = ntpath.splitdrive(w)
+        return (drv + "\\", rest.lstrip("\\"), True) if drv else ("", w, False)
+    if w.startswith("\\"):
+        return "\\", w.lstrip("\\"), True
+    return "", w, False
+
+
+def _win_join_base(base_cwd: str, suffix: str, is_drive_rooted: bool) -> str:
+    """Join a relative or drive-rooted Windows suffix onto base_cwd cleanly across Python 3.11/3.13."""
+    import ntpath
+
+    if is_drive_rooted:
+        drv, _ = ntpath.splitdrive(base_cwd)
+        return (drv + "\\" + suffix) if drv else ("\\" + suffix)
+    return ntpath.join(base_cwd, suffix or ".")
+
+
+def _win_finish_fold(
+    root_part: str,
+    clean_rel: str,
+    is_rooted: bool,
+    raw: str,
+    base_cwd: str | None,
+) -> tuple[list[str], str | None, str | None]:
+    """Join cleaned Windows segments onto root or base_cwd and normalize."""
+    import ntpath
+
+    if is_rooted and root_part != "\\":
+        pre_norm = root_part + clean_rel
+        return [ntpath.normpath(pre_norm)], pre_norm, None
+    if not base_cwd:
+        return [], None, f"Relative Windows path without working directory: {raw}"
+    pre_norm = _win_join_base(base_cwd, clean_rel, root_part == "\\")
+    out = [ntpath.normpath(pre_norm)]
+    if not is_rooted and clean_rel:
+        out.append(ntpath.normpath(clean_rel))
+    return list(dict.fromkeys(out)), pre_norm, None
+
+
+def _win_fold_lexical(
+    raw: str,
+    base_cwd: str | None,
+    shares: dict[str, str] | None = None,
+) -> tuple[list[str], str | None, str | None]:
+    """Lexically fold Windows aliases; return (folded_forms, pre_norm_abs, err_msg)."""
+    if "\x00" in raw or len(raw) > _PATH_MAX_CHARS:
+        return [], None, f"Invalid or oversized Windows path: {raw[:80]}"
+    w = raw.strip().replace("/", "\\")
+    if not w:
+        return [], None, None
+    unfolded, err = _win_unfold_prefix(w, raw, shares)
+    if err or unfolded is None:
+        return [], None, err or f"Unresolved Windows path: {raw}"
+    root_part, tail, is_rooted = _win_split_root_and_tail(unfolded)
+    segs, seg_err = _win_clean_segments(tail, raw)
+    if seg_err or segs is None:
+        return [], None, seg_err
+    return _win_finish_fold(root_part, "\\".join(segs), is_rooted, raw, base_cwd)
+
+
+_POSIX_MAX_SYMLINKS = 40
+
+
+def _posix_is_proc_self(norm_p: str) -> bool:
+    """Return True if POSIX path targets /proc/self, /proc/thread-self, /proc/<pid>, or /dev/fd."""
+    return _rx_search(r"^/+(?:proc/+(?:self|thread-self|\d+)|dev/+fd)(?:/|$)", norm_p) is not None
+
+
+def _posix_fold_lexical(raw: str, base_cwd: str | None) -> tuple[list[str], str | None, str | None]:
+    """Lexically fold POSIX path preserving colons; return (folded_forms, joined_raw, err_msg)."""
+    import posixpath
+
+    if "\x00" in raw or len(raw) > _PATH_MAX_CHARS:
+        return [], None, f"Invalid or oversized POSIX path: {raw[:80]}"
+    p = raw.strip()
+    if not p:
+        return [], None, None
+    if p.startswith("/"):
+        norm_abs = posixpath.normpath(p)
+        if _posix_is_proc_self(norm_abs):
+            return [], None, f"Blocked process-self POSIX path: {raw}"
+        return [norm_abs], p, None
+    if not base_cwd:
+        return [], None, f"Relative POSIX path without working directory: {raw}"
+    joined = posixpath.join(base_cwd.replace("\\", "/"), p)
+    norm_abs = posixpath.normpath(joined)
+    if _posix_is_proc_self(norm_abs):
+        return [], None, f"Blocked process-self POSIX path: {raw}"
+    out = [norm_abs]
+    norm_rel = posixpath.normpath(p)
+    if norm_rel:
+        out.append(norm_rel)
+    return list(dict.fromkeys(out)), joined, None
+
+
+def _is_link_or_junction(path: str) -> bool:
+    """Return True if path is a symlink or Windows NTFS junction (Python 3.11+ safe, no ctypes)."""
+    import stat
+
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if os.name == "nt":
+        tag = getattr(st, "st_reparse_tag", 0)
+        return tag in (0xA0000003, 0xA000000C)
+    return False
+
+
+def _canon_anchor_target(
+    path: str,
+    base_cwd: str | None,
+    shares: dict[str, str] | None,
+    is_win: bool,
+) -> str | None:
+    """Resolve an anchor link path to its canonical target path."""
+    try:
+        rp = os.path.realpath(path)
+    except OSError:
+        return None
+    if not is_win:
+        return rp
+    forms, _, err = _win_fold_lexical(rp, base_cwd, shares=shares)
+    return forms[0] if not err and forms else rp
+
+
+def _add_anchor_if_linked(
+    path: str,
+    base_cwd: str | None,
+    shares: dict[str, str] | None,
+    is_win: bool,
+    out: list[tuple[str, str]],
+) -> None:
+    """Record (normcase(target), link_path) when path is a symlink or junction."""
+    if not _is_link_or_junction(path):
+        return
+    tgt = _canon_anchor_target(path, base_cwd, shares, is_win)
+    if tgt:
+        out.append((os.path.normcase(tgt), path))
+
+
+def _scan_anchor_root(
+    root: str,
+    base_cwd: str | None,
+    shares: dict[str, str] | None,
+    is_win: bool,
+    out: list[tuple[str, str]],
+) -> None:
+    """Scan one root directory for linked protected anchors and 1-level sub-entries."""
+    _add_anchor_if_linked(root, base_cwd, shares, is_win, out)
+    try:
+        with os.scandir(root) as entries:
+            for entry in entries:
+                low = entry.name.lower()
+                if low not in _REVERSE_TOP_EXACT and not low.startswith(".env."):
+                    continue
+                _add_anchor_if_linked(entry.path, base_cwd, shares, is_win, out)
+                if low in _REVERSE_SUB_DIRS:
+                    _scan_anchor_subdir(entry.path, base_cwd, shares, is_win, out)
+    except OSError:
+        pass
+    for rel_parts in _REVERSE_EXTRA_REL:
+        _add_anchor_if_linked(os.path.join(root, *rel_parts), base_cwd, shares, is_win, out)
+
+
+def _scan_anchor_subdir(
+    subdir: str,
+    base_cwd: str | None,
+    shares: dict[str, str] | None,
+    is_win: bool,
+    out: list[tuple[str, str]],
+) -> None:
+    """Scan up to 64 child entries inside a protected harness/secret directory."""
+    try:
+        with os.scandir(subdir) as entries:
+            for idx, sub in enumerate(entries):
+                if idx >= 64:
+                    break
+                _add_anchor_if_linked(sub.path, base_cwd, shares, is_win, out)
+    except OSError:
+        pass
+
+
+def _collect_reverse_anchors(
+    base_cwd: str | None,
+    shares: dict[str, str] | None,
+    is_win: bool,
+) -> list[tuple[str, str]]:
+    """Collect (normcase(target), link_path) for linked anchors across workspace and home roots."""
+    try:
+        home = os.path.expanduser("~")
+    except OSError:
+        home = ""
+    raw_roots = (
+        base_cwd or "",
+        os.environ.get("CLAUDE_PROJECT_DIR", ""),
+        os.environ.get("CODEX_PROJECT_DIR", ""),
+        os.environ.get("OPENCODE_PROJECT_DIR", ""),
+        home,
+    )
+    seen: set[str] = set()
+    anchors: list[tuple[str, str]] = []
+    for root in raw_roots:
+        if not root or not os.path.isdir(root):
+            continue
+        key = os.path.normcase(root)
+        if key in seen:
+            continue
+        seen.add(key)
+        _scan_anchor_root(root, base_cwd, shares, is_win, anchors)
+    return anchors
+
+
+def _has_scratch_segment(path_str: str) -> bool:
+    """Return True if any directory component of path_str is 'scratch'."""
+    parts = path_str.replace("/", "\\").split("\\")
+    return any(p.lower() == "scratch" for p in parts if p)
+
+
+def _clean_non_scratch_roots(base_cwd: str | None) -> list[str]:
+    """Return unique canonical workspace/project roots that lie outside scratch/."""
+    raw_roots = (
+        base_cwd or "",
+        os.environ.get("CLAUDE_PROJECT_DIR", ""),
+        os.environ.get("CODEX_PROJECT_DIR", ""),
+        os.environ.get("OPENCODE_PROJECT_DIR", ""),
+    )
+    roots: list[str] = []
+    for root in raw_roots:
+        if not root or _has_scratch_segment(root):
+            continue
+        r_norm = os.path.realpath(root) if os.path.exists(root) else root
+        r_clean = r_norm.rstrip("\\/")
+        if r_clean and not _has_scratch_segment(r_clean):
+            roots.append(r_clean)
+    return list(dict.fromkeys(roots))
+
+
+def _relative_forms(spellings: list[str], base_cwd: str | None, is_win: bool) -> list[str]:
+    """Generate root-relative spellings for roots outside scratch/."""
+    sep = "\\" if is_win else "/"
+    out: list[str] = []
+    for root in _clean_non_scratch_roots(base_cwd):
+        pref = os.path.normcase(root + sep)
+        for sp in spellings:
+            if os.path.normcase(sp).startswith(pref) and len(sp) > len(pref):
+                out.append(sp[len(pref) :])
+    return out
+
+
+def _apply_reverse_anchors(
+    spellings: list[str],
+    anchors: list[tuple[str, str]],
+    is_win: bool,
+) -> list[str]:
+    """Map any spelling targeting an anchor's real target back under the anchor's link name."""
+    sep = "\\" if is_win else "/"
+    out: list[str] = []
+    for sp in spellings:
+        sp_nc = os.path.normcase(sp)
+        for tgt_nc, link_path in anchors:
+            tgt_clean = tgt_nc.rstrip("\\/")
+            if sp_nc == tgt_clean:
+                out.append(link_path)
+            elif sp_nc.startswith(tgt_clean + sep):
+                out.append(link_path.rstrip("\\/") + sep + sp[len(tgt_clean) + 1 :])
+    return out
+
+
+def _win_realpath_forms(
+    lex_forms: list[str],
+    pre_norm: str | None,
+    base_cwd: str | None,
+    shares: dict[str, str] | None,
+) -> tuple[list[str], str | None]:
+    """Resolve Windows realpath on folded and pre-normpath targets and re-fold."""
+    cands = [lex_forms[0]]
+    if pre_norm and pre_norm != lex_forms[0]:
+        cands.append(pre_norm)
+    out: list[str] = []
+    for cand in cands:
+        try:
+            rp = os.path.realpath(cand)
+        except OSError as exc:
+            return [], f"Cannot resolve path ({_safe_error_text(exc)})"
+        refolded, _, err = _win_fold_lexical(rp, base_cwd, shares=shares)
+        if err:
+            return [], err
+        out.extend(refolded)
+    return out, None
+
+
+def _posix_abs_start(joined_raw: str) -> tuple[str | None, str | None]:
+    """Return an absolute POSIX starting path for symlink walking, or (None, err)."""
+    import posixpath
+
+    if joined_raw.startswith("/"):
+        return joined_raw, None
+    try:
+        cwd = os.getcwd().replace("\\", "/")
+    except OSError as exc:
+        return None, f"Cannot resolve cwd ({_safe_error_text(exc)})"
+    if not cwd.startswith("/"):
+        return None, None
+    return posixpath.join(cwd, joined_raw), None
+
+
+def _posix_push_segments(stack: list[str], raw: str) -> None:
+    """Push non-empty, non-dot POSIX path segments onto stack in traversal order."""
+    for seg in reversed(raw.split("/")):
+        if seg and seg != ".":
+            stack.append(seg)
+
+
+def _posix_read_symlink(path: str) -> tuple[str | None, str | None]:
+    """Return (link_target, err_msg) if path is a POSIX symlink, or (None, None)."""
+    import stat
+
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None, None
+    if not stat.S_ISLNK(st.st_mode):
+        return None, None
+    try:
+        return os.readlink(path), None
+    except OSError as exc:
+        return None, f"Cannot read symlink ({_safe_error_text(exc)})"
+
+
+def _posix_advance_link(
+    cur: str,
+    nxt: str,
+    stack: list[str],
+    hops: int,
+    raw: str,
+) -> tuple[str, int, str | None]:
+    """Advance past one non-symlink component or expand a symlink with bounded hops."""
+    target, link_err = _posix_read_symlink(nxt)
+    if link_err:
+        return cur, hops, link_err
+    if target is None:
+        return nxt, hops, None
+    hops += 1
+    if hops > _POSIX_MAX_SYMLINKS:
+        return cur, hops, f"Excessive POSIX symlink indirection: {raw}"
+    _posix_push_segments(stack, target)
+    return ("/" if target.startswith("/") else cur), hops, None
+
+
+def _posix_check_proc_links(joined_raw: str) -> str | None:
+    """Walk POSIX components expanding symlinks to catch /proc/self or /dev/fd hops before realpath."""
+    import posixpath
+
+    start, err = _posix_abs_start(joined_raw)
+    if err or not start:
+        return err
+    cur, hops = "/", 0
+    stack: list[str] = []
+    _posix_push_segments(stack, start)
+    while stack:
+        seg = stack.pop()
+        if seg == "..":
+            cur = posixpath.dirname(cur)
+            continue
+        nxt = posixpath.join(cur, seg)
+        if _posix_is_proc_self(nxt):
+            return f"Blocked process-self POSIX path: {joined_raw}"
+        cur, hops, step_err = _posix_advance_link(cur, nxt, stack, hops, joined_raw)
+        if step_err:
+            return step_err
+    return None
+
+
+def _posix_realpath_forms(joined_raw: str | None) -> tuple[list[str], str | None]:
+    """Resolve POSIX realpath on raw cwd-joined spelling before normpath."""
+    import posixpath
+
+    if not joined_raw:
+        return [], None
+    link_err = _posix_check_proc_links(joined_raw)
+    if link_err:
+        return [], link_err
+    try:
+        rp = os.path.realpath(joined_raw)
+    except OSError as exc:
+        return [], f"Cannot resolve path ({_safe_error_text(exc)})"
+    if _posix_is_proc_self(rp):
+        return [], f"Blocked resolved process-self path: {joined_raw}"
+    norm_rp = posixpath.normpath(rp)
+    return ([rp, norm_rp] if norm_rp != rp else [rp]), None
+
+
+def _resolve_lex_and_real(
+    raw: str,
+    base_cwd: str | None,
+    shares: dict[str, str] | None,
+    win: bool,
+) -> tuple[list[str], list[str], str | None]:
+    """Run lexical folding plus kernel realpath for Windows or POSIX."""
+    if win:
+        lex, pre_norm, err = _win_fold_lexical(raw, base_cwd, shares=shares)
+        if err or not lex:
+            return [], [], err
+        rp_forms, rp_err = _win_realpath_forms(lex, pre_norm, base_cwd, shares)
+        return lex, rp_forms, rp_err
+    lex, joined_raw, err = _posix_fold_lexical(raw, base_cwd)
+    if err:
+        return [], [], err
+    rp_forms, rp_err = _posix_realpath_forms(joined_raw)
+    return lex, rp_forms, rp_err
+
+
+def _dedup_extra_spellings(all_forms: list[str], raw: str) -> list[str]:
+    """Return unique non-empty spellings distinct from raw under normcase."""
+    seen = {os.path.normcase(raw)}
+    extras: list[str] = []
+    for sp in all_forms:
+        if not sp:
+            continue
+        k = os.path.normcase(sp)
+        if k not in seen:
+            seen.add(k)
+            extras.append(sp)
+    return extras
+
+
+def _expand_spellings(
+    raw: str,
+    ctx: dict,
+    base_cwd: str | None,
+    anchors: list[tuple[str, str]],
+    shares: dict[str, str] | None,
+    is_win: bool | None = None,
+) -> tuple[list[str], str | None, str]:
+    """Return (extra_spellings_deduped, fail_closed_err, canonical_spelling)."""
+    win = (os.name == "nt") if is_win is None else is_win
+    lex, rp_forms, err = _resolve_lex_and_real(raw, base_cwd, shares, win)
+    if err:
+        return [], err, raw
+    all_forms = list(dict.fromkeys([*lex, *rp_forms]))
+    all_forms.extend(_apply_reverse_anchors(all_forms, anchors, win))
+    all_forms.extend(_relative_forms(all_forms, base_cwd, win))
+    canon = rp_forms[0] if rp_forms else (lex[0] if lex else raw)
+    return _dedup_extra_spellings(all_forms, raw), None, canon
+
+
+def _rewrite_v4a_headers(patch_text: str, mapping: dict[str, str]) -> str:
+    """Rewrite only matching V4A File: and Move to: headers, leaving sibling blocks and diffs intact."""
+
+    def _sub_hdr(m: re.Match[str]) -> str:
+        raw_p = (m.group(1) or m.group(2) or "").strip()
+        rep = mapping.get(raw_p)
+        if not rep:
+            return m.group(0)
+        line = m.group(0)
+        colon_idx = line.find(":")
+        return line[: colon_idx + 1] + " " + rep
+
+    return _rx(_V4A_HEADER_PAT).sub(_sub_hdr, patch_text)
+
+
+def _map_str_item(val: object, mapping: dict[str, str]):
+    """Replace val using exact or stripped match in mapping when val is a string."""
+    if not isinstance(val, str):
+        return val
+    return mapping.get(val) or mapping.get(val.strip()) or val
+
+
+def _rewrite_path_container(src: dict, mapping: dict[str, str]) -> dict:
+    """Return a shallow copy of src with matching path and path-list keys replaced."""
+    out = dict(src)
+    for key in _PATH_ARG_KEYS:
+        if key in out:
+            out[key] = _map_str_item(out[key], mapping)
+    for key in _PATH_LIST_ARG_KEYS:
+        vals = out.get(key)
+        if isinstance(vals, list):
+            out[key] = [_map_str_item(item, mapping) for item in vals]
+    return out
+
+
+def _rewrite_v4a_fields(out: dict, mapping: dict[str, str]) -> None:
+    """Rewrite V4A headers inside any present patch container field."""
+    for v4a_key in ("patch", "patchText", "input", "command"):
+        raw_patch = out.get(v4a_key)
+        if isinstance(raw_patch, str) and "*** Begin Patch" in raw_patch:
+            out[v4a_key] = _rewrite_v4a_headers(raw_patch, mapping)
+
+
+def _rewrite_args_for_map(args: dict, mapping: dict[str, str], tool: str) -> dict:
+    """Return a copy of tool args with exact raw->replacement path rewriting (never mutating input)."""
+    out = _rewrite_path_container(args, mapping)
+    for nested_key in ("Arguments", "arguments"):
+        nested = out.get(nested_key)
+        if isinstance(nested, dict):
+            out[nested_key] = _rewrite_path_container(nested, mapping)
+    _rewrite_v4a_fields(out, mapping)
+    if tool == "run_workflow" and "ScriptPath" in out:
+        out["ScriptPath"] = _map_str_item(out["ScriptPath"], mapping)
+    return out
+
+
+def _make_rewritten_ctx(ctx: dict, mapping: dict[str, str]) -> dict:
+    """Build a side-effect-free child context with rewritten path containers."""
+    new_args = _rewrite_args_for_map(ctx["args"], mapping, ctx["tool"])
+    paths, texts, has_v4a = _extract_paths_and_texts(new_args)
+    return {
+        **ctx,
+        "args": new_args,
+        "paths": paths,
+        "texts": texts,
+        "has_v4a": has_v4a,
+    }
+
+
+def _collect_alias_raw_paths(ctx: dict) -> list[str]:
+    """Return unique path strings evaluated by path rules in ctx."""
+    raws = list(ctx["paths"])
+    if ctx["tool"] == "run_workflow":
+        sp = _first_exact_str(ctx["args"], "ScriptPath").strip()
+        if sp:
+            raws.append(sp)
+    return list(dict.fromkeys(raws))
+
+
+def _run_path_checks_readonly(child_ctx: dict, is_tainted: bool) -> tuple[str, str, str] | None:
+    """Run all side-effect-free path-bearing checks on one rewritten context."""
+    checks = (
+        lambda: _check_secret_access(child_ctx),
+        lambda: _check_self_tampering(child_ctx),
+        lambda: _check_generated_write(child_ctx),
+        lambda: _check_stage_gates(child_ctx),
+        lambda: _check_workflow_script_path(child_ctx),
+        lambda: _check_rubric_and_exfil(child_ctx, is_tainted),
+    )
+    best: tuple[str, str, str] | None = None
+    for fn in checks:
+        best = _merge_hit(best, fn())
+        if _is_deny(best):
+            return best
+    return best
+
+
+def _build_alias_rewrites(
+    raws: list[str],
+    ctx: dict,
+    base_cwd: str | None,
+    anchors: list[tuple[str, str]],
+    shares: dict[str, str] | None,
+    is_win: bool,
+) -> tuple[list[dict[str, str]], tuple[str, str, str] | None]:
+    """Expand each raw path and collect single-path plus all-canonical rewrite maps."""
+    canon_map: dict[str, str] = {}
+    rewrites: list[dict[str, str]] = []
+    for raw in raws:
+        extras, err, canon = _expand_spellings(raw, ctx, base_cwd, anchors, shares, is_win=is_win)
+        if err:
+            return [], ("deny", "fail-closed-path-unresolved", f"Fail-closed: {err}")
+        canon_map[raw] = canon
+        for sp in extras:
+            rewrites.append({raw: sp})
+    if len(raws) > 1 and any(canon_map[r] != r for r in raws):
+        rewrites.append(canon_map)
+    return rewrites, None
+
+
+def _eval_alias_pass_sync(ctx: dict, is_tainted: bool) -> tuple[str, str, str] | None:
+    """Expand spellings and evaluate read-only path checks across all alias variants."""
+    raws = _collect_alias_raw_paths(ctx)
+    if not raws:
+        return None
+    base_cwd = _effective_base_cwd(ctx)
+    is_win = os.name == "nt"
+    shares = _win_local_shares() if is_win else {}
+    anchors = _collect_reverse_anchors(base_cwd, shares, is_win)
+    rewrites, err_hit = _build_alias_rewrites(raws, ctx, base_cwd, anchors, shares, is_win)
+    if err_hit is not None:
+        return err_hit
+    best: tuple[str, str, str] | None = None
+    for mapping in rewrites:
+        hit = _run_path_checks_readonly(_make_rewritten_ctx(ctx, mapping), is_tainted)
+        best = _merge_hit(best, hit)
+        if _is_deny(best):
+            return best
+    return best
+
+
+def _alias_worker(ctx: dict, is_tainted: bool, box: list) -> None:
+    """Run alias expansion and path checks inside a daemon thread capturing errors fail-closed."""
+    try:
+        box.append(_eval_alias_pass_sync(ctx, is_tainted))
+    except Exception as exc:
+        msg = f"Fail-closed: path alias resolution error ({_safe_error_text(exc)})"
+        box.append(("deny", "fail-closed-path-unresolved", msg))
+
+
+def _run_alias_pass(
+    ctx: dict,
+    is_tainted: bool,
+    deadline: float | None = None,
+) -> tuple[tuple[str, str, str] | None, bool]:
+    """Run alias closure under bounded deadline; return (hit, timed_out)."""
+    if not _collect_alias_raw_paths(ctx):
+        return None, False
+    import threading
+
+    budget = _ALIAS_BUDGET_S
+    if deadline is not None:
+        budget = min(_ALIAS_BUDGET_S, max(0.05, deadline - time.monotonic() - 0.2))
+    box: list = []
+    try:
+        worker = threading.Thread(target=_alias_worker, args=(ctx, is_tainted, box), daemon=True)
+        worker.start()
+        worker.join(budget)
+    except Exception as exc:
+        msg = f"Fail-closed: alias worker failed ({_safe_error_text(exc)})"
+        return ("deny", "fail-closed-path-unresolved", msg), True
+    if worker.is_alive() or not box:
+        return ("deny", "fail-closed-path-unresolved", "Fail-closed: path alias resolution timed out"), True
+    return box[0], False
 
 
 def _check_secret_access(ctx: dict) -> tuple[str, str, str] | None:
@@ -2008,23 +2871,26 @@ def _parse_dcg_result(proc) -> tuple[str, tuple[str, str, str] | None]:
     return "error", ("deny", "dcg-abnormal-exit", f"Fail-closed: dcg unexpected decision {decision!r} (rc={proc.returncode})")
 
 
-def _run_dcg_tier(cmd: str) -> tuple[str, tuple[str, str, str] | None]:
+def _run_dcg_tier(cmd: str, deadline: float | None = None) -> tuple[str, tuple[str, str, str] | None]:
     """Invoke external `dcg test --stdin --robot` if installed; fail closed on crash/bad exit."""
     dcg_bin = _find_on_path("dcg")
     if dcg_bin is None:
         return "tool_unavailable", None
     import subprocess
 
+    dcg_timeout = 2.0
+    if deadline is not None:
+        dcg_timeout = min(2.0, max(0.1, deadline - time.monotonic() - 0.35))
     try:
         proc = subprocess.run(
             [dcg_bin, "test", "--stdin", "--robot"],
             input=cmd,
             capture_output=True,
             text=True,
-            timeout=2.0,
+            timeout=dcg_timeout,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return "error", ("deny", "dcg-execution-error", f"Fail-closed: dcg error/timeout ({exc})")
+        return "error", ("deny", "dcg-execution-error", f"Fail-closed: dcg error/timeout ({_safe_error_text(exc)})")
     return _parse_dcg_result(proc)
 
 
@@ -2632,7 +3498,50 @@ def _is_linter_cfg_shell_write(seg: str) -> bool:
     return bool(_rx_search(_LINTER_CFG_SHELL_WRITE_PAT, seg) or _rx_search(_LINTER_CFG_PY_WRITE_PAT, seg))
 
 
-def _check_secret_and_tamper_seg(seg: str) -> tuple[str, str, str] | None:
+def _fold_quoted_leaf_text(text: str) -> str:
+    """Strip trailing Win32 dots/spaces at segment boundaries and end of quoted text."""
+    return _rx(r"([A-Za-z0-9_\-])[. ]+(?=[\\/]|$)").sub(r"\1", text)
+
+
+def _fold_quoted_leaf(m: re.Match[str]) -> str:
+    """Fold trailing dots/spaces inside one nested single- or double-quoted span."""
+    q = m.group(0)[0]
+    return f"{q}{_fold_quoted_leaf_text(m.group(0)[1:-1])}{q}"
+
+
+def _fold_quoted_shell_path(m: re.Match[str]) -> str:
+    """Fold trailing Win32 dots/spaces inside balanced quotes without touching pre-quote spaces."""
+    q = m.group(0)[0]
+    inner = m.group(0)[1:-1]
+    other = "'" if q == '"' else '"'
+    if other in inner:
+        inner = _rx(f"{other}[^{other}]*{other}").sub(_fold_quoted_leaf, inner)
+    return f"{q}{_fold_quoted_leaf_text(inner)}{q}"
+
+
+def _fold_shell_seg_paths(seg: str, is_win: bool | None = None) -> str:
+    """Lexically fold trailing dots, quoted spaces, doubled seps, and ADS on shell segments."""
+    win = (os.name == "nt") if is_win is None else is_win
+    urls: list[str] = []
+
+    def _stash_url(m: re.Match[str]) -> str:
+        urls.append(m.group(0))
+        return f"__AG_URL_{len(urls) - 1}__"
+
+    out = _rx(_SHELL_URL_TOKEN_PAT).sub(_stash_url, seg)
+    out = _rx(r"/{2,}").sub("/", out)
+    out = _rx(r"(?<!^)(?<![\s'\"=])\\{2,}").sub(r"\\", out)
+    out = _rx(_SHELL_ADS_PAT).sub("", out)
+    if win:
+        out = _rx(_SHELL_DRIVE_SAFE_STREAM_PAT).sub(r"\1", out)
+    out = _rx(r"'[^']*'|\"[^\"]*\"").sub(_fold_quoted_shell_path, out)
+    out = _rx(r"([A-Za-z0-9_\-])\.+(?=[\\/'\"\s),;}\]>|<&]|$)").sub(r"\1", out)
+    for idx, url in enumerate(urls):
+        out = out.replace(f"__AG_URL_{idx}__", url)
+    return out
+
+
+def _check_secret_and_tamper_seg_once(seg: str) -> tuple[str, str, str] | None:
     """Run fast-prefiltered secret and tamper regex checks for a shell segment."""
     if _has_any(seg, _SECRET_HINTS) and _rx_search(_INLINE_SECRET_PAT, seg):
         return ("deny", "inline-secret-token", "Blocked inline secret token in shell command")
@@ -2647,6 +3556,17 @@ def _check_secret_and_tamper_seg(seg: str) -> tuple[str, str, str] | None:
     if ("." in seg or "harness_core" in seg.lower()) and _rx_search(_SHELL_TAMPER_OP_PAT, seg):
         return ("force_ask", "harness-config-self-tampering", "Shell modification targets protected harness config")
     return None
+
+
+def _check_secret_and_tamper_seg(seg: str) -> tuple[str, str, str] | None:
+    """Run shell secret/tamper checks on raw and lexically folded path tokens (D0 wins ties)."""
+    raw_hit = _check_secret_and_tamper_seg_once(seg)
+    if _is_deny(raw_hit):
+        return raw_hit
+    folded = _fold_shell_seg_paths(seg)
+    if folded == seg:
+        return raw_hit
+    return _merge_hit(raw_hit, _check_secret_and_tamper_seg_once(folded))
 
 
 def _short_commit_flags_have_n(subcmd: str, chars: str) -> tuple[bool, bool]:
@@ -3426,7 +4346,11 @@ def _check_python_shell_rules(cmd: str, is_tainted: bool) -> tuple[str, str, str
     return best
 
 
-def _check_shell_command(ctx: dict, is_tainted: bool) -> tuple[tuple[str, str, str] | None, str]:
+def _check_shell_command(
+    ctx: dict,
+    is_tainted: bool,
+    deadline: float | None = None,
+) -> tuple[tuple[str, str, str] | None, str]:
     """Run deterministic Python shell rules first, then tiered `dcg` defense-in-depth."""
     cmd = ctx["cmd"]
     if not cmd:
@@ -3434,17 +4358,14 @@ def _check_shell_command(ctx: dict, is_tainted: bool) -> tuple[tuple[str, str, s
     hit = _check_python_shell_rules(cmd, is_tainted)
     if hit is not None and hit[0] == "deny":
         return hit, ""
-    dcg_status, dcg_deny = _run_dcg_tier(cmd)
+    dcg_status, dcg_deny = _run_dcg_tier(cmd, deadline=deadline)
     if dcg_deny is not None:
         return dcg_deny, dcg_status
     return hit, dcg_status
 
 
-def _evaluate_pretool(ctx: dict) -> tuple[str, str, str, str]:
-    """Run ordered fail-closed PreToolUse checks; return (decision, rule, reason, dcg_status)."""
-    is_tainted, corrupt_deny = _inspect_taint_state(ctx)
-    if corrupt_deny is not None:
-        return (*corrupt_deny, "")
+def _run_d0_checks(ctx: dict, is_tainted: bool) -> tuple[str, str, str] | None:
+    """Run ordered raw-payload D0 checks and return early on deny."""
     check_fns = (
         lambda: _check_secret_access(ctx),
         lambda: _check_self_tampering(ctx),
@@ -3453,14 +4374,42 @@ def _evaluate_pretool(ctx: dict) -> tuple[str, str, str, str]:
         lambda: _check_mcp_memory(ctx, is_tainted),
         lambda: _check_subagent_and_schedule(ctx, is_tainted),
         lambda: _check_rubric_and_exfil(ctx, is_tainted),
-        lambda: _check_url_fetch(ctx),
     )
     best: tuple[str, str, str] | None = None
     for check_fn in check_fns:
         best = _merge_hit(best, check_fn())
+        if _is_deny(best):
+            return best
+    return best
+
+
+def _eval_pretool_non_shell(
+    ctx: dict,
+    is_tainted: bool,
+    deadline: float | None,
+) -> tuple[str, str, str] | None:
+    """Run D0 checks, alias pass, and URL fetch checks, stopping early on deny."""
+    best: tuple[str, str, str] | None = None
+    for step_fn in (
+        lambda: _run_d0_checks(ctx, is_tainted),
+        lambda: _run_alias_pass(ctx, is_tainted, deadline=deadline)[0],
+        lambda: _check_url_fetch(ctx),
+    ):
+        best = _merge_hit(best, step_fn())
         if best is not None and best[0] == "deny":
-            return (*best, "")
-    sh_res, dcg_status = _check_shell_command(ctx, is_tainted)
+            return best
+    return best
+
+
+def _evaluate_pretool(ctx: dict, deadline: float | None = None) -> tuple[str, str, str, str]:
+    """Run ordered fail-closed PreToolUse checks; return (decision, rule, reason, dcg_status)."""
+    is_tainted, corrupt_deny = _inspect_taint_state(ctx)
+    if corrupt_deny is not None:
+        return (*corrupt_deny, "")
+    best = _eval_pretool_non_shell(ctx, is_tainted, deadline)
+    if best is not None and best[0] == "deny":
+        return (*best, "")
+    sh_res, dcg_status = _check_shell_command(ctx, is_tainted, deadline=deadline)
     best = _merge_hit(best, sh_res)
     if best is not None:
         return (*best, dcg_status)
@@ -3507,17 +4456,116 @@ def _resolve_blocked_tel_path(ctx: dict | None):
     return _resolve_project_tel_path(info.get("harness") or "antigravity", info.get("cwd") or "")
 
 
-def _record_blocked_telemetry(ctx: dict | None, decision: str, rule: str, reason: str) -> None:
-    """Append PreToolUse block trace when explicit session or telemetry dir exists."""
-    tel_path = _resolve_blocked_tel_path(ctx)
-    if tel_path is None:
+def _safe_write_stream(stream, text: str) -> None:
+    """Write and flush text safely without raising on encoding or broken pipe errors."""
+    if not text or stream is None:
         return
     try:
+        stream.write(text)
+    except UnicodeEncodeError:
+        try:
+            enc = getattr(stream, "encoding", None) or "ascii"
+            stream.write(text.encode(enc, errors="replace").decode(enc, errors="replace"))
+        except Exception:
+            pass
+    except Exception:
+        pass
+    try:
+        stream.flush()
+    except Exception:
+        pass
+
+
+def _format_fail_closed_envelope(harness: str, event: str, rule: str, reason: str) -> tuple[int, str, str]:
+    """Format a pure-ASCII fail-closed (rc, stdout, stderr) envelope with zero I/O."""
+    safe_rule = _safe_error_text(rule, limit=80) or "fail-closed-internal-error"
+    safe_reason = _safe_error_text(reason, limit=300) or "Fail-closed guard block"
+    full = _format_rule_reason(safe_rule, safe_reason)
+    if event == "PostToolUse":
+        if harness == "codex":
+            return 2, "", f"BLOCKED: {full}\n"
+        out_p = json.dumps({"decision": "block", "reason": full}, ensure_ascii=True, allow_nan=False) + "\n"
+        return 0, out_p, f"ag_guard: {full}\n"
+    if harness == "claude":
+        payload = {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": full,
+            }
+        }
+        return 0, json.dumps(payload, ensure_ascii=True, allow_nan=False) + "\n", ""
+    if harness == "codex":
+        return 2, "", f"BLOCKED by BRC guard [{safe_rule}]: {safe_reason}\n"
+    if harness == "opencode":
+        out_oc = json.dumps({"decision": "deny", "rule": safe_rule, "reason": full}, ensure_ascii=True, allow_nan=False)
+        return 0, out_oc + "\n", ""
+    out_ag = json.dumps({"decision": "deny", "reason": full}, ensure_ascii=True, allow_nan=False)
+    return 0, out_ag + "\n", ""
+
+
+class _HookEmitter:
+    """Thread-safe send-once output emitter enforcing the whole-hook watchdog budget."""
+
+    def __init__(self, harness: str, event: str, emit_json: bool, deadline: float) -> None:
+        import threading
+
+        self.harness = harness
+        self.event = event
+        self.emit_json = emit_json
+        self.deadline = deadline
+        self._lock = threading.Lock()
+        self._emitted = False
+
+    def set_event(self, event: str) -> None:
+        with self._lock:
+            self.event = event
+
+    def remaining(self) -> float:
+        return max(0.0, self.deadline - time.monotonic())
+
+    def emit_raw(self, rc: int, out: str, err: str) -> int:
+        with self._lock:
+            if self._emitted:
+                return rc
+            self._emitted = True
+            _safe_write_stream(sys.stderr, err)
+            _safe_write_stream(sys.stdout, out)
+        return rc
+
+    def emit_emergency(self, rule: str, reason: str, hard_exit: bool = False) -> int:
+        with self._lock:
+            if self._emitted:
+                return 2 if self.harness == "codex" else 0
+            self._emitted = True
+            rc, out, err = _format_fail_closed_envelope(self.harness, self.event, rule, reason)
+            _safe_write_stream(sys.stderr, err)
+            _safe_write_stream(sys.stdout, out)
+            if hard_exit:
+                os._exit(rc)
+        return rc
+
+    def watchdog_fire(self) -> None:
+        self.emit_emergency(
+            "fail-closed-hook-timeout",
+            "Fail-closed: guard watchdog timeout exceeded",
+            hard_exit=True,
+        )
+
+
+def _record_blocked_telemetry(ctx: dict | None, decision: str, rule: str, reason: str) -> None:
+    """Append PreToolUse block trace safely when explicit session or telemetry dir exists."""
+    if ctx is None:
+        return
+    try:
+        tel_path = _resolve_blocked_tel_path(ctx)
+        if tel_path is None:
+            return
         from harness_core import telemetry
 
         telemetry.append_telemetry_record(
             tel_path,
-            f"BLOCKING: {reason}",
+            f"BLOCKING: {_safe_error_text(reason, limit=400)}",
             conv_id=decision,
             source=f"PreToolUse Guard ({rule})",
             events_jsonl=tel_path.with_name("telemetry_events.jsonl"),
@@ -3526,41 +4574,70 @@ def _record_blocked_telemetry(ctx: dict | None, decision: str, rule: str, reason
         pass
 
 
-def _emit_antigravity(decision: str, reason: str, dcg_status: str, emit_json: bool) -> int:
-    """Emit strict Antigravity protojson decision; include dcg_status only under --json."""
-    out_ag: dict[str, str] = {"decision": decision}
-    if reason:
-        out_ag["reason"] = reason
-    if emit_json and dcg_status:
-        out_ag["dcg_status"] = dcg_status
-    sys.stdout.write(json.dumps(out_ag) + "\n")
-    return 0
-
-
 def _format_rule_reason(rule: str, reason: str) -> str:
     if rule and f"[{rule}]" not in reason:
         return f"[{rule}] {reason}"
     return reason
 
 
-def _emit_claude(decision: str, full_reason: str) -> int:
+def _render_claude_or_codex(
+    harness: str, decision: str, rule: str, reason: str, full_reason: str
+) -> tuple[int, str, str]:
+    """Render (rc, stdout, stderr) for Claude or Codex PreToolUse envelopes."""
+    if harness == "claude":
+        if decision == "allow":
+            return 0, "", ""
+        mapped = "ask" if decision == "force_ask" else "deny"
+        out = {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": mapped,
+                "permissionDecisionReason": full_reason,
+            }
+        }
+        return 0, json.dumps(out, ensure_ascii=True, allow_nan=False) + "\n", ""
     if decision == "allow":
-        return 0
-    mapped = "ask" if decision == "force_ask" else "deny"
-    out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": mapped, "permissionDecisionReason": full_reason}}
-    sys.stdout.write(json.dumps(out) + "\n")
-    return 0
+        return 0, "", ""
+    return 2, "", f"BLOCKED by BRC guard [{rule}]: {reason}\n"
 
 
-def _emit_opencode(decision: str, rule: str, full_reason: str) -> int:
-    """Emit structured JSON decision envelope for OpenCode v2 server plugin."""
-    out_oc: dict[str, str] = {"decision": decision}
-    if rule:
-        out_oc["rule"] = rule
-    if full_reason:
-        out_oc["reason"] = full_reason
-    sys.stdout.write(json.dumps(out_oc) + "\n")
-    return 0
+def _render_opencode_or_ag(
+    harness: str,
+    decision: str,
+    rule: str,
+    reason: str,
+    full_reason: str,
+    dcg_status: str,
+    emit_json: bool,
+) -> tuple[int, str, str]:
+    """Render (rc, stdout, stderr) for OpenCode or Antigravity PreToolUse envelopes."""
+    out_obj: dict[str, str] = {"decision": decision}
+    if harness == "opencode":
+        if rule:
+            out_obj["rule"] = rule
+        if reason:
+            out_obj["reason"] = full_reason
+        return 0, json.dumps(out_obj, ensure_ascii=True, allow_nan=False) + "\n", ""
+    if reason:
+        out_obj["reason"] = full_reason
+    if emit_json and dcg_status:
+        out_obj["dcg_status"] = dcg_status
+    return 0, json.dumps(out_obj, ensure_ascii=True, allow_nan=False) + "\n", ""
+
+
+def _render_decision_output(
+    harness: str,
+    decision: str,
+    rule: str,
+    reason: str,
+    dcg_status: str,
+    emit_json: bool,
+) -> tuple[int, str, str]:
+    """Render (rc, stdout, stderr) per harness envelope contract."""
+    full_reason = _format_rule_reason(rule, reason)
+    if harness in ("claude", "codex"):
+        return _render_claude_or_codex(harness, decision, rule, reason, full_reason)
+    return _render_opencode_or_ag(harness, decision, rule, reason, full_reason, dcg_status, emit_json)
 
 
 def _emit_decision(
@@ -3571,81 +4648,120 @@ def _emit_decision(
     dcg_status: str = "",
     ctx: dict | None = None,
     emit_json: bool = False,
+    emitter: _HookEmitter | None = None,
 ) -> int:
     """Format and emit decision per harness envelope contract."""
-    if decision in ("deny", "force_ask"):
-        _record_blocked_telemetry(ctx, decision, rule, reason)
-    full_reason = _format_rule_reason(rule, reason)
-    if harness == "claude":
-        return _emit_claude(decision, full_reason)
-    if harness == "opencode":
-        return _emit_opencode(decision, rule, full_reason if reason else "")
-    if harness == "codex":
-        if decision == "allow":
-            return 0
-        sys.stderr.write(f"BLOCKED by BRC guard [{rule}]: {reason}\n")
-        return 2
-    return _emit_antigravity(decision, full_reason if reason else "", dcg_status, emit_json)
-
-
-def _posttool_fail_closed(harness: str, reason: str = "") -> int:
-    """Fail closed when prompt_injection_scan is unavailable or errors for PostToolUse."""
-    msg = reason or "Fail-closed: prompt_injection_scan unavailable for PostToolUse"
-    sys.stderr.write(f"ag_guard: {msg}\n")
-    if harness == "codex":
-        sys.stderr.write(f"BLOCKED: {msg}\n")
-        return 2
-    sys.stdout.write(json.dumps({"decision": "block", "reason": msg}) + "\n")
-    return 0
-
-
-def _handle_posttool(raw_stdin: str, harness: str) -> int:
-    """Dispatch PostToolUse payload fail-closed to prompt_injection_scan.py."""
-    pis = _load_prompt_injection_scan()
-    if pis is None:
-        return _posttool_fail_closed(harness)
+    if decision in ("deny", "force_ask") and ctx is not None:
+        if emitter is None or emitter.remaining() >= 0.5:
+            _record_blocked_telemetry(ctx, decision, rule, reason)
     try:
-        res = pis.handle_hook_stdin(raw_stdin)
+        rc, out, err = _render_decision_output(harness, decision, rule, reason, dcg_status, emit_json)
     except Exception as exc:
-        return _posttool_fail_closed(harness, f"Fail-closed: prompt_injection_scan PostToolUse error ({exc})")
-    if not isinstance(res, dict):
-        return _posttool_fail_closed(harness, "Fail-closed: prompt_injection_scan invalid PostToolUse response")
+        rc, out, err = _format_fail_closed_envelope(
+            harness, "PreToolUse", "fail-closed-internal-error", f"Fail-closed: render error ({_safe_error_text(exc)})"
+        )
+    if emitter is not None:
+        return emitter.emit_raw(rc, out, err)
+    _safe_write_stream(sys.stderr, err)
+    _safe_write_stream(sys.stdout, out)
+    return rc
+
+
+def _posttool_fail_closed(
+    harness: str,
+    reason: str = "",
+    emitter: _HookEmitter | None = None,
+) -> int:
+    """Fail closed when prompt_injection_scan is unavailable or errors for PostToolUse."""
+    msg = _safe_error_text(reason or "Fail-closed: prompt_injection_scan unavailable for PostToolUse", limit=300)
+    if emitter is not None:
+        emitter.set_event("PostToolUse")
+        return emitter.emit_emergency("fail-closed-posttool-error", msg)
+    rc, out, err = _format_fail_closed_envelope(harness, "PostToolUse", "fail-closed-posttool-error", msg)
+    _safe_write_stream(sys.stderr, err)
+    _safe_write_stream(sys.stdout, out)
+    return rc
+
+
+def _emit_posttool_result(
+    harness: str,
+    res: dict,
+    emitter: _HookEmitter | None,
+) -> int:
+    """Validate and emit a PostToolUse result dict across all 4 harnesses."""
+    decision = res.get("decision")
+    reason = res.get("reason")
+    if decision not in (None, "allow", "block") or (reason is not None and not isinstance(reason, str)):
+        return _posttool_fail_closed(
+            harness, "Fail-closed: prompt_injection_scan invalid PostToolUse response", emitter=emitter
+        )
     if harness == "codex":
-        if res.get("decision") == "block":
-            sys.stderr.write(res.get("reason", "Prompt injection detected in tool output") + "\n")
-            return 2
-        return 0
-    sys.stdout.write(json.dumps(res) + "\n")
-    return 0
+        if decision == "block":
+            msg = (reason or "Prompt injection detected in tool output").encode("utf-8", "replace").decode("utf-8")
+            rc, out, err = 2, "", msg + "\n"
+        else:
+            rc, out, err = 0, "", ""
+    else:
+        rc, out, err = 0, json.dumps(res, ensure_ascii=True, allow_nan=False) + "\n", ""
+    if emitter is not None:
+        return emitter.emit_raw(rc, out, err)
+    _safe_write_stream(sys.stderr, err)
+    _safe_write_stream(sys.stdout, out)
+    return rc
+
+
+def _handle_posttool(
+    raw_stdin: str,
+    harness: str,
+    emitter: _HookEmitter | None = None,
+) -> int:
+    """Dispatch PostToolUse payload fail-closed to prompt_injection_scan.py."""
+    if not isinstance(raw_stdin, str) or not raw_stdin.strip():
+        return _posttool_fail_closed(harness, "Fail-closed: empty PostToolUse stdin JSON", emitter=emitter)
+    try:
+        pis = _load_prompt_injection_scan()
+        if pis is None:
+            return _posttool_fail_closed(harness, emitter=emitter)
+        res = pis.handle_hook_stdin(raw_stdin)
+        if not isinstance(res, dict):
+            return _posttool_fail_closed(
+                harness, "Fail-closed: prompt_injection_scan invalid PostToolUse response", emitter=emitter
+            )
+        return _emit_posttool_result(harness, res, emitter)
+    except Exception as exc:
+        return _posttool_fail_closed(
+            harness, f"Fail-closed: prompt_injection_scan PostToolUse error ({_safe_error_text(exc)})", emitter=emitter
+        )
 
 
 def _config_tamper_fail_closed(rule: str, reason: str, emit_json: bool) -> int:
     """Emit fail-closed tamper check payload and return exit code 2."""
-    err = {"blocked": True, "rule": rule, "reason": reason}
-    print(json.dumps(err) if emit_json else reason)
+    err = {"blocked": True, "rule": rule, "reason": _safe_error_text(reason, limit=300)}
+    body = json.dumps(err, ensure_ascii=True, allow_nan=False) if emit_json else err["reason"]
+    _safe_write_stream(sys.stdout, f"{body}\n")
     return 2
 
 
 def _handle_config_tamper(paths: list[str], content: str, emit_json: bool) -> int:
     """Dispatch --check-config-tamper fail-closed to prompt_injection_scan.py."""
-    pis = _load_prompt_injection_scan()
-    if pis is None:
-        return _config_tamper_fail_closed(
-            "prompt-injection-scanner-missing",
-            "Fail-closed: prompt_injection_scan.py unavailable",
-            emit_json,
-        )
-    argv = ["--check-config-tamper", *paths]
-    if content:
-        argv.extend(["--content", content])
-    if emit_json:
-        argv.append("--json")
     try:
+        pis = _load_prompt_injection_scan()
+        if pis is None:
+            return _config_tamper_fail_closed(
+                "prompt-injection-scanner-missing",
+                "Fail-closed: prompt_injection_scan.py unavailable",
+                emit_json,
+            )
+        argv = ["--check-config-tamper", *paths]
+        if content:
+            argv.extend(["--content", content])
+        if emit_json:
+            argv.append("--json")
         return int(pis.main(argv))
     except Exception as exc:
         return _config_tamper_fail_closed(
             "prompt-injection-scanner-error",
-            f"Fail-closed: prompt_injection_scan error ({exc})",
+            f"Fail-closed: prompt_injection_scan error ({_safe_error_text(exc)})",
             emit_json,
         )
 
@@ -3715,16 +4831,16 @@ def _stdin_timeout_seconds() -> float:
 
 
 def _read_stream_into(stream, out: list[str]) -> None:
-    """Read full text from stream into out; swallow I/O errors so caller fails closed."""
+    """Read full text from stream into out; swallow errors so caller fails closed."""
     try:
         data = stream.read()
-    except (OSError, ValueError):
+    except Exception:
         return
     if isinstance(data, str):
         out.append(data)
 
 
-def _read_stdin_text() -> str:
+def _read_stdin_text(deadline: float | None = None) -> str:
     """Read stdin with instant TTY fast-path and bounded daemon-thread pipe timeout."""
     stream = sys.stdin
     if stream is None:
@@ -3732,14 +4848,20 @@ def _read_stdin_text() -> str:
     try:
         if stream.isatty():
             return ""
-    except (OSError, ValueError):
+    except Exception:
         return ""
     import threading
 
+    wait_s = _stdin_timeout_seconds()
+    if deadline is not None:
+        wait_s = min(wait_s, max(0.05, deadline - time.monotonic() - 0.5))
     buf: list[str] = []
-    worker = threading.Thread(target=_read_stream_into, args=(stream, buf), daemon=True)
-    worker.start()
-    worker.join(_stdin_timeout_seconds())
+    try:
+        worker = threading.Thread(target=_read_stream_into, args=(stream, buf), daemon=True)
+        worker.start()
+        worker.join(wait_s)
+    except Exception:
+        return ""
     if worker.is_alive():
         return ""
     return buf[0] if buf else ""
@@ -3747,53 +4869,122 @@ def _read_stdin_text() -> str:
 
 def _parse_pretool_payload(raw_stdin: str) -> tuple[dict | None, tuple[str, str, str] | None]:
     """Parse and validate PreToolUse stdin JSON fail-closed."""
-    if not raw_stdin.strip():
+    if not isinstance(raw_stdin, str) or not raw_stdin.strip():
         return None, ("deny", "fail-closed-empty-stdin", "Fail-closed: empty PreToolUse stdin JSON")
     try:
         payload = json.loads(raw_stdin)
-    except json.JSONDecodeError as exc:
-        return None, ("deny", "fail-closed-corrupt-json", f"Fail-closed: invalid PreToolUse JSON ({exc})")
+    except RecursionError as exc:
+        return None, (
+            "deny",
+            "fail-closed-payload-depth",
+            f"Fail-closed: PreToolUse JSON nesting depth exceeded ({_safe_error_text(exc)})",
+        )
+    except (json.JSONDecodeError, ValueError) as exc:
+        msg = f"Fail-closed: invalid PreToolUse JSON ({_safe_error_text(exc)})"
+        return None, ("deny", "fail-closed-corrupt-json", msg)
+    except Exception as exc:
+        return None, ("deny", "fail-closed-internal-error", f"Fail-closed: JSON parse error ({_safe_error_text(exc)})")
     if not isinstance(payload, dict):
         return None, ("deny", "fail-closed-non-object", "Fail-closed: PreToolUse stdin must be a JSON object")
     return payload, None
 
 
-def _dispatch_pretool(harness: str, raw_stdin: str, emit_json: bool) -> int:
-    """Validate and evaluate a PreToolUse (or routed PostToolUse) stdin payload."""
-    payload, parse_err = _parse_pretool_payload(raw_stdin)
-    if parse_err is not None or payload is None:
-        err = parse_err or ("deny", "fail-closed-non-object", "Fail-closed: PreToolUse stdin must be a JSON object")
-        return _emit_decision(harness, *err, emit_json=emit_json)
+def _evaluate_parsed_pretool(
+    harness: str,
+    payload: dict,
+    raw_stdin: str,
+    emit_json: bool,
+    emitter: _HookEmitter | None,
+) -> int:
+    """Route PostToolUse payloads or evaluate PreToolUse context and emit decision."""
     if payload.get("hook_event_name") == "PostToolUse":
-        return _handle_posttool(raw_stdin, harness)
+        if emitter is not None:
+            emitter.set_event("PostToolUse")
+        return _handle_posttool(raw_stdin, harness, emitter=emitter)
     ctx = _extract_ctx(payload, harness)
+    deadline = emitter.deadline if emitter is not None else None
+    decision, rule, reason, dcg_status = _evaluate_pretool(ctx, deadline=deadline)
+    tel_ctx = None if (rule == "fail-closed-path-unresolved" and "timed out" in reason) else ctx
+    return _emit_decision(
+        harness,
+        decision,
+        rule,
+        reason,
+        dcg_status=dcg_status,
+        ctx=tel_ctx,
+        emit_json=emit_json,
+        emitter=emitter,
+    )
+
+
+def _dispatch_pretool(
+    harness: str,
+    raw_stdin: str,
+    emit_json: bool,
+    emitter: _HookEmitter | None = None,
+) -> int:
+    """Validate and evaluate a PreToolUse (or routed PostToolUse) stdin payload."""
     try:
-        decision, rule, reason, dcg_status = _evaluate_pretool(ctx)
+        payload, parse_err = _parse_pretool_payload(raw_stdin)
+        if parse_err is not None or payload is None:
+            err = parse_err or ("deny", "fail-closed-non-object", "Fail-closed: PreToolUse stdin must be a JSON object")
+            return _emit_decision(harness, *err, emit_json=emit_json, emitter=emitter)
+        return _evaluate_parsed_pretool(harness, payload, raw_stdin, emit_json, emitter)
     except Exception as exc:
         return _emit_decision(
             harness,
             "deny",
             "fail-closed-internal-error",
-            f"Fail-closed: guard internal error ({exc})",
-            ctx=ctx,
+            f"Fail-closed: guard internal error ({_safe_error_text(exc)})",
+            ctx=None,
             emit_json=emit_json,
+            emitter=emitter,
         )
-    return _emit_decision(harness, decision, rule, reason, dcg_status=dcg_status, ctx=ctx, emit_json=emit_json)
+
+
+def _start_watchdog_timer(watchdog_s: float, emitter: _HookEmitter):
+    """Start daemon watchdog timer firing emit_emergency(hard_exit=True) on timeout."""
+    import threading
+
+    try:
+        timer = threading.Timer(watchdog_s, emitter.watchdog_fire)
+        timer.daemon = True
+        timer.start()
+        return timer
+    except Exception:
+        return None
 
 
 def run_cli(argv: list[str] | None = None, default_harness: str = "antigravity") -> int:
     """Main pure-stdlib CLI entrypoint for PreToolUse, PostToolUse, and tamper dispatch."""
-    raw_argv = sys.argv[1:] if argv is None else list(argv)
-    harness, event, tamper_paths, content, emit_json, show_help = _parse_cli_flags(raw_argv, default_harness)
-    if show_help:
-        sys.stdout.write(_CLI_USAGE)
-        return 0
-    if tamper_paths is not None:
-        return _handle_config_tamper(tamper_paths, content, emit_json)
-    raw_stdin = _read_stdin_text()
-    if event == "PostToolUse":
-        return _handle_posttool(raw_stdin, harness)
-    return _dispatch_pretool(harness, raw_stdin, emit_json)
+    harness, event, emit_json = default_harness, "PreToolUse", False
+    emitter: _HookEmitter | None = None
+    timer = None
+    try:
+        raw_argv = sys.argv[1:] if argv is None else list(argv)
+        harness, event, tamper_paths, content, emit_json, show_help = _parse_cli_flags(raw_argv, default_harness)
+        if show_help:
+            sys.stdout.write(_CLI_USAGE)
+            return 0
+        if tamper_paths is not None:
+            return _handle_config_tamper(tamper_paths, content, emit_json)
+        watchdog_s = _POSTTOOL_WATCHDOG_TIMEOUT_S if event == "PostToolUse" else _PRETOOL_WATCHDOG_TIMEOUT_S
+        emitter = _HookEmitter(harness, event, emit_json, time.monotonic() + watchdog_s)
+        timer = _start_watchdog_timer(watchdog_s, emitter)
+        raw_stdin = _read_stdin_text(deadline=emitter.deadline)
+        if event == "PostToolUse":
+            return _handle_posttool(raw_stdin, harness, emitter=emitter)
+        return _dispatch_pretool(harness, raw_stdin, emit_json, emitter=emitter)
+    except Exception as exc:
+        if emitter is None:
+            emitter = _HookEmitter(harness, event, emit_json, time.monotonic() + _PRETOOL_WATCHDOG_TIMEOUT_S)
+        return emitter.emit_emergency(
+            "fail-closed-internal-error",
+            f"Fail-closed: guard unhandled error ({_safe_error_text(exc)})",
+        )
+    finally:
+        if timer is not None:
+            timer.cancel()
 
 
 if __name__ == "__main__":
