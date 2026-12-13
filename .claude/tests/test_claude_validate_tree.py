@@ -14,6 +14,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parents[1]
 
@@ -522,7 +524,7 @@ class LiveTree(unittest.TestCase):
         gate_py = skill_dir / "scripts" / "coherence_bake_gate.py"
         self.assertTrue(gate_py.is_file())
         res = subprocess.run(
-            [sys.executable, str(gate_py), "--self-test"],
+            [sys.executable, "-B", str(gate_py), "--self-test"],
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
@@ -543,7 +545,7 @@ class LiveTree(unittest.TestCase):
         )
         self.assertTrue(rubric_py.is_file())
         res = subprocess.run(
-            [sys.executable, str(rubric_py), "--self-test"],
+            [sys.executable, "-B", str(rubric_py), "--self-test"],
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
@@ -1363,7 +1365,7 @@ class LiveTree(unittest.TestCase):
         )
         self.assertTrue(gate_script.is_file(), f"Missing {gate_script}")
         res = subprocess.run(
-            [sys.executable, str(gate_script), "--self-test"],
+            [sys.executable, "-B", str(gate_script), "--self-test"],
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,

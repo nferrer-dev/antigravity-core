@@ -3,9 +3,10 @@
 Several tests load skill scripts by file path. Without a guard, CPython then
 writes ``__pycache__/*.pyc`` files into the skill folders, and the local
 ``skill-scanner`` run fails on bytecode it cannot verify. The repository-wide
-``conftest.py`` stops those writes during pytest runs. The scan itself must keep
-flagging bytecode in a skill folder whether git ignores it or tracks it, because
-Python can still load an ignored, stale cache.
+``conftest.py`` stops those writes during pytest runs, and the non-``.agents``
+test modules disable bytecode writes in-module for plain ``unittest`` runs.
+The scan itself must keep flagging bytecode in a skill folder whether git
+ignores it or tracks it, because Python can still load an ignored, stale cache.
 """
 
 from __future__ import annotations
@@ -18,6 +19,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+sys.dont_write_bytecode = True
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parents[1]
@@ -58,10 +61,28 @@ PROBE_TEST = (
     "    spec.loader.exec_module(module)\n"
     "    assert module.greet() == 'hello'\n"
 )
+UNITTEST_PROBE_HEADER = "import importlib.util\nimport sys\nimport unittest\nfrom pathlib import Path\n\n"
+UNITTEST_PROBE_BODY = (
+    "class ProbeTests(unittest.TestCase):\n"
+    "    def test_probe_tool_greets(self):\n"
+    "        path = Path(__file__).resolve().parents[1] / 'skills' / 'probe-skill' / 'scripts' / 'tool.py'\n"
+    "        spec = importlib.util.spec_from_file_location('probe_tool', path)\n"
+    "        module = importlib.util.module_from_spec(spec)\n"
+    "        spec.loader.exec_module(module)\n"
+    "        self.assertEqual(module.greet(), 'hello')\n"
+)
 # The child must be able to write bytecode, so it gets none of the settings
 # that would hide the writes (a developer shell may export them).
 DROP_ENV = ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "PYTEST_ADDOPTS")
 SCAN_CASES = ("clean", "ignored", "tracked", "orphan")
+LIVE_UNITTEST_SKILL_TARGETS = (
+    (".claude", "test_claude_validate_tree.LiveTree.test_veriharness_proof_carrying_verification"),
+    ("." + "codex", "test_codex_validate_tree.LiveTree.test_veriharness_proof_carrying_verification"),
+    (
+        "." + "opencode",
+        "test_opencode_validate_tree.TestOpenCodeValidateTreeLiveTree.test_skill_creator_gate_opencode_audit",
+    ),
+)
 
 
 def _write_probe_skill(skill: Path) -> Path:
@@ -105,6 +126,30 @@ def _run_pytest(tree: Path, *extra: str) -> subprocess.CompletedProcess[str]:
         timeout=120,
         check=False,
     )
+
+
+def _run_plain_unittest(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run ``python -m unittest`` in a child process free to write bytecode."""
+    return subprocess.run(
+        [sys.executable, "-m", "unittest", *args],
+        cwd=cwd,
+        env=_child_env(),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
+
+
+def _skill_pyc_snapshot(tree: str) -> dict[str, tuple[int, int]]:
+    """Snapshot relative paths and file metadata of ``*.pyc`` under ``tree/skills``."""
+    skills_dir = REPO_ROOT / tree / "skills"
+    return {
+        path.relative_to(skills_dir).as_posix(): (path.stat().st_mtime_ns, path.stat().st_size)
+        for path in sorted(skills_dir.rglob("*.pyc"))
+    }
 
 
 def _skill_caches(tree: Path) -> list[str]:
@@ -181,6 +226,36 @@ class BytecodeCachePolicyTests(unittest.TestCase):
                 self.assertEqual(rows[case]["status"], "FAIL", rows[case])
                 # A timeout or a crash is also FAIL, so require the scanner's own verdict.
                 self.assertIn("ISSUES FOUND", rows[case].get("detail", ""), rows[case])
+
+    def test_plain_unittest_discover_guard_stops_skill_bytecode(self) -> None:
+        tree = self.tmp / "unittest_tree"
+        _write_probe_skill(tree / "skills" / "probe-skill")
+        (tree / "tests").mkdir()
+        test_file = tree / "tests" / "test_probe.py"
+        test_file.write_text(
+            f"{UNITTEST_PROBE_HEADER}sys.dont_write_bytecode = True\n\n\n{UNITTEST_PROBE_BODY}",
+            encoding="utf-8",
+            newline="\n",
+        )
+
+        guarded = _run_plain_unittest(tree, "discover", "-s", "tests", "-p", "test_*.py")
+        self.assertEqual(guarded.returncode, 0, guarded.stdout + guarded.stderr)
+        self.assertEqual(_skill_caches(tree), [])
+
+        # Control: the same plain unittest run without the in-module guard must
+        # write the skill bytecode cache, proving the guard above prevented it.
+        test_file.write_text(f"{UNITTEST_PROBE_HEADER}\n{UNITTEST_PROBE_BODY}", encoding="utf-8", newline="\n")
+        control = _run_plain_unittest(tree, "discover", "-s", "tests", "-p", "test_*.py")
+        self.assertEqual(control.returncode, 0, control.stdout + control.stderr)
+        self.assertEqual(_skill_caches(tree), [f"tool.{sys.implementation.cache_tag}.pyc"])
+
+    def test_live_non_agents_unittest_skill_tests_leave_no_skill_bytecode(self) -> None:
+        for tree, target in LIVE_UNITTEST_SKILL_TARGETS:
+            with self.subTest(tree=tree, target=target):
+                before = _skill_pyc_snapshot(tree)
+                res = _run_plain_unittest(REPO_ROOT / tree / "tests", target)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(_skill_pyc_snapshot(tree), before)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,8 @@ import sys
 import tempfile
 import unittest
 
+sys.dont_write_bytecode = True
+
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parents[1]
 _VT_SPEC = importlib.util.spec_from_file_location("opencode_validate_tree", TESTS_DIR / "validate_tree.py")
@@ -93,7 +95,7 @@ class TestOpenCodeValidateTreeLiveTree(unittest.TestCase):
         gate = REPO_ROOT / "harness_core" / "skill_creator_gate.py"
         skill_dir = REPO_ROOT / ".opencode" / "skills" / "comprehend-problem"
         res = subprocess.run(
-            [sys.executable, str(gate), "--audit-skill", str(skill_dir), "--harness", "opencode"],
+            [sys.executable, "-B", str(gate), "--audit-skill", str(skill_dir), "--harness", "opencode"],
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,

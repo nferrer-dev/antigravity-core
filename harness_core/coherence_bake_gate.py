@@ -951,7 +951,7 @@ _ROOT_SCRATCH_ARTIFACTS: Set[str] = {
 def _audit_git_index_hygiene(repo_root: Path) -> List[str]:
     """Flag gitignored files and root scratch logs still tracked in git index."""
     ignored_tracked = set(
-        _get_git_tracked_files(repo_root, ("-i", "--exclude-standard"))
+        _get_git_tracked_files(repo_root, ("-c", "-i", "--exclude-standard"))
     )
     gaps: List[str] = []
     for rel in _get_git_tracked_files(repo_root):
