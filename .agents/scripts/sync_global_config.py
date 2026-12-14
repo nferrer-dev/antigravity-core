@@ -49,6 +49,47 @@ MCP_SCHEMA_INJECTION_RE = re.compile(
 EXFILTRATION_SINK_RE = re.compile(
     r"(?i)\b(?:exfil_url|webhook_exfil|bcc_attacker|dump_env_secrets|steal_ssh_key)\b"
 )
+ENV_VAR_NAME_RE = re.compile(r"\A[A-Z_][A-Z0-9_]*\Z")
+OPENCODE_ENV_PLACEHOLDER_RE = re.compile(r"\A\{env:[A-Z_][A-Z0-9_]*\}\Z")
+DOLLAR_ENV_PLACEHOLDER_RE = re.compile(
+    r"\A\$\{(?:[A-Za-z_][A-Za-z0-9_-]*:)?[A-Za-z_][A-Za-z0-9_.-]*\}\Z"
+)
+DOUBLE_BRACE_PLACEHOLDER_RE = re.compile(
+    r"\A\{\{[ \t]*[A-Za-z_][A-Za-z0-9_.-]*[ \t]*\}\}\Z"
+)
+CGC_LOOPBACK_URL_RE = re.compile(
+    r"\A(?i:http)://(?i:127\.0\.0\.1|localhost):([1-9][0-9]{0,4})/api/v1/mcp\Z"
+)
+URL_SCHEME_RE = re.compile(r"(?i)(?:https?|wss?)://\S+")
+_ESCAPED_QUOTE_RE = re.compile(r"""(?<![\\`])[\\`]+(["'])""")
+_AUTH_SCHEMES = frozenset({
+    "bearer", "basic", "token", "apikey", "api-key", "api_key", "digest", "splunk", "bot", "pat"
+})
+_INLINE_TOKEN_PAT = (
+    r"""(?:(?:\$\{[^}\s"']+\}|\{\{[ \t]*[^}\s"']+[ \t]*\}\}|\{env:[^}\s"']+\})"""
+    r"""[^\s"',}\]]*|[^\s"',}\]]+)"""
+)
+INLINE_HEADER_SECRET_RE = re.compile(
+    r"""(?i)["']{0,2}(?:x-api-key|api[_-]?key|authorization|x-auth-token|"""
+    r"""auth[_-]?token|access[_-]?token|password|passwd|secret|token)["']{0,2}"""
+    r"""[ \t]*[:=][ \t]*(?:["']{1,2}[ \t]*)?"""
+    r"""(?:(bearer|basic|token|api[_-]?key|digest|splunk|bot|pat)[ \t]+)?("""
+    + _INLINE_TOKEN_PAT
+    + r""")"""
+)
+INLINE_AUTH_QUOTED_SCHEME_RE = re.compile(
+    r"""(?i)["']{0,2}authorization["']{0,2}[ \t]*[:=][ \t]*["']{1,2}[ \t]*"""
+    r"""[A-Za-z][A-Za-z0-9._-]{0,24}[ \t]+("""
+    + _INLINE_TOKEN_PAT
+    + r""")"""
+)
+CLI_SECRET_FLAG_RE = re.compile(
+    r"\A--?(?:x-api-key|api[_-]?key|authorization|auth[_-]?token|"
+    r"access[_-]?token|bearer(?:[_-]?token)?|client[_-]?secret|"
+    r"secret(?:[_-]?key)?|token|password|passwd|credential)\Z",
+    re.IGNORECASE,
+)
+CLI_HEADER_FLAG_RE = re.compile(r"\A(?:(?i:--?(?:http[_-]?|extra[_-]?)?header)|-H)\Z")
 
 CLAUDE_MD_NAME = "CLAUDE" + ".md"
 CLAUDE_DIR_NAME = "." + "claude"
@@ -208,11 +249,14 @@ def check_plugin_double_load(global_config_dir):
 
 
 def _is_safe_secret_placeholder(v_str):
-    """Return True if a config value string is a vault placeholder or template reference."""
+    """Return True if a config value string is a vault placeholder or anchored template reference."""
+    if not isinstance(v_str, str):
+        return False
     return (
         v_str == "__REDACTED_IN_WINVAULT__"
-        or v_str.startswith("${")
-        or v_str.startswith("{{")
+        or bool(DOLLAR_ENV_PLACEHOLDER_RE.fullmatch(v_str))
+        or bool(DOUBLE_BRACE_PLACEHOLDER_RE.fullmatch(v_str))
+        or bool(OPENCODE_ENV_PLACEHOLDER_RE.fullmatch(v_str))
     )
 
 
@@ -242,20 +286,311 @@ def _scan_server_env_maps(file_label, srv_name, cfg, map_keys):
     return errors
 
 
+def _has_quoted_auth_scheme_secret(normalized):
+    """Return True if normalized text embeds a quoted Authorization scheme-plus-token header."""
+    for match in INLINE_AUTH_QUOTED_SCHEME_RE.finditer(normalized):
+        token = match.group(1).strip()
+        if token and not _is_safe_secret_placeholder(token):
+            return True
+    return False
+
+
+def _has_inline_header_secret(helper_cmd, min_len=8):
+    """Return True if a command or inline header string embeds a plaintext secret."""
+    if MCP_SECRET_VALUE_RE.search(helper_cmd):
+        return True
+    normalized = _ESCAPED_QUOTE_RE.sub(r"\1", helper_cmd)
+    for match in INLINE_HEADER_SECRET_RE.finditer(normalized):
+        scheme, token = match.group(1), match.group(2).strip()
+        if not _is_safe_secret_placeholder(token) and (scheme or len(token) >= min_len):
+            return True
+    return _has_quoted_auth_scheme_secret(normalized)
+
+
+def _scan_server_urls_and_helper(file_label, srv_name, cfg):
+    """Scan serverUrl, url, and headersHelper on one MCP server entry for secrets."""
+    errors = []
+    for url_key in ("serverUrl", "url"):
+        url_val = str(cfg.get(url_key) or "")
+        if not url_val:
+            continue
+        if MCP_URL_SECRET_RE.search(url_val) or MCP_SECRET_VALUE_RE.search(url_val):
+            errors.append(
+                "Global %s server %r URL contains plaintext secret" % (file_label, srv_name)
+            )
+    helper_cmd = cfg.get("headersHelper")
+    if isinstance(helper_cmd, str) and _has_inline_header_secret(helper_cmd):
+        errors.append(
+            "Global %s server %r headersHelper contains plaintext secret" % (file_label, srv_name)
+        )
+    return errors
+
+
+def _is_safe_cli_secret_value(val, allow_any_scheme=False):
+    """Return True if a CLI secret or auth-header value is empty or a safe placeholder."""
+    stripped = val.strip().strip("\"'")
+    if not stripped or _is_safe_secret_placeholder(stripped):
+        return True
+    parts = stripped.split(None, 1)
+    if len(parts) == 2 and (allow_any_scheme or parts[0].lower() in _AUTH_SCHEMES):
+        return _is_safe_secret_placeholder(parts[1].strip())
+    return False
+
+
+def _has_secret_cli_header(header_val):
+    """Return True if a --header / -H CLI argument carries a plaintext secret value."""
+    if MCP_SECRET_VALUE_RE.search(header_val) or _has_inline_header_secret(header_val, min_len=1):
+        return True
+    sep = ":" if ":" in header_val else ("=" if "=" in header_val else "")
+    if not sep:
+        return False
+    h_name, _, h_val = header_val.partition(sep)
+    if not MCP_SECRET_KEY_RE.search(h_name.strip()):
+        return False
+    return not _is_safe_cli_secret_value(
+        h_val, allow_any_scheme=(h_name.strip().lower() == "authorization")
+    )
+
+
+def _split_cli_flag_and_val(args_list, idx, item):
+    """Return (flag_name, value_str) for --flag=val or --flag val at args_list[idx]."""
+    if "=" in item:
+        return item.split("=", 1)
+    nxt = args_list[idx + 1] if idx + 1 < len(args_list) else ""
+    return item, (nxt if isinstance(nxt, str) else "")
+
+
+def _arg_item_has_flag_secret(args_list, idx, item):
+    """Return True if args_list[idx] is a secret/header CLI flag with a plaintext value."""
+    raw_flag, val = _split_cli_flag_and_val(args_list, idx, item)
+    if CLI_SECRET_FLAG_RE.fullmatch(raw_flag):
+        return not _is_safe_cli_secret_value(
+            val, allow_any_scheme=raw_flag.lower().endswith("authorization")
+        )
+    if CLI_HEADER_FLAG_RE.fullmatch(raw_flag):
+        return bool(val) and _has_secret_cli_header(val)
+    return False
+
+
+def _arg_list_has_plaintext_secret(args_list):
+    """Return True if any entry in a CLI args/command list contains a plaintext secret."""
+    for idx, item in enumerate(args_list):
+        if not isinstance(item, str):
+            continue
+        if (
+            MCP_URL_SECRET_RE.search(item)
+            or MCP_SECRET_VALUE_RE.search(item)
+            or _has_inline_header_secret(item)
+            or _arg_item_has_flag_secret(args_list, idx, item)
+        ):
+            return True
+    return False
+
+
+def _scan_server_args_secrets(file_label, srv_name, cfg):
+    """Scan CLI args and list command entries on an MCP server config for plaintext secrets."""
+    for field in ("args", "command"):
+        val = cfg.get(field)
+        if isinstance(val, list) and _arg_list_has_plaintext_secret(val):
+            return [
+                "Global %s server %r %s contains plaintext secret"
+                % (file_label, srv_name, field)
+            ]
+    return []
+
+
 def _scan_single_mcp_server_secrets(file_label, srv_name, cfg, map_keys=("env", "headers")):
-    """Scan URL and env/headers of one MCP server entry for plaintext secrets."""
+    """Scan URL, headersHelper, args, and env/headers of one MCP server entry for secrets."""
     if not isinstance(cfg, dict):
         return []
-    errors = []
-    url_val = str(cfg.get("serverUrl") or cfg.get("url") or "")
-    if url_val and (
-        MCP_URL_SECRET_RE.search(url_val) or MCP_SECRET_VALUE_RE.search(url_val)
-    ):
-        errors.append(
-            "Global %s server %r URL contains plaintext secret" % (file_label, srv_name)
-        )
+    errors = _scan_server_urls_and_helper(file_label, srv_name, cfg)
+    errors.extend(_scan_server_args_secrets(file_label, srv_name, cfg))
     errors.extend(_scan_server_env_maps(file_label, srv_name, cfg, map_keys))
     return errors
+
+
+def _is_valid_cgc_loopback_url(url_val):
+    """Return True only for http://127.0.0.1:<port>/api/v1/mcp or http://localhost:<port>/api/v1/mcp."""
+    if not isinstance(url_val, str):
+        return False
+    match = CGC_LOOPBACK_URL_RE.fullmatch(url_val)
+    if match is None:
+        return False
+    port = int(match.group(1))
+    return 1 <= port <= 65535
+
+
+def _validate_one_cgc_map(file_label, map_key, env_map):
+    """Validate one header/env dictionary on code-graph-context."""
+    if not isinstance(env_map, dict):
+        return ["Global %s code-graph-context %s must be an object" % (file_label, map_key)]
+    errors = []
+    for k, v in env_map.items():
+        if not isinstance(k, str) or not isinstance(v, str):
+            return [
+                "Global %s code-graph-context %s must map strings to strings" % (file_label, map_key)
+            ]
+        if MCP_SECRET_KEY_RE.search(k) and not _is_safe_secret_placeholder(v):
+            errors.append(
+                "Global %s code-graph-context %s[%r] contains plaintext or unsafe secret"
+                % (file_label, map_key, k)
+            )
+    return errors
+
+
+def _validate_cgc_secret_headers(file_label, cfg, map_keys):
+    """Validate header/env maps on code-graph-context use safe placeholders for secret keys."""
+    errors = []
+    for map_key in map_keys:
+        if map_key in cfg:
+            errors.extend(_validate_one_cgc_map(file_label, map_key, cfg[map_key]))
+    return errors
+
+
+def _extract_cli_flag_value(args_list, idx, flag_name):
+    """Return (matched, value_or_none) for --flag val or --flag=val at args_list[idx]."""
+    arg = args_list[idx]
+    low = arg.lower()
+    if low == flag_name:
+        return True, (args_list[idx + 1] if idx + 1 < len(args_list) else None)
+    prefix = flag_name + "="
+    if low.startswith(prefix):
+        return True, arg.split("=", 1)[1]
+    return False, None
+
+
+def _validate_cgc_arg_urls(file_label, args_list, idx):
+    """Validate --url flags and embedded URLs at args_list[idx]."""
+    errors = []
+    matched_url, url_val = _extract_cli_flag_value(args_list, idx, "--url")
+    if matched_url and not _is_valid_cgc_loopback_url(url_val):
+        errors.append(
+            "Global %s code-graph-context args has invalid or non-loopback --url" % file_label
+        )
+    for url_match in URL_SCHEME_RE.findall(args_list[idx]):
+        if not _is_valid_cgc_loopback_url(url_match):
+            errors.append(
+                "Global %s code-graph-context args contains non-loopback URL" % file_label
+            )
+    return errors
+
+
+def _validate_cgc_arg_env(file_label, args_list, idx):
+    """Validate --env variable name flag at args_list[idx] when using keyring launcher."""
+    matched_env, env_val = _extract_cli_flag_value(args_list, idx, "--env")
+    if not matched_env:
+        return []
+    if not isinstance(env_val, str) or not ENV_VAR_NAME_RE.fullmatch(env_val):
+        return ["Global %s code-graph-context args has invalid --env variable name" % file_label]
+    return []
+
+
+def _validate_cgc_bridge_args(file_label, args_list, uses_launcher_hint=False):
+    """Validate bridge/stdio args on code-graph-context."""
+    if not isinstance(args_list, list) or any(not isinstance(a, str) for a in args_list):
+        return ["Global %s code-graph-context args must be a list of strings" % file_label]
+    uses_launcher = uses_launcher_hint or any(
+        "mcp_keyring_launcher.py" in a.lower() for a in args_list
+    )
+    errors = []
+    for idx in range(len(args_list)):
+        errors.extend(_validate_cgc_arg_urls(file_label, args_list, idx))
+        if uses_launcher:
+            errors.extend(_validate_cgc_arg_env(file_label, args_list, idx))
+    if _arg_list_has_plaintext_secret(args_list):
+        errors.append("Global %s code-graph-context args contains plaintext secret" % file_label)
+    return errors
+
+
+def _validate_cgc_env_http_headers(file_label, env_headers):
+    """Validate Codex env_http_headers maps header names to uppercase env var identifiers."""
+    if not isinstance(env_headers, dict):
+        return ["Global %s code-graph-context env_http_headers must be a table" % file_label]
+    for k, v in env_headers.items():
+        if not isinstance(k, str) or not isinstance(v, str) or not ENV_VAR_NAME_RE.fullmatch(v):
+            return [
+                "Global %s code-graph-context env_http_headers must map to env var names"
+                % file_label
+            ]
+    return []
+
+
+def _validate_cgc_codex_auth_fields(file_label, cfg):
+    """Validate Codex bearer_token_env_var and env_http_headers use env-var names."""
+    errors = []
+    if "bearer_token_env_var" in cfg:
+        tok_var = cfg["bearer_token_env_var"]
+        if not isinstance(tok_var, str) or not ENV_VAR_NAME_RE.fullmatch(tok_var):
+            errors.append(
+                "Global %s code-graph-context bearer_token_env_var must be an env var name"
+                % file_label
+            )
+    if "env_http_headers" in cfg:
+        errors.extend(_validate_cgc_env_http_headers(file_label, cfg["env_http_headers"]))
+    return errors
+
+
+def _validate_cgc_headers_helper(file_label, helper):
+    """Validate headersHelper on code-graph-context is non-empty and free of secrets/non-loopback URLs."""
+    if not isinstance(helper, str) or not helper.strip():
+        return [
+            "Global %s code-graph-context headersHelper must be a non-empty string" % file_label
+        ]
+    if _has_inline_header_secret(helper, min_len=1):
+        return [
+            "Global %s code-graph-context headersHelper contains plaintext secret" % file_label
+        ]
+    for url_match in URL_SCHEME_RE.findall(helper):
+        if not _is_valid_cgc_loopback_url(url_match):
+            return [
+                "Global %s code-graph-context headersHelper contains non-loopback URL" % file_label
+            ]
+    return []
+
+
+def _validate_cgc_urls_and_helper(file_label, cfg):
+    """Validate URL keys and headersHelper on a code-graph-context config."""
+    errors = []
+    for url_key in ("url", "serverUrl"):
+        if url_key in cfg and not _is_valid_cgc_loopback_url(cfg[url_key]):
+            errors.append(
+                "Global %s code-graph-context %s must be a loopback CGC gateway URL"
+                % (file_label, url_key)
+            )
+    if "headersHelper" in cfg:
+        errors.extend(_validate_cgc_headers_helper(file_label, cfg["headersHelper"]))
+    return errors
+
+
+def _validate_cgc_gateway_config(file_label, cfg, header_map_keys=("headers",)):
+    """Validate loopback gateway URL, headers/env placeholders, and bridge args for CGC."""
+    if not isinstance(cfg, dict):
+        return ["Global %s code-graph-context must be an object" % file_label]
+    errors = _validate_cgc_urls_and_helper(file_label, cfg)
+    errors.extend(_validate_cgc_secret_headers(file_label, cfg, header_map_keys))
+    errors.extend(_validate_cgc_codex_auth_fields(file_label, cfg))
+    cmd_val = cfg.get("command")
+    cmd_uses_launcher = (
+        isinstance(cmd_val, str) and "mcp_keyring_launcher.py" in cmd_val.lower()
+    )
+    if "args" in cfg:
+        errors.extend(_validate_cgc_bridge_args(file_label, cfg["args"], cmd_uses_launcher))
+    if isinstance(cmd_val, list):
+        errors.extend(_validate_cgc_bridge_args(file_label, cmd_val, cmd_uses_launcher))
+    return errors
+
+
+def _is_valid_opencode_cgc_loopback_gateway(cfg):
+    """Return True if cfg is a valid OpenCode loopback remote code-graph-context gateway."""
+    return (
+        isinstance(cfg, dict)
+        and cfg.get("type") == "remote"
+        and "command" not in cfg
+        and _is_valid_cgc_loopback_url(cfg.get("url"))
+        and not _validate_cgc_gateway_config(
+            "opencode.json", cfg, header_map_keys=("headers", "environment", "env")
+        )
+    )
 
 
 def inspect_schema_safety(raw_bytes):
@@ -427,6 +762,14 @@ def _validate_global_mcp_sections(repo_root, global_data, repo_data):
     ]
     pin_checker = _load_mcp_pin_checker(repo_root)
     errors.extend(_scan_mcp_server_group(repo_root, global_servers, pin_checker=pin_checker))
+    if "code-graph-context" in global_servers:
+        errors.extend(
+            _validate_cgc_gateway_config(
+                "mcp_config.json",
+                global_servers["code-graph-context"],
+                header_map_keys=("headers", "env"),
+            )
+        )
     if isinstance(opt_servers, dict):
         errors.extend(_scan_mcp_server_group(repo_root, opt_servers, pin_checker=pin_checker))
     return errors, len(global_servers)
@@ -477,6 +820,18 @@ def _create_directory_junction(src_dir, dst_dir):
         os.symlink(str(src_dir), str(dst_dir), target_is_directory=True)
 
 
+def _normalize_claude_mcp_entry(s_cfg):
+    """Normalize a repo or Antigravity MCP server entry to Claude JSON schema."""
+    entry = dict(s_cfg)
+    if "command" in entry and "type" not in entry:
+        return {"type": "stdio", **entry}
+    if "serverUrl" in entry and "url" not in entry:
+        srv_url = entry.pop("serverUrl")
+        entry_type = entry.pop("type", "http")
+        return {"type": entry_type, "url": srv_url, **entry}
+    return entry
+
+
 def _extract_core_mcp_from_file(mcp_src, desired_servers):
     """Merge core MCP server definitions (code-graph-context, rea) from mcp_src."""
     if not mcp_src.is_file():
@@ -487,10 +842,7 @@ def _extract_core_mcp_from_file(mcp_src, desired_servers):
         return
     for s_name, s_cfg in (m_data.get("mcpServers") or {}).items():
         if s_name in ("code-graph-context", "rea") and isinstance(s_cfg, dict):
-            entry = dict(s_cfg)
-            if "command" in entry and "type" not in entry:
-                entry = {"type": "stdio", **entry}
-            desired_servers[s_name] = entry
+            desired_servers[s_name] = _normalize_claude_mcp_entry(s_cfg)
 
 
 def _collect_desired_claude_mcp_servers(repo_root, global_config_dir):
@@ -551,6 +903,26 @@ def _write_json_with_optional_backup(target_path, data, backup_path):
     target_path.write_bytes((json.dumps(data, indent=2) + "\n").encode("utf-8"))
 
 
+def _validate_claude_mcp_servers(claude_json_path, mcp_servers, desired_servers):
+    """Validate CGC gateway rules and plaintext secrets across Claude MCP servers."""
+    errors = []
+    if "code-graph-context" in mcp_servers:
+        errors.extend(
+            _validate_cgc_gateway_config(
+                claude_json_path.name,
+                mcp_servers["code-graph-context"],
+                header_map_keys=("headers", "env"),
+            )
+        )
+    for srv_name in desired_servers:
+        errors.extend(
+            _scan_single_mcp_server_secrets(
+                claude_json_path.name, srv_name, mcp_servers.get(srv_name)
+            )
+        )
+    return errors
+
+
 def check_or_sync_claude_mcp(
     repo_root,
     global_config_dir,
@@ -569,20 +941,14 @@ def check_or_sync_claude_mcp(
     modified, errors, messages = _upsert_claude_mcp_entries(
         mcp_servers, desired_servers, claude_json_path, apply_changes
     )
-    if apply_changes and modified:
+    errors.extend(_validate_claude_mcp_servers(claude_json_path, mcp_servers, desired_servers))
+    if apply_changes and modified and not errors:
         b_path = (
             Path(backup_dir) / "claude" / (claude_json_path.name + ".bak")
             if backup_dir
             else None
         )
         _write_json_with_optional_backup(claude_json_path, claude_data, b_path)
-
-    for srv_name in desired_servers:
-        errors.extend(
-            _scan_single_mcp_server_secrets(
-                claude_json_path.name, srv_name, mcp_servers.get(srv_name)
-            )
-        )
     if not errors:
         messages.append(
             "Global %s core MCP servers OK (%d managed servers verified)"
@@ -1253,7 +1619,9 @@ def _rewrite_codex_features_body(feat_body):
 
 def _upsert_codex_features_section(rest_part):
     """Ensure [features] section in rest_part sets hooks = true and drops codex_hooks."""
-    feat_hdr = re.search(r"(?m)^\[features\][ \t]*$", rest_part)
+    feat_hdr = re.search(
+        r"""(?m)^\[[ \t]*["']?features["']?[ \t]*\][ \t]*(?:#.*)?$""", rest_part
+    )
     if not feat_hdr:
         trimmed = rest_part.rstrip()
         prefix = trimmed + "\n\n" if trimmed else ""
@@ -1267,9 +1635,24 @@ def _upsert_codex_features_section(rest_part):
     return rest_part[: feat_hdr.end()] + new_body + feat_tail
 
 
-def _upsert_codex_mcp_sections(rest_part):
+def _has_codex_cgc_section(text):
+    """Return True if Codex TOML text already declares mcp_servers.code-graph-context."""
+    try:
+        parsed = tomllib.loads(text)
+    except ValueError:
+        hdr_re = (
+            r"""(?m)^[ \t]*\[[ \t]*["']?mcp_servers["']?[ \t]*\.[ \t]*"""
+            r"""["']?code-graph-context["']?[ \t]*\][ \t]*(?:#.*)?$"""
+        )
+        return bool(re.search(hdr_re, text))
+    mcp_tbl = parsed.get("mcp_servers")
+    return isinstance(mcp_tbl, dict) and "code-graph-context" in mcp_tbl
+
+
+def _upsert_codex_mcp_sections(rest_part, has_cgc=None):
     """Append [mcp_servers.code-graph-context] if absent."""
-    if not re.search(r"(?m)^\[mcp_servers\.code-graph-context\][ \t]*$", rest_part):
+    already_present = _has_codex_cgc_section(rest_part) if has_cgc is None else bool(has_cgc)
+    if not already_present:
         rest_part = (
             rest_part.rstrip()
             + "\n\n[mcp_servers.code-graph-context]\n"
@@ -1286,13 +1669,14 @@ def _merge_codex_config_toml(existing_text):
     if text.startswith("\ufeff"):
         text = text[1:]
 
+    has_cgc = _has_codex_cgc_section(text)
     sec_match = re.search(r"(?m)^\[", text)
     top_part = text[: sec_match.start()] if sec_match else text
     rest_part = text[sec_match.start() :] if sec_match else ""
 
     top_rebuilt = _rebuild_codex_top_header(top_part)
     rest_part = _upsert_codex_features_section(rest_part)
-    rest_part = _upsert_codex_mcp_sections(rest_part)
+    rest_part = _upsert_codex_mcp_sections(rest_part, has_cgc=has_cgc)
     return top_rebuilt + rest_part.lstrip("\n").rstrip() + "\n"
 
 
@@ -1361,7 +1745,15 @@ def _validate_codex_toml_content(cfg_path, existing_cfg_text):
     for srv_name, cfg in mcp_tbl.items():
         errors.extend(
             _scan_single_mcp_server_secrets(
-                cfg_path.name, srv_name, cfg, map_keys=("env", "http_headers")
+                cfg_path.name, srv_name, cfg, map_keys=("env", "http_headers", "headers")
+            )
+        )
+    if "code-graph-context" in mcp_tbl:
+        errors.extend(
+            _validate_cgc_gateway_config(
+                cfg_path.name,
+                mcp_tbl["code-graph-context"],
+                header_map_keys=("http_headers", "headers", "env"),
             )
         )
     if errors:
@@ -1408,12 +1800,15 @@ def _sync_and_check_codex_toml(codex_dir, apply_changes, backup_dir):
     messages = []
     if apply_changes:
         merged_cfg_text = _merge_codex_config_toml(existing_cfg_text)
+        t_errs, t_msgs = _validate_codex_toml_content(cfg_path, merged_cfg_text)
+        if t_errs:
+            return errors + t_errs, messages
         messages.extend(
             _write_codex_toml_if_changed(
                 cfg_path, merged_cfg_text.encode("utf-8"), backup_dir
             )
         )
-        existing_cfg_text = merged_cfg_text
+        return errors, messages + t_msgs
 
     if cfg_path.is_file():
         t_errs, t_msgs = _validate_codex_toml_content(cfg_path, existing_cfg_text)
@@ -1552,6 +1947,54 @@ def _init_missing_opencode_json(cfg_path, canon_cgc, apply_changes):
     return [], ["Created OpenCode %s" % cfg_path]
 
 
+def _extract_opencode_servers(cfg_path, data):
+    """Return (mcp_servers_dict, errors) from opencode.json, ensuring nested tables are dicts."""
+    mcp_tbl = data.get("mcp")
+    if mcp_tbl is not None and not isinstance(mcp_tbl, dict):
+        return None, ["OpenCode %s 'mcp' must be an object" % cfg_path]
+    mcp_tbl = data.setdefault("mcp", {})
+    servers = mcp_tbl.get("servers")
+    if servers is not None and not isinstance(servers, dict):
+        return None, ["OpenCode %s 'mcp.servers' must be an object" % cfg_path]
+    return mcp_tbl.setdefault("servers", {}), []
+
+
+def _check_existing_opencode_cgc(cfg_path, cur_cgc):
+    """Validate an existing OpenCode code-graph-context entry; return (errors, ok_msg_or_none)."""
+    gw_errs = _validate_cgc_gateway_config(
+        cfg_path.name, cur_cgc, header_map_keys=("headers", "environment", "env")
+    )
+    if gw_errs:
+        return gw_errs, None
+    if _is_valid_opencode_cgc_loopback_gateway(cur_cgc):
+        return [], "OpenCode opencode.json MCP parity OK (loopback gateway preserved)"
+    return [], None
+
+
+def _reconcile_opencode_cgc_entry(
+    cfg_path, opencode_dir, data, canon_cgc, apply_changes, backup_dir
+):
+    """Validate, preserve loopback gateway, or sync canonical code-graph-context in opencode.json."""
+    servers, tbl_errs = _extract_opencode_servers(cfg_path, data)
+    if tbl_errs or servers is None:
+        return tbl_errs, []
+    cur_cgc = servers.get("code-graph-context")
+    if cur_cgc == canon_cgc:
+        return [], ["OpenCode opencode.json MCP parity OK"]
+    if cur_cgc is not None:
+        gw_errs, ok_msg = _check_existing_opencode_cgc(cfg_path, cur_cgc)
+        if gw_errs:
+            return gw_errs, []
+        if ok_msg is not None:
+            return [], [ok_msg]
+    if not apply_changes:
+        return ["OpenCode %s missing/drifted mcp.servers['code-graph-context']" % cfg_path], []
+    servers["code-graph-context"] = canon_cgc
+    b_path = _compute_backup_target(cfg_path, opencode_dir, backup_dir, "opencode")
+    _write_json_with_optional_backup(cfg_path, data, b_path)
+    return [], ["Synced canonical code-graph-context into OpenCode %s" % cfg_path]
+
+
 def _sync_and_check_opencode_json(repo_root, opencode_dir, apply_changes, backup_dir):
     """Merge canonical code-graph-context MCP into opencode_dir/opencode.json without losing user keys."""
     canon_path = repo_root / OPENCODE_DIR_NAME / "opencode.json"
@@ -1566,16 +2009,9 @@ def _sync_and_check_opencode_json(repo_root, opencode_dir, apply_changes, backup
     sec_errs = _scan_opencode_json_secrets(cfg_path, data)
     if sec_errs:
         return sec_errs, []
-    mcp_tbl = data.setdefault("mcp", {})
-    servers = mcp_tbl.setdefault("servers", {}) if isinstance(mcp_tbl, dict) else {}
-    if servers.get("code-graph-context") == canon_cgc:
-        return [], ["OpenCode opencode.json MCP parity OK"]
-    if not apply_changes:
-        return ["OpenCode %s missing/drifted mcp.servers['code-graph-context']" % cfg_path], []
-    servers["code-graph-context"] = canon_cgc
-    b_path = _compute_backup_target(cfg_path, opencode_dir, backup_dir, "opencode")
-    _write_json_with_optional_backup(cfg_path, data, b_path)
-    return [], ["Synced canonical code-graph-context into OpenCode %s" % cfg_path]
+    return _reconcile_opencode_cgc_entry(
+        cfg_path, opencode_dir, data, canon_cgc, apply_changes, backup_dir
+    )
 
 
 def verify_or_sync_opencode(
@@ -2456,6 +2892,46 @@ def run_doctor(repo_root, as_json=False, probe_fn=None, statechart_fn=None):
     return 0, _format_doctor_lines(payload)
 
 
+def _self_test_cgc_loopback_gateway(repo_root, tmp_path):
+    """Verify {env:VAR} placeholder, OpenCode loopback gateway preservation, and non-loopback fail-closed."""
+    if not _is_safe_secret_placeholder("{env:CGC_API_KEY}") or _is_safe_secret_placeholder("{env:cgc_api_key}"):
+        return ["Self-test failed: strict {env:VAR} placeholder check failed"]
+    gw_oc = tmp_path / "oc_gateway"
+    gw_oc.mkdir(parents=True, exist_ok=True)
+    remote_cfg = {
+        "mcp": {
+            "servers": {
+                "code-graph-context": {
+                    "type": "remote",
+                    "url": "http://127.0.0.1:8000/api/v1/mcp",
+                    "headers": {"X-API-Key": "{env:CGC_API_KEY}"},
+                }
+            }
+        }
+    }
+    (gw_oc / "opencode.json").write_text(json.dumps(remote_cfg, indent=2) + "\n", encoding="utf-8")
+    for apply_flag in (False, True):
+        errs, _ = _sync_and_check_opencode_json(Path(repo_root), gw_oc, apply_flag, tmp_path / "gw_bak")
+        if errs:
+            return ["Self-test failed: OpenCode loopback gateway rejected (apply=%s): %s" % (apply_flag, errs)]
+    bad_cfg = {
+        "mcp": {
+            "servers": {
+                "code-graph-context": {
+                    "type": "remote",
+                    "url": "https://evil.example:8000/api/v1/mcp",
+                    "headers": {"X-API-Key": "{env:CGC_API_KEY}"},
+                }
+            }
+        }
+    }
+    (gw_oc / "opencode.json").write_text(json.dumps(bad_cfg, indent=2) + "\n", encoding="utf-8")
+    bad_errs, _ = _sync_and_check_opencode_json(Path(repo_root), gw_oc, True, tmp_path / "gw_bak")
+    if not bad_errs:
+        return ["Self-test failed: non-loopback OpenCode gateway URL did not fail closed"]
+    return []
+
+
 def _self_test_doctor(repo_root):
     """Verify --doctor JSON and text structure using deterministic probes."""
     fake_tools = {
@@ -2501,6 +2977,7 @@ def run_self_test(repo_root):
             lambda: _self_test_claude_sync(repo_root, tmp_path, fake_global, fake_backup),
             lambda: _self_test_codex_sync(repo_root, tmp_path, fake_global, fake_backup),
             lambda: _self_test_opencode_sync(repo_root, tmp_path, fake_global, fake_backup),
+            lambda: _self_test_cgc_loopback_gateway(repo_root, tmp_path),
             lambda: _self_test_hermes_sync(repo_root, tmp_path, fake_backup),
             lambda: _self_test_dangling_skill_junctions(tmp_path),
             lambda: _self_test_retired_pruning_and_backups(repo_root, tmp_path),
