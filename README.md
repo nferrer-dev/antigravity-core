@@ -202,7 +202,7 @@ Antigravity executes these protocols via the 48 dynamic skills in
 
 - `skill-creator`: Designs, scaffolds, compiles domain corpora for, and
   validates Type-1 and Type-2 Progressive Disclosure agent skills across the
-  tri-harness tree (`skill_creator_gate.py`).
+  4-harness tree (`skill_creator_gate.py`).
 - `plain-writing`: Writes and edits prose in a plain, direct style using
   everyday words, complete sentences, no dashes, and no jargon.
 - `iso-24495`: Applies ISO 24495-1:2023 plain-language standards across English
