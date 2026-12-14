@@ -234,6 +234,10 @@ SHARED_SKILL_SCRIPTS = (
     "skills/comprehend-problem/scripts/rubric_grade_gate.py",
     "skills/comprehend-problem/scripts/structural_graph_polyfill.py",
     "skills/skill-creator/scripts/skill_creator_gate.py",
+    "skills/meditate/scripts/snapshot.py",
+    "skills/ruminate/scripts/extract-conversations.py",
+    "skills/show-me-your-work/scripts/log.py",
+    "skills/statechart/scripts/statechart_runner.py",
 )
 EDGE_CASE_SKILLS = (
     "autonomous-factory",
@@ -1278,6 +1282,10 @@ DEFAULT_SKILL_AST_SCRIPTS = (
     ("coherence-bake", "scripts", "coherence_bake_gate.py"),
     ("coherence-loop", "scripts", "coherence_loop.py"),
     ("skill-creator", "scripts", "skill_creator_gate.py"),
+    ("meditate", "scripts", "snapshot.py"),
+    ("ruminate", "scripts", "extract-conversations.py"),
+    ("show-me-your-work", "scripts", "log.py"),
+    ("statechart", "scripts", "statechart_runner.py"),
 )
 
 

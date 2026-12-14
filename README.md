@@ -151,9 +151,9 @@ flowchart TD
 
 ---
 
-## 🛠️ The Ecosystem (24 Skills & Declarative Subagents)
+## 🛠️ The Ecosystem (39 Skills & Declarative Subagents)
 
-Antigravity executes these protocols via the 24 dynamic skills in
+Antigravity executes these protocols via the 39 dynamic skills in
 `.agents/skills/` and declarative read-only subagent manifests in
 `.agents/agents/` (`stage3-design-reviewer.md`, `stage4-code-auditor.md`):
 
@@ -211,6 +211,25 @@ Antigravity executes these protocols via the 24 dynamic skills in
   engineering across native, managed, Electron/JS, mobile, and firmware targets.
 - `harness-scaffold`: Bootstraps an unmanaged repository with testing
   infrastructure, pre-commit secret scanning, and Git isolation sandboxing.
+
+### Verification, Formal Methods, Exploration & UI Craft (MIT — Lauren Tan)
+
+- `create-verification-skill` & `maintain-verification-skill`: Generate and
+  audit user-POV end-to-end verification skills with maintained feature maps.
+- `create-formal-verification-skill`, `maintain-formal-verification-skill`, &
+  `statechart`: Build and maintain TLA+/TLC, Lean 4, Quint, and Z3 formal
+  checks and draw Mermaid statecharts, lemma graphs, and proof trees via a
+  cross-platform TypeScript runner (`harness_core/statechart/`).
+- `meditate` & `ruminate`: Snapshot and audit notes vaults (`snapshot.py`)
+  and mine Claude/Codex/Antigravity JSONL transcripts (`extract-conversations.py`).
+- `benchmark-checklist` & `show-me-your-work`: Vet performance claims and
+  keep append-only formula-sanitized TSV decision trails (`log.py`).
+- `correct` & `no-prose`: Eliminate recurring mistake classes structurally
+  and prune agent-facing prose via enforceable checks and blinded ablation.
+- `how`, `why`, & `teach`: Multi-angle subsystem exploration and optional
+  critique, git/ADR historical rationale, and progressive plain-English teaching.
+- `make-interfaces-feel-better` & `interaction-design`: Frontend design
+  engineering craft, microinteractions, and `prefers-reduced-motion` safety.
 
 ### Central Read-Only Radars & Formal Verification Manifests
 

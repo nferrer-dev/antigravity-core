@@ -115,3 +115,67 @@ enabled = false
 [[skills.config]]
 path = ".agents/skills/autonomous-factory/SKILL.md"
 enabled = false
+
+[[skills.config]]
+path = ".agents/skills/create-verification-skill/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/maintain-verification-skill/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/create-formal-verification-skill/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/maintain-formal-verification-skill/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/statechart/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/meditate/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/ruminate/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/benchmark-checklist/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/show-me-your-work/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/correct/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/no-prose/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/how/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/why/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/teach/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/make-interfaces-feel-better/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/interaction-design/SKILL.md"
+enabled = false

@@ -873,7 +873,7 @@ class LiveTree(unittest.TestCase):
         self.assertTrue(hasattr(vt, "EXPECTED_CLAUDE_AGENTS"))
         self.assertTrue(hasattr(vt, "FORBIDDEN_PS1_CALL"))
         self.assertTrue(hasattr(vt, "FORBIDDEN_CONTROL_BYTES"))
-        self.assertEqual(len(vt.EXPECTED_CLAUDE_SKILLS), 23)
+        self.assertEqual(len(vt.EXPECTED_CLAUDE_SKILLS), 39)
         self.assertEqual(
             vt.EXPECTED_CLAUDE_AGENTS,
             ("stage3-design-reviewer", "stage4-code-auditor"),
