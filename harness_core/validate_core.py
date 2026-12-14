@@ -151,6 +151,7 @@ KNOWN_AGENT_TOOLS = {
     "run_workflow",
     "swarm",
 }
+CLAUDE_READONLY_AGENT_TOOLS = frozenset({"Read", "Grep", "Glob", "LS"})
 
 ALLOWED_SIDECAR_FIELDS = {
     "command",
@@ -1490,16 +1491,73 @@ def _find_agent_fm_end(a_lines, a_label):
     return end_idx, []
 
 
+def _ingest_claude_tools_cont(stripped, raw, a_map, errs, a_label):
+    if stripped.startswith("- "):
+        item = stripped[2:].strip()
+        existing = a_map.get("tools", "")
+        a_map["tools"] = ("%s, %s" % (existing, item)) if existing else item
+    elif stripped == "-":
+        errs.append("INV-2: %s: empty YAML list item in frontmatter 'tools'" % a_label)
+    elif stripped:
+        errs.append("INV-2: %s: malformed continuation line %r under frontmatter 'tools'" % (a_label, raw))
+
+
+def _ingest_claude_agent_fm_line(raw, fm_line_re, a_map, errs, a_label, last_key):
+    match = fm_line_re.fullmatch(raw)
+    if match:
+        key = match.group(1)
+        if key in a_map:
+            errs.append("INV-2: %s: duplicate frontmatter key %r" % (a_label, key))
+        a_map[key] = (match.group(2) or "").strip()
+        return key
+    if last_key == "tools":
+        _ingest_claude_tools_cont(raw.strip(), raw, a_map, errs, a_label)
+    return last_key
+
+
 def _parse_claude_agent_header(a_lines, a_label, fm_line_re):
     end_idx, hdr_errs = _find_agent_fm_end(a_lines, a_label)
     if hdr_errs or end_idx is None:
         return None, hdr_errs
-    a_map = {}
+    a_map, errs, last_key = {}, [], None
     for ln in a_lines[1:end_idx]:
-        match = fm_line_re.fullmatch(ln.rstrip("\r"))
-        if match:
-            a_map[match.group(1)] = match.group(2).strip()
-    return a_map, []
+        last_key = _ingest_claude_agent_fm_line(ln.rstrip("\r"), fm_line_re, a_map, errs, a_label, last_key)
+    return a_map, errs
+
+
+def _strip_yaml_quotes(item):
+    if len(item) >= 2 and item[0] == item[-1] and item[0] in ("'", '"'):
+        return item[1:-1].strip()
+    return item
+
+
+def _parse_claude_agent_tools(raw_tools):
+    text = raw_tools.strip()
+    if not text:
+        return [], "missing or empty frontmatter 'tools' allowlist"
+    has_l, has_r = text.startswith("["), text.endswith("]")
+    if has_l != has_r:
+        return [], "malformed inline YAML 'tools' list %r" % raw_tools
+    inner = text[1:-1].strip() if has_l else text
+    if not inner:
+        return [], "empty frontmatter 'tools' list"
+    tools = [_strip_yaml_quotes(part.strip()) for part in inner.split(",")]
+    if "" in tools:
+        return [], "malformed empty entry in frontmatter 'tools' %r" % raw_tools
+    return tools, None
+
+
+def _check_claude_agent_tools(tools_val, a_label):
+    tools, parse_err = _parse_claude_agent_tools(tools_val)
+    if parse_err:
+        return ["INV-2: %s: %s" % (a_label, parse_err)]
+    disallowed = [t for t in tools if t not in CLAUDE_READONLY_AGENT_TOOLS]
+    if disallowed:
+        return [
+            "INV-2: %s: read-only agent tools %r not in allowlist %s"
+            % (a_label, disallowed, sorted(CLAUDE_READONLY_AGENT_TOOLS))
+        ]
+    return []
 
 
 def _check_claude_agent_md(root, agent_md, fm_line_re):
@@ -1512,9 +1570,7 @@ def _check_claude_agent_md(root, agent_md, fm_line_re):
     if a_map.get("name") != agent_md.stem:
         violations.append("INV-2: %s: frontmatter name %r must equal %r" % (a_label, a_map.get("name"), agent_md.stem))
     violations.extend("INV-2: %s" % e for e in check_skill_description_triggers(a_map.get("description", ""), a_label))
-    tools_val = a_map.get("tools", "")
-    if not tools_val or any(bad_t in tools_val for bad_t in ("Bash", "Write", "Edit", "MultiEdit")):
-        violations.append("INV-2: %s: read-only agent tools %r must not include write/shell tools" % (a_label, tools_val))
+    violations.extend(_check_claude_agent_tools(a_map.get("tools", ""), a_label))
     return violations
 
 
@@ -2037,24 +2093,43 @@ def _finalize_ps1_hook_checks(root, tree_rel, label, total_t, max_total, refs, r
     return violations
 
 
+def _collect_claude_hook_handler(hook, label, candidate_re, gate_re, refs):
+    violations = []
+    t_val = int(hook.get("timeout", 30))
+    if t_val <= 0 or t_val > 10:
+        violations.append("INV-3: %s: hook handler timeout %ds must be between 1s and 10s" % (label, t_val))
+    cmd = hook.get("command", "")
+    gated = extract_hook_refs(cmd, candidate_re, gate_re)
+    if "$CLAUDE_PROJECT_DIR" in cmd and not gated:
+        violations.append(
+            "INV-3: hook command %r contains no gate-passing %s/hooks reference" % (cmd, _DOT_CL)
+        )
+    for g_ref in gated:
+        refs.setdefault(g_ref, []).append(cmd)
+    return t_val, violations
+
+
 def _collect_claude_hook_refs(hooks_map, label, candidate_re, gate_re):
     violations, refs, total_t = [], {}, 0
     for entries in hooks_map.values():
+        if not isinstance(entries, list):
+            continue
         for entry in entries:
+            if not isinstance(entry, dict):
+                continue
             for hook in entry.get("hooks", []):
-                t_val = int(hook.get("timeout", 30))
-                if t_val <= 0 or t_val > 10:
-                    violations.append("INV-3: %s: hook handler timeout %ds must be between 1s and 10s" % (label, t_val))
+                t_val, errs = _collect_claude_hook_handler(hook, label, candidate_re, gate_re, refs)
                 total_t += t_val
-                cmd = hook.get("command", "")
-                gated = extract_hook_refs(cmd, candidate_re, gate_re)
-                if "$CLAUDE_PROJECT_DIR" in cmd and not gated:
-                    violations.append(
-                        "INV-3: hook command %r contains no gate-passing %s/hooks reference" % (cmd, _DOT_CL)
-                    )
-                for g_ref in gated:
-                    refs.setdefault(g_ref, []).append(cmd)
+                violations.extend(errs)
     return total_t, refs, violations
+
+
+def _is_within_dir(target, base_dir):
+    try:
+        resolved_target = target.resolve()
+    except (OSError, RuntimeError):
+        return False
+    return resolved_target != base_dir and resolved_target.is_relative_to(base_dir)
 
 
 def _check_claude_hook_targets(root, refs, req_brc, req_tel, label):
@@ -2064,10 +2139,22 @@ def _check_claude_hook_targets(root, refs, req_brc, req_tel, label):
         target = root / ref
         if not target.is_file():
             violations.append("INV-3: %s: referenced hook missing" % ref)
-        elif not str(target.resolve()).startswith(str(hooks_dir)):
+        elif not _is_within_dir(target, hooks_dir):
             violations.append("INV-3: %s: resolves outside %s/hooks" % (ref, _DOT_CL))
         else:
             violations.extend(_validate_ps1_hook_content(target, ref, refs[ref], label, req_brc, req_tel, root=root))
+    return violations
+
+
+def _check_claude_required_events(hooks_map, label):
+    subagent_stop_ev = "Subagent" + "Stop"
+    req_events = ("PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", subagent_stop_ev)
+    violations = []
+    for ev in req_events:
+        if ev not in hooks_map:
+            violations.append("INV-3: %s: missing required event %r" % (label, ev))
+        elif not isinstance(hooks_map[ev], list) or not hooks_map[ev]:
+            violations.append("INV-3: %s: event %r must map to a non-empty list" % (label, ev))
     return violations
 
 
@@ -2085,13 +2172,10 @@ def check_inv3_claude(
         config = load_json(settings)
     except (OSError, ValueError, UnicodeDecodeError):
         return ["INV-3: %s unparseable; hook references unverifiable" % label]
-    hooks_map = config.get("hooks") or {}
-    subagent_stop_ev = "Subagent" + "Stop"
-    violations = [
-        "INV-3: %s: missing required event %r" % (label, ev)
-        for ev in ("PreToolUse", "Stop", subagent_stop_ev)
-        if ev not in hooks_map
-    ]
+    hooks_map = config.get("hooks")
+    if not isinstance(hooks_map, dict):
+        return ["INV-3: %s: missing top-level 'hooks' object" % label]
+    violations = _check_claude_required_events(hooks_map, label)
     total_t, refs, ref_errs = _collect_claude_hook_refs(hooks_map, label, candidate_re, gate_re)
     violations.extend(ref_errs)
     violations.extend(_check_pretool_mcp_matcher(hooks_map.get("PreToolUse"), label, ("mcp__.*",)))

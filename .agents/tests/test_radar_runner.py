@@ -5,7 +5,10 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,6 +24,29 @@ from harness_core import radar_runner  # noqa: E402
 RADAR_PY = REPO_ROOT / "harness_core" / "radar_runner.py"
 RADARS_DIR = REPO_ROOT / "harness_core" / "radars"
 GIT_TEST_ID = ["git", "-c", "user.name=Radar Test", "-c", "user.email=radar@example.invalid"]
+
+
+_FAKE_TOOL_VERSIONS = {
+    "python": ("5.5.0.0", ""),
+    "dcg": ("0.18.1\n", "banner box\n"),
+    "cgc": ("", "CodeGraphContext 0.6.15\n"),
+    "ast-grep": ("ast-grep 0.51.4\n", ""),
+    "noodle": ("v0.1.5\n", ""),
+    "uv": ("uv 0.13.14", ""),
+    "betterleaks": ("betterleaks version 1.10.1", ""),
+}
+
+
+def _fake_probe_tool_result(argv: list[str]) -> dict[str, object]:
+    tool = argv[0]
+    if tool == "java":
+        if argv[1] == "-version":
+            return {"status": "passed", "returncode": 0, "command": list(argv), "stdout": "", "stderr": 'openjdk version "21.0.1"'}
+        return {"status": "failed", "returncode": 1, "command": list(argv), "stdout": "Version 2.19 of 08 August 2024\n", "stderr": ""}
+    if tool == "agnix":
+        return {"status": "unavailable", "returncode": None, "command": [], "stdout": "", "stderr": "not found"}
+    stdout, stderr = _FAKE_TOOL_VERSIONS.get(tool, ("1.2.3", ""))
+    return {"status": "passed", "returncode": 0, "command": list(argv), "stdout": stdout, "stderr": stderr}
 
 
 def _git_run(root: Path, *args: str) -> None:
@@ -107,7 +133,7 @@ class RadarRunnerTests(unittest.TestCase):
         self.assertEqual(schema["required"], ["schema_version", "specs"])
         self.assertEqual(schema["properties"]["schema_version"]["const"], 1)
         spec_props = schema["$defs"]["formalSpec"]["properties"]
-        self.assertEqual(spec_props["engine"]["enum"], ["quint", "z3", "lean"])
+        self.assertEqual(spec_props["engine"]["enum"], ["quint", "z3", "lean", "tla"])
         for field in ("id", "engine", "spec_path", "verify_command", "watched_sources"):
             self.assertIn(field, schema["$defs"]["formalSpec"]["required"])
         for optional_field in ("trace_replay_test", "invariants"):
@@ -557,38 +583,34 @@ class RadarRunnerTests(unittest.TestCase):
             self.assertIn("vendor/pkg/pyproject.toml", vendor_paths)
             self.assertIn("too/deep/a/b/c/d/e/pyproject.toml", vendor_paths)
 
-            def fake_tool(argv, _root, _timeout, **_kwargs):
-                tool = argv[0]
-                if tool == "python":
-                    return {"status": "passed", "returncode": 0, "command": list(argv), "stdout": "5.5.0.0", "stderr": ""}
-                if tool == "dcg":
-                    return {"status": "passed", "returncode": 0, "command": list(argv), "stdout": "0.18.1\n", "stderr": "banner box\n"}
-                if tool == "cgc":
-                    return {"status": "passed", "returncode": 0, "command": list(argv), "stdout": "", "stderr": "CodeGraphContext 0.6.15\n"}
-                if tool == "agnix":
-                    return {"status": "unavailable", "returncode": None, "command": [], "stdout": "", "stderr": "not found"}
-                ver_out = "uv 0.13.14" if tool == "uv" else ("betterleaks version 1.10.1" if tool == "betterleaks" else "1.2.3")
-                return {"status": "passed", "returncode": 0, "command": list(argv), "stdout": ver_out, "stderr": ""}
+            dummy_jar = root / "tools" / "tla2tools.jar"
+            dummy_jar.parent.mkdir()
+            dummy_jar.write_bytes(b"jar")
 
             seen_probe_calls: list[tuple[list[str], int]] = []
 
             def recording_tool(argv, _root, timeout_sec, **_kwargs):
                 seen_probe_calls.append((list(argv), timeout_sec))
-                return fake_tool(argv, _root, timeout_sec, **_kwargs)
+                return _fake_probe_tool_result(list(argv))
 
-            with mock.patch("harness_core.radar_runner._run_readonly_cmd", side_effect=recording_tool):
-                inv_tools = radar_runner.collect_inventory(root, include_local_tools=True)
-            expected_cli = {"ruff", "ty", "vulture", "opengrep", "zizmor", "quint", "pytest", "uv", "agnix", "dcg", "betterleaks", "cgc"}
+            with mock.patch.dict(os.environ, {"TLA2TOOLS": str(dummy_jar), "JAVA": ""}, clear=False):
+                with mock.patch("harness_core.radar_runner._run_readonly_cmd", side_effect=recording_tool):
+                    inv_tools = radar_runner.collect_inventory(root, include_local_tools=True)
+            expected_cli = {"ruff", "ty", "vulture", "opengrep", "zizmor", "quint", "pytest", "uv", "agnix", "dcg", "betterleaks", "cgc", "ast-grep", "noodle"}
             self.assertTrue(expected_cli.issubset(set(radar_runner.LOCAL_PROBE_CLI_TOOLS)))
-            self.assertEqual(set(inv_tools["local_tools"]), set(radar_runner.LOCAL_PROBE_CLI_TOOLS) | {"z3"})
+            self.assertEqual(set(inv_tools["local_tools"]), set(radar_runner.LOCAL_PROBE_CLI_TOOLS) | {"z3", "tla2tools"})
             self.assertEqual(inv_tools["local_tools"]["ruff"]["version"], "1.2.3")
             self.assertEqual(inv_tools["local_tools"]["uv"]["version"], "uv 0.13.14")
             self.assertEqual(inv_tools["local_tools"]["dcg"]["version"], "0.18.1")
             self.assertEqual(inv_tools["local_tools"]["betterleaks"]["version"], "betterleaks version 1.10.1")
             self.assertEqual(inv_tools["local_tools"]["cgc"]["version"], "CodeGraphContext 0.6.15")
+            self.assertEqual(inv_tools["local_tools"]["ast-grep"]["version"], "ast-grep 0.51.4")
+            self.assertEqual(inv_tools["local_tools"]["noodle"]["version"], "v0.1.5")
             self.assertEqual(inv_tools["local_tools"]["agnix"], {"status": "unavailable", "version": "", "path": None})
             self.assertEqual(inv_tools["local_tools"]["z3"]["version"], "5.5.0.0")
-            cli_calls = [call for call in seen_probe_calls if call[0][0] != "python"]
+            self.assertEqual(inv_tools["local_tools"]["tla2tools"]["status"], "available")
+            self.assertEqual(inv_tools["local_tools"]["tla2tools"]["version"], "Version 2.19 of 08 August 2024")
+            cli_calls = [call for call in seen_probe_calls if call[0][0] not in ("python", "java")]
             self.assertEqual(sorted(c[0][0] for c in cli_calls), sorted(radar_runner.LOCAL_PROBE_CLI_TOOLS))
             self.assertTrue(all(cmd == [cmd[0], "--version"] and t <= 10 for cmd, t in cli_calls))
 
@@ -797,6 +819,287 @@ class RadarRunnerTests(unittest.TestCase):
                     rc_strict = radar_runner.main(["verify", "--repo", str(root), "--fail-on-layer1", "--json"])
             self.assertEqual(rc_default, 0)
             self.assertEqual(rc_strict, 1)
+
+
+    def test_tla_manifest_validation_and_readonly_command_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "formal").mkdir()
+            (root / "formal" / "Model.tla").write_text("---- MODULE Model ----\n====\n", encoding="utf-8")
+            (root / "formal" / "Model.cfg").write_text("INIT Init\n", encoding="utf-8")
+            valid_java = {
+                "id": "tla-tlc",
+                "engine": "tla",
+                "spec_path": "formal/Model.tla",
+                "verify_command": "java tlc2.TLC -config formal/Model.cfg formal/Model.tla",
+                "watched_sources": ["src/state.py"],
+            }
+            valid_sc = {
+                "id": "tla-statechart",
+                "engine": "tla",
+                "spec_path": "formal/Model.tla",
+                "verify_command": "python .agents/skills/statechart/scripts/statechart_runner.py formal/Model.tla --config formal/Model.cfg",
+                "watched_sources": ["src/state.py"],
+            }
+            valid_sany = {
+                "id": "tla-sany",
+                "engine": "tla",
+                "spec_path": "formal/Model.tla",
+                "verify_command": "java tla2sany.SANY formal/Model.tla",
+                "watched_sources": ["src/state.py"],
+            }
+            valid_jvm_flags = {
+                "id": "tla-jvm",
+                "engine": "tla",
+                "spec_path": "formal/Model.tla",
+                "verify_command": (
+                    "java -Xmx512m -XX:+UseParallelGC --class-path=tla2tools.jar "
+                    "tlc2.TLC -workers auto -deadlock -config formal/Model.cfg formal/Model.tla"
+                ),
+                "watched_sources": ["src/state.py"],
+            }
+            self.assertEqual(
+                radar_runner.validate_formal_manifest(
+                    {"schema_version": 1, "specs": [valid_java, valid_sc, valid_sany, valid_jvm_flags]}, root
+                ),
+                [],
+            )
+            bad_cmds = (
+                "java tlc2.TLC -metadir states formal/Model.tla",
+                "java tlc2.TLC -dump dot out.dot formal/Model.tla",
+                "java tlc2.TLC -o out.txt formal/Model.tla",
+                "java tlc2.TLC -recover prev formal/Model.tla",
+                "java tlc2.TLC -simulate file=simtrace,num=1 -config formal/Model.cfg formal/Model.tla",
+                "java -Djava.io.tmpdir=. tlc2.TLC -config formal/Model.cfg formal/Model.tla",
+                "java -DTLA-Library=../../secret tlc2.TLC -config formal/Model.cfg formal/Model.tla",
+                "java -Xlog:gc=info:file=leaked.log tlc2.TLC -config formal/Model.cfg formal/Model.tla",
+                "java -XX:+UnlockDiagnosticVMOptions -XX:+LogVMOutput -XX:LogFile=vm_leaked.log tlc2.TLC -config formal/Model.cfg formal/Model.tla",
+                "java -javaagent:evil.jar tlc2.TLC formal/Model.tla",
+                "java @.env tlc2.TLC -config formal/Model.cfg formal/Model.tla",
+                "java --class-path .env tlc2.TLC formal/Model.tla",
+                "java --class-path=.env tlc2.TLC formal/Model.tla",
+                "java -cp ok.jar:.env tlc2.TLC formal/Model.tla",
+                "java -cp ok.jar;.env tlc2.TLC formal/Model.tla",
+                "java -jar .env formal/Model.tla",
+                "java -cp $TLA2TOOLS tlc2.TLC formal/Model.tla",
+                "java -cp .env tlc2.TLC formal/Model.tla",
+                "java -cp ../secret.jar tlc2.TLC formal/Model.tla",
+                "java tlc2.TLC -config .env formal/Model.tla",
+                "java tlc2.TLC formal/Model.tla::$DATA",
+                "java -cp tla2tools.jar -cp .env tlc2.TLC formal/Model.tla",
+                "node harness_core/statechart/statechart.ts formal/Model.tla",
+                "python .agents/skills/statechart/scripts/statechart_runner.py .env",
+                "python .agents/skills/statechart/scripts/statechart_runner.py formal/Model.tla --out repo_out",
+                "python .agents/skills/statechart/scripts/statechart_runner.py formal/Model.tla --java /bin/sh",
+                "python -c 'print(1)' formal/Model.tla",
+            )
+            for bad in bad_cmds:
+                errs = radar_runner.validate_formal_manifest(
+                    {"schema_version": 1, "specs": [{**valid_java, "verify_command": bad}]},
+                    root,
+                )
+                self.assertTrue(errs, f"Expected TLA command rejection for: {bad}")
+
+            for bad_java in (root / ".env", root / ".env.example"):
+                with mock.patch.dict(os.environ, {"JAVA": str(bad_java)}, clear=False):
+                    self.assertEqual(radar_runner._resolve_java_bin("java"), "java")
+
+            self.assertIn(".tla", radar_runner.TEXT_CHECK_EXTS)
+            self.assertIn(".tla", radar_runner.CODE_EXTS)
+            (root / "formal" / "Model.tla").write_bytes(b"---- MODULE Model ----\r\n====\r\n")
+            enc_res = radar_runner.check_changed_files_encoding(root, ["formal/Model.tla"])
+            self.assertEqual(enc_res["status"], "failed")
+            self.assertEqual(enc_res["violations"][0]["issues"], ["crlf_or_cr"])
+
+    def test_tla_b1_b2_live_isolation_and_direct_argv_defense(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "formal").mkdir()
+            (root / "src").mkdir()
+            (root / "src" / "state.py").write_text("X = 1\n", encoding="utf-8")
+            (root / ".env").write_text("MY_SUPER_SECRET_TOKEN=leaked_value_12345\n", encoding="utf-8")
+            (root / "formal" / "Toy.tla").write_text(
+                "---- MODULE Toy ----\n"
+                "VARIABLE x\n"
+                "Init == x = 0\n"
+                "Next == x' = x\n"
+                "Inv == x = 0\n"
+                "====\n",
+                encoding="utf-8",
+            )
+            (root / "formal" / "Toy.cfg").write_text("INIT Init\nNEXT Next\nINVARIANT Inv\n", encoding="utf-8")
+            unsafe_cmds = (
+                "java -Djava.io.tmpdir=. tlc2.TLC -config formal/Toy.cfg formal/Toy.tla",
+                "java -DTLA-Library=../../secret tlc2.TLC -config formal/Toy.cfg formal/Toy.tla",
+                "java tlc2.TLC -simulate file=simtrace,num=1 -config formal/Toy.cfg formal/Toy.tla",
+                "java tlc2.TLC -recover prev -config formal/Toy.cfg formal/Toy.tla",
+                "java -Xlog:gc=info:file=leaked.log tlc2.TLC -config formal/Toy.cfg formal/Toy.tla",
+                "java -XX:+UnlockDiagnosticVMOptions -XX:+LogVMOutput -XX:LogFile=vm_leaked.log tlc2.TLC -config formal/Toy.cfg formal/Toy.tla",
+                "java -javaagent:evil.jar tlc2.TLC -config formal/Toy.cfg formal/Toy.tla",
+                "java -agentpath:evil.so tlc2.TLC -config formal/Toy.cfg formal/Toy.tla",
+                "java -agentlib:jdwp tlc2.TLC -config formal/Toy.cfg formal/Toy.tla",
+                "node harness_core/statechart/statechart.ts formal/Toy.tla",
+                "java @.env tlc2.TLC -config formal/Toy.cfg formal/Toy.tla",
+                "java --class-path .env tlc2.TLC formal/Toy.tla",
+                "java --class-path=.env tlc2.TLC formal/Toy.tla",
+                "java -jar .env formal/Toy.tla",
+                "python .agents/skills/statechart/scripts/statechart_runner.py .env",
+            )
+            for bad_cmd in unsafe_cmds:
+                spec = {
+                    "id": "toy-bad",
+                    "engine": "tla",
+                    "spec_path": "formal/Toy.tla",
+                    "verify_command": bad_cmd,
+                    "watched_sources": ["src/state.py"],
+                }
+                (root / "formal" / "manifest.json").write_text(
+                    json.dumps({"schema_version": 1, "specs": [spec]}), encoding="utf-8"
+                )
+                before_files = sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+                man_res = radar_runner.run_formal_verification(root, ["src/state.py"], False, 15)
+                self.assertEqual(man_res["status"], "invalid_manifest", bad_cmd)
+
+                prep_argv, prep_err = radar_runner._prepare_tla_verify_argv(
+                    shlex.split(bad_cmd, posix=True), root, root / "tla_tmp", spec_rel="formal/Toy.tla"
+                )
+                self.assertIsNone(prep_argv, bad_cmd)
+                self.assertIsNotNone(prep_err, bad_cmd)
+
+                direct_res = radar_runner._execute_formal_spec(spec, root, ["src/state.py"], 15)
+                self.assertEqual(direct_res["status"], "failed", bad_cmd)
+                self.assertNotIn("MY_SUPER_SECRET_TOKEN", json.dumps(direct_res), bad_cmd)
+                after_files = sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+                self.assertEqual(after_files, before_files, bad_cmd)
+
+    def test_tla_formal_execution_temp_isolation_and_live_tlc(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "formal").mkdir()
+            (root / "src").mkdir()
+            (root / "src" / "state.py").write_text("X = 1\n", encoding="utf-8")
+            (root / "formal" / "Toy.tla").write_text(
+                "---- MODULE Toy ----\n"
+                "VARIABLE x\n"
+                "Init == x = 0\n"
+                "Next == x' = x\n"
+                "Inv == x = 0\n"
+                "====\n",
+                encoding="utf-8",
+            )
+            (root / "formal" / "Toy.cfg").write_text("INIT Init\nNEXT Next\nINVARIANT Inv\n", encoding="utf-8")
+            jar = root / "lib" / "tla2tools.jar"
+            jar.parent.mkdir()
+            jar.write_bytes(b"jar")
+            manifest = {
+                "schema_version": 1,
+                "specs": [
+                    {
+                        "id": "toy-tlc",
+                        "engine": "tla",
+                        "spec_path": "formal/Toy.tla",
+                        "verify_command": "java tlc2.TLC -config formal/Toy.cfg formal/Toy.tla",
+                        "watched_sources": ["src/state.py"],
+                    },
+                    {
+                        "id": "toy-sc",
+                        "engine": "tla",
+                        "spec_path": "formal/Toy.tla",
+                        "verify_command": "python .agents/skills/statechart/scripts/statechart_runner.py formal/Toy.tla --config formal/Toy.cfg",
+                        "watched_sources": ["src/state.py"],
+                    },
+                ],
+            }
+            (root / "formal" / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+            seen_calls: list[list[str]] = []
+
+            def fake_run(argv, _repo_root, _timeout, **_kwargs):
+                seen_calls.append(list(argv))
+                return {"status": "passed", "returncode": 0, "command": list(argv), "stdout": "ok", "stderr": ""}
+
+            with mock.patch.dict(os.environ, {"TLA2TOOLS": str(jar), "JAVA": "java"}):
+                with mock.patch("harness_core.radar_runner._run_readonly_cmd", side_effect=fake_run):
+                    res = radar_runner.run_formal_verification(root, ["src/state.py"], False, 30)
+            self.assertEqual(res["status"], "passed")
+            tlc_cmd, sc_cmd = seen_calls
+            self.assertIn("-cp", tlc_cmd)
+            self.assertIn(str(jar), tlc_cmd)
+            self.assertIn("-metadir", tlc_cmd)
+            self.assertIn("-cleanup", tlc_cmd)
+            self.assertIn("--out", sc_cmd)
+
+            with mock.patch.dict(os.environ, {"TLA2TOOLS": ""}, clear=False):
+                unavail_res = radar_runner.run_formal_verification(
+                    root,
+                    ["src/state.py"],
+                    False,
+                    30,
+                )
+            self.assertEqual(unavail_res["status"], "failed")
+            self.assertEqual(unavail_res["specs"][0]["status"], "unavailable")
+
+            real_jar = os.environ.get("TLA2TOOLS", "").strip()
+            if not real_jar or not Path(real_jar).is_file() or shutil.which("java") is None:
+                return
+            manifest["specs"] = [manifest["specs"][0]]
+            (root / "formal" / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            live_res = radar_runner.run_formal_verification(root, ["src/state.py"], False, 60)
+            self.assertEqual(live_res["status"], "passed", live_res)
+            self.assertFalse((root / "states").exists())
+            self.assertFalse((root / "formal" / "states").exists())
+
+    def test_tla2tools_probe_states_and_secret_refusal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            jar = root / "tla2tools.jar"
+            jar.write_bytes(b"jar")
+            with mock.patch.dict(os.environ, {"TLA2TOOLS": str(root / ".env")}, clear=False):
+                with mock.patch.object(radar_runner, "_probe_java_runtime", return_value=(True, "21", "java", "java")):
+                    sec = radar_runner._probe_tla2tools_tool(root, 5)
+            self.assertEqual(sec["status"], "refused_secret")
+            self.assertFalse(sec["tla2tools_exists"])
+
+            with mock.patch.dict(os.environ, {"TLA2TOOLS": str(jar)}, clear=False):
+                with mock.patch.object(radar_runner, "_probe_java_runtime", return_value=(False, "", None, "java")):
+                    no_java = radar_runner._probe_tla2tools_tool(root, 5)
+            self.assertEqual(no_java["status"], "unavailable")
+            self.assertTrue(no_java["tla2tools_exists"])
+
+            with mock.patch.dict(os.environ, {"TLA2TOOLS": ""}, clear=False):
+                with mock.patch.object(radar_runner, "_probe_java_runtime", return_value=(True, "21", "java", "java")):
+                    no_jar = radar_runner._probe_tla2tools_tool(root, 5)
+            self.assertEqual(no_jar["status"], "unavailable")
+            self.assertFalse(no_jar["tla2tools_exists"])
+
+    def test_sync_global_config_doctor_json_and_zero_writes(self) -> None:
+        script = REPO_ROOT / ".agents" / "scripts" / "sync_global_config.py"
+        scripts_pyc_before = set((REPO_ROOT / ".agents" / "scripts").rglob("*.pyc"))
+        core_pyc_before = set((REPO_ROOT / "harness_core").rglob("*.pyc"))
+        clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
+        proc = subprocess.run(
+            [sys.executable, str(script), "--doctor", "--json"],
+            cwd=tempfile.gettempdir(),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload["status"], "ok")
+        for key in ("ast-grep", "noodle", "quint", "z3", "tla2tools"):
+            self.assertIn(key, payload["local_tools"])
+        self.assertIn("ready", payload["statechart"])
+        self.assertEqual(
+            set((REPO_ROOT / ".agents" / "scripts").rglob("*.pyc")),
+            scripts_pyc_before,
+        )
+        self.assertEqual(
+            set((REPO_ROOT / "harness_core").rglob("*.pyc")),
+            core_pyc_before,
+        )
 
 
 if __name__ == "__main__":

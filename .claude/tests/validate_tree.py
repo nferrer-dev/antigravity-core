@@ -111,6 +111,14 @@ EXPECTED_CLAUDE_SKILLS = (
     "make-interfaces-feel-better",
     "interaction-design",
     "ast-grep",
+    "blast-radius",
+    "hillclimb",
+    "interrogate",
+    "sharpen",
+    "reframe",
+    "typescript-best-practices",
+    "react-best-practices",
+    "cli-for-agents",
 )
 EXPECTED_CLAUDE_AGENTS = (
     "stage3-design-reviewer",

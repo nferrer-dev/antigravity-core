@@ -147,6 +147,14 @@ EXPECTED_CODEX_SKILLS = (
     "make-interfaces-feel-better",
     "interaction-design",
     "ast-grep",
+    "blast-radius",
+    "hillclimb",
+    "interrogate",
+    "sharpen",
+    "reframe",
+    "typescript-best-practices",
+    "react-best-practices",
+    "cli-for-agents",
 )
 INTERNAL_COMMITTEE_SKILLS = (
     "markdown-style-expert",

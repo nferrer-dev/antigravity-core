@@ -258,14 +258,38 @@ def run_statechart(
     return proc.returncode
 
 
+def _format_help() -> str:
+    """Return combined help text for statechart_runner and statechart.ts."""
+    return (
+        "Usage: statechart_runner.py [--doctor] [--self-test] [--tla2tools PATH] [--java PATH]\n"
+        "                            SPEC.tla [--config FILE] [--view FILE] [--out DIR]\n"
+        "       statechart_runner.py FILE.lean THEOREM [--view FILE] [--tactics] [--out DIR]\n\n"
+        "Wrapper options:\n"
+        "  -h, --help         Show this help message and exit.\n"
+        "  --doctor           Print JS, Java, TLA+, Lean, Quint, and Z3 toolchain JSON.\n"
+        "  --self-test        Run offline statechart.ts smoke tests.\n"
+        "  --tla2tools PATH   Override TLA2TOOLS jar path for TLA+ checks.\n"
+        "  --java PATH        Override java binary path for TLA+ checks.\n\n"
+        "Forwarded statechart.ts options:\n"
+        "  --config FILE      TLC config (TLA+ only). Default: SPEC.cfg beside SPEC.tla.\n"
+        "  --view FILE        View customization module (.ts/.js).\n"
+        "  --tactics          Include raw Lean tactic lines (Lean only).\n"
+        "  --out DIR          Output folder (must be new or empty)."
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for statechart_runner."""
     parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("-h", "--help", action="store_true", dest="show_help")
     parser.add_argument("--doctor", action="store_true")
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--tla2tools", default=None)
     parser.add_argument("--java", default=None)
     known, remaining = parser.parse_known_args(argv)
+    if known.show_help:
+        print(_format_help())
+        return 0
     if known.self_test:
         code, msgs = run_self_test()
         for msg in msgs:

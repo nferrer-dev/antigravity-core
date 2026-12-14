@@ -574,8 +574,182 @@ def prove_head_tail_truncation_preservation() -> dict[str, Any]:
     return {**z3_bounds, "live_cases_checked": live_cases}
 
 
+def _prove_tla_engine_and_probe_z3() -> dict[str, Any]:
+    engine_id = z3.Int("engine_id")
+    allowed_engine = z3.Or(engine_id == 0, engine_id == 1, engine_id == 2, engine_id == 3)
+    allow_entry = z3.Bool("allow_entry")
+    (
+        shell_meta,
+        shell_interp,
+        write_flag,
+        jvm_prop_or_log,
+        argfile_at_token,
+        unallowlisted_flag,
+        non_tla_pos,
+        secret_or_escape,
+    ) = z3.Bools(
+        "shell_meta shell_interp write_flag jvm_prop_or_log "
+        "argfile_at_token unallowlisted_flag non_tla_pos secret_or_escape"
+    )
+    tla_cmd_ok = z3.And(
+        engine_id == 3,
+        allow_entry,
+        z3.Not(shell_meta),
+        z3.Not(shell_interp),
+        z3.Not(write_flag),
+        z3.Not(jvm_prop_or_log),
+        z3.Not(argfile_at_token),
+        z3.Not(unallowlisted_flag),
+        z3.Not(non_tla_pos),
+        z3.Not(secret_or_escape),
+    )
+    java_ok, jar_exists, jar_secret = z3.Bools("java_ok jar_exists jar_secret")
+    tla_probe_avail = z3.And(java_ok, jar_exists, z3.Not(jar_secret))
+
+    unsat_checks = (
+        ("engine_outside_whitelist_rejected", (z3.Or(engine_id < 0, engine_id > 3), allowed_engine)),
+        (
+            "unsafe_tla_cmd_rejected",
+            (z3.Or(shell_meta, shell_interp, write_flag, secret_or_escape), tla_cmd_ok),
+        ),
+        ("unallowlisted_entrypoint_rejected", (z3.Not(allow_entry), tla_cmd_ok)),
+        ("jvm_prop_or_log_flag_rejected", (jvm_prop_or_log, tla_cmd_ok)),
+        ("argfile_at_token_rejected", (argfile_at_token, tla_cmd_ok)),
+        ("unallowlisted_flag_rejected", (unallowlisted_flag, tla_cmd_ok)),
+        ("non_tla_positional_rejected", (non_tla_pos, tla_cmd_ok)),
+        (
+            "tla_probe_requires_java_and_clean_jar",
+            (z3.Or(z3.Not(java_ok), z3.Not(jar_exists), jar_secret), tla_probe_avail),
+        ),
+    )
+    for label, conds in unsat_checks:
+        s = z3.Solver()
+        s.add(*conds)
+        _prove_unsat(s, f"tla_interop.{label}")
+
+    entry_is_statechart = z3.Bool("entry_is_statechart")
+    sat_witnesses = (
+        ("tla_engine_accepted", (engine_id == 3, allowed_engine, tla_cmd_ok)),
+        ("java_tlc_clean_accepted", (tla_cmd_ok, z3.Not(entry_is_statechart))),
+        ("python_statechart_clean_accepted", (tla_cmd_ok, entry_is_statechart)),
+        ("tla_probe_available", (tla_probe_avail,)),
+        ("tla_probe_secret_refused", (jar_secret, z3.Not(tla_probe_avail))),
+    )
+    for label, conds in sat_witnesses:
+        s = z3.Solver()
+        s.add(*conds)
+        _prove_sat(s, f"tla_interop.{label}")
+    return {"z3_laws": [name for name, _ in unsat_checks], "witnesses": [w for w, _ in sat_witnesses]}
+
+
+def _verify_live_tla_probe_secrets(root: Path) -> None:
+    """Verify JAVA and TLA2TOOLS secret/env-template probes fail closed."""
+    for bad_java in (root / ".env", root / ".env.example"):
+        with mock.patch.dict(os.environ, {"JAVA": str(bad_java)}, clear=False):
+            assert radar_runner._resolve_java_bin("java") == "java"
+    with (
+        mock.patch.dict(os.environ, {"TLA2TOOLS": str(root / ".env")}, clear=False),
+        mock.patch.object(radar_runner, "_probe_java_runtime", return_value=(True, "21", "java", "java")),
+    ):
+        refused = radar_runner._probe_tla2tools_tool(root, 5)
+    assert refused["status"] == "refused_secret"
+    assert refused["tla2tools_exists"] is False
+
+
+def _verify_live_tla_argv_and_probe(root: Path, jar: Path) -> None:
+    """Verify live TLA+ argv isolation and secret refusal with low branch complexity."""
+    with mock.patch.dict(os.environ, {"TLA2TOOLS": str(jar), "JAVA": "java"}):
+        java_argv, j_err = radar_runner._prepare_tla_verify_argv(
+            ["java", "tlc2.TLC", "-config", "formal/Model.cfg", "formal/Model.tla"],
+            root,
+            root / "tla_tmp",
+            spec_rel="formal/Model.tla",
+        )
+        sc_argv, s_err = radar_runner._prepare_tla_verify_argv(
+            ["python", "statechart_runner.py", "formal/Model.tla"], root, root / "tla_tmp"
+        )
+        for bad_argv in (
+            ["java", "-Djava.io.tmpdir=.", "tlc2.TLC", "formal/Model.tla"],
+            ["java", "@.env", "tlc2.TLC", "formal/Model.tla"],
+            ["node", "harness_core/statechart/statechart.ts", "formal/Model.tla"],
+        ):
+            bad_prep, bad_err = radar_runner._prepare_tla_verify_argv(bad_argv, root, root / "tla_tmp")
+            assert bad_prep is None, bad_argv
+            assert bad_err is not None, bad_argv
+    assert j_err is None
+    assert java_argv is not None
+    assert "-metadir" in java_argv
+    assert str(root / "tla_tmp" / "tlc_meta") in java_argv
+    assert f"-Djava.io.tmpdir={root / 'tla_tmp'}" in java_argv
+    assert str(jar) in java_argv
+    assert s_err is None
+    assert sc_argv is not None
+    assert "--out" in sc_argv
+    assert str(root / "tla_tmp" / "statechart_out") in sc_argv
+    _verify_live_tla_probe_secrets(root)
+
+
+def prove_tla_engine_and_tool_probe_safety() -> dict[str, Any]:
+    """Prove TLA+ formal engine admission, read-only isolation, and tla2tools probe guards."""
+    z3_report = _prove_tla_engine_and_probe_z3()
+    assert radar_runner.ALLOWED_FORMAL_ENGINES == frozenset({"quint", "z3", "lean", "tla"})
+    assert ".tla" in radar_runner.TEXT_CHECK_EXTS
+    assert ".tla" in radar_runner.CODE_EXTS
+    assert {"ast-grep", "noodle"}.issubset(set(radar_runner.LOCAL_PROBE_CLI_TOOLS))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        (root / "formal").mkdir()
+        jar = root / "tools" / "tla2tools.jar"
+        jar.parent.mkdir()
+        jar.write_bytes(b"jar")
+        good = {
+            "id": "tla-ok",
+            "engine": "tla",
+            "spec_path": "formal/Model.tla",
+            "verify_command": "java tlc2.TLC -config formal/Model.cfg formal/Model.tla",
+            "watched_sources": ["src/core.py"],
+        }
+        good_cmds = (
+            "java tlc2.TLC -config formal/Model.cfg formal/Model.tla",
+            "java -Xmx512m -XX:+UseParallelGC --class-path=tla2tools.jar tlc2.TLC -workers auto -config formal/Model.cfg formal/Model.tla",
+            "java tla2sany.SANY formal/Model.tla",
+            "python -B statechart_runner.py formal/Model.tla --config formal/Model.cfg",
+        )
+        for cmd in good_cmds:
+            assert radar_runner.validate_formal_manifest(
+                {"schema_version": 1, "specs": [{**good, "verify_command": cmd}]}, root
+            ) == [], cmd
+        bad_cmds = (
+            "java tlc2.TLC -metadir states formal/Model.tla",
+            "java -Djava.io.tmpdir=. tlc2.TLC -config formal/Model.cfg formal/Model.tla",
+            "java -DTLA-Library=../../secret tlc2.TLC -config formal/Model.cfg formal/Model.tla",
+            "java tlc2.TLC -simulate file=simtrace,num=1 -config formal/Model.cfg formal/Model.tla",
+            "java -Xlog:gc=info:file=leaked.log tlc2.TLC -config formal/Model.cfg formal/Model.tla",
+            "java -XX:+UnlockDiagnosticVMOptions -XX:+LogVMOutput -XX:LogFile=vm_leaked.log tlc2.TLC -config formal/Model.cfg formal/Model.tla",
+            "node harness_core/statechart/statechart.ts formal/Model.tla",
+            "java @.env tlc2.TLC -config formal/Model.cfg formal/Model.tla",
+            "java --class-path .env tlc2.TLC formal/Model.tla",
+            "java --class-path=.env tlc2.TLC formal/Model.tla",
+            "java -jar .env formal/Model.tla",
+            "python statechart_runner.py .env",
+            "python statechart_runner.py formal/Model.tla --out out",
+            "java -cp .env tlc2.TLC formal/Model.tla",
+        )
+        for bad_cmd in bad_cmds:
+            assert radar_runner.validate_formal_manifest(
+                {"schema_version": 1, "specs": [{**good, "verify_command": bad_cmd}]}, root
+            ), bad_cmd
+        _verify_live_tla_argv_and_probe(root, jar)
+    return {
+        **z3_report,
+        "allowed_engines": sorted(radar_runner.ALLOWED_FORMAL_ENGINES),
+        "b1_b2_live_vectors_checked": len(bad_cmds),
+    }
+
+
 def run_all_proofs() -> dict[str, Any]:
-    """Run all five radar_runner Z3 proofs and live cross-checks."""
+    """Run all six radar_runner Z3 proofs and live cross-checks."""
     return {
         "status": "PROVED",
         "secret_and_env_template_refusal": prove_secret_and_env_template_refusal(),
@@ -583,6 +757,7 @@ def run_all_proofs() -> dict[str, Any]:
         "readonly_env_and_python_argv": prove_readonly_env_and_python_argv(),
         "interpreter_probe_selection_determinism": prove_interpreter_probe_selection_determinism(),
         "head_tail_truncation_preservation": prove_head_tail_truncation_preservation(),
+        "tla_engine_and_tool_probe_safety": prove_tla_engine_and_tool_probe_safety(),
     }
 
 

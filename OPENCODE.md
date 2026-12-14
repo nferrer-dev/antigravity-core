@@ -96,6 +96,10 @@ Apply `plain-writing` for clear prose/deslopifying and `iso-24495` for reader-ou
 
 For large multi-module builds under a Single Upfront Contract, run `autonomous-factory` after Stage 3 approval to seal the contract in SQLite WAL and execute disjoint detached-worktree waves with automated 10-layer QC and monotonic model cascading.
 
+## Adopted Skills
+
+Adopted MIT skills in `.opencode/skills/`: `create-verification-skill`, `maintain-verification-skill`, `create-formal-verification-skill`, `maintain-formal-verification-skill`, `statechart`, `meditate`, `ruminate`, `benchmark-checklist`, `show-me-your-work`, `correct`, `no-prose`, `how`, `why`, `teach`, `make-interfaces-feel-better`, `interaction-design`, `ast-grep`, `blast-radius`, `hillclimb`, `interrogate`, `sharpen`, `reframe`, `typescript-best-practices`, `react-best-practices`, `cli-for-agents`.
+
 ## Rules (Always Loaded)
 
 The core invariants above are self-contained in this file; deep-dive reference modules live under `.opencode/rules/` (and `~/.config/opencode/rules/` globally):

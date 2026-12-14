@@ -13,7 +13,102 @@ import os
 import re
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
+
+_REDACTED = "[REDACTED]"
+_AUTH_SCHEME_WORD_PAT = (
+    r"(?:bearer|basic|token|api[_-]?key|apikey|digest|oauth|bot|ssws|splunk|sharedkey|negotiate|pat|hoba|mutual|vapid)"
+)
+_QUOTED_SCHEME_RE = re.compile(rf"^({_AUTH_SCHEME_WORD_PAT}[ \t]+)(.+)$", re.IGNORECASE)
+_ALREADY_REDACTED_RE = re.compile(
+    rf"^(?:{_AUTH_SCHEME_WORD_PAT}[ \t]+)?\[REDACTED(?::sha256:[0-9a-f]{{8}})?\]$",
+    re.IGNORECASE,
+)
+_PEM_BLOCK_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----"
+    r"(?:(?!-----END)[^\r\n]*\r?\n){0,128}[^\r\n]*?-----END [A-Z0-9 ]{0,32}PRIVATE KEY-----"
+)
+_PEM_HEADER_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----"
+    r"(?:[ \t]+[A-Za-z0-9+/=]{16,}"
+    r"|(?:[ \t]*\r?\n)+[ \t]*(?:(?:Proc-Type|DEK-Info):[^\r\n]*|[A-Za-z0-9+/=]{4,}(?=[ \t]*(?:\r?\n|$))))*"
+)
+_URL_USERINFO_RE = re.compile(
+    r"(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]{0,23}://)"
+    r"(?:[^\s/'\"<>?#,\[\]:@]+:[^\s/'\"<>?#,\[\]]*|:[^\s/'\"<>?#,\[\]]+)@"
+)
+_KEY_BOUNDARY = r"(?<![A-Za-z0-9_.-])"
+_SECRET_CORE_SUFFIX = r"(?:api[_-]?key|apikey|token|secret|password|passwd|pwd|auth|key|sig|signature|credential)"
+_SECRET_KEY_STEM = (
+    rf"(?:(?:[A-Za-z0-9_.-]{{0,40}}[_.-])?(?:{_SECRET_CORE_SUFFIX}|authorization)"
+    r"|[A-Za-z0-9_.-]{0,40}(?:api[_-]?key|apikey|token|secret|password|passwd))"
+)
+_SECRET_COLON_STEM = (
+    rf"(?:(?:[A-Za-z0-9_.-]{{0,40}}[_.-])?{_SECRET_CORE_SUFFIX}"
+    r"|[A-Za-z0-9_.-]{0,40}(?:api[_-]?key|apikey|token|secret|password|passwd))"
+)
+_VAL_QUOTES = r"\"([^\"\r\n]+)\"|'([^'\r\n]+)'|\\\"([^\"\r\n]+)\\\"|\\'([^'\r\n]+)\\'"
+_UNQUOTED_SCHEME = rf"({_AUTH_SCHEME_WORD_PAT}[ \t]+)?"
+_UNQUOTED_VAL_BODY = r"(?:(?!\\[\"'])[^\s'\"&;,)<>}])+"
+_UNQUOTED_QUERY_BODY = r"(?:(?!\\[\"'])[^\s'\"&;#,)<>}])+"
+_KV_VAL_PAT = rf"(?:{_VAL_QUOTES}|{_UNQUOTED_SCHEME}({_UNQUOTED_VAL_BODY}))"
+_QUERY_VAL_PAT = rf"(?:{_VAL_QUOTES}|{_UNQUOTED_SCHEME}({_UNQUOTED_QUERY_BODY}))"
+_CLI_VAL_PAT = rf"(?:{_VAL_QUOTES}|{_UNQUOTED_SCHEME}(?!-)({_UNQUOTED_VAL_BODY}))"
+_QUERY_SECRET_RE = re.compile(
+    rf"(?i)([?&](?:\\?[\"']|--?)?(?:{_SECRET_KEY_STEM})(?:\\?[\"'])?[ \t]*(?<![!<>])=(?!=)[ \t]*)"
+    + _QUERY_VAL_PAT
+)
+_AUTH_HEADER_RE = re.compile(
+    rf"(?i){_KEY_BOUNDARY}"
+    r"((?:\\?[\"'])?(?:proxy-)?authorization(?:\\?[\"'])?[ \t]*:[ \t]*)"
+    + _KV_VAL_PAT
+)
+_BEARER_RE = re.compile(
+    r"\b([Bb][Ee][Aa][Rr][Ee][Rr])([ \t]+)"
+    r"(?=(?:[A-Za-z0-9._~+/=-]{16,}(?![A-Za-z0-9._~+/=-])|[A-Za-z]*[0-9._~+/=-]|[A-Za-z][a-z]*[A-Z]))"
+    r"([A-Za-z0-9._~+/=-]{6,})"
+)
+_BASIC_RE = re.compile(
+    r"\b([Bb][Aa][Ss][Ii][Cc])([ \t]+)"
+    r"(?=(?:[A-Za-z]*[0-9+/=]|(?=[A-Za-z]{8,}(?![A-Za-z0-9+/=]))(?=[A-Za-z]*[a-z])[A-Za-z]+[A-Z]"
+    r"|[A-Z]{12,}(?![A-Za-z0-9+/=])))"
+    r"([A-Za-z0-9+/][A-Za-z0-9+/=]{3,})"
+)
+_GITHUB_TOKEN_RE = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})\b")
+_AWS_KEY_RE = re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")
+_SK_KEY_RE = re.compile(
+    r"\bsk-(?:(?:ant|proj|svcacct|live|admin|test|org)-[A-Za-z0-9_-]{12,}|[A-Za-z0-9_-]{20,})\b"
+)
+_SLACK_TOKEN_RE = re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")
+_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b")
+_OTHER_VENDOR_TOKEN_RE = re.compile(
+    r"\b(?:AIzaSy[A-Za-z0-9_-]{33}|GOCSPX-[A-Za-z0-9_-]{20,}|(?:sk|rk)_live_[0-9A-Za-z]{20,}"
+    r"|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36}|pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{40,}"
+    r"|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}|tvly-[A-Za-z0-9_-]{20,}|fc-[a-f0-9]{32})\b"
+)
+_KV_EQ_RE = re.compile(
+    rf"(?i)(?<![A-Za-z0-9_.?&-])"
+    rf"((?:\\?[\"']|--?)?(?:{_SECRET_KEY_STEM})(?:\\?[\"'])?[ \t]*(?<![!<>])=(?!=)[ \t]*)"
+    + _KV_VAL_PAT
+)
+_KV_COLON_RE = re.compile(
+    rf"(?i){_KEY_BOUNDARY}"
+    rf"((?:\\?[\"']|--?)?(?:{_SECRET_COLON_STEM})(?:\\?[\"'])?[ \t]*:(?!//)[ \t]*)"
+    + _KV_VAL_PAT
+)
+_CLI_FLAG_RE = re.compile(rf"(?i)((?:^|[\s;|&(])--?(?:{_SECRET_KEY_STEM})[ \t]+)" + _CLI_VAL_PAT)
+_CLI_USER_PASS_RE = re.compile(
+    r"(?i)((?:^|[\s;|&(])(?:-u|--user)[ \t]+)"
+    r"(?:\"([^\"\r\n:]+:[^\"\r\n]+)\"|'([^'\r\n:]+:[^'\r\n]+)'"
+    r"|\\\"([^\"\r\n:]+:[^\"\r\n]+)\\\"|\\'([^'\r\n:]+:[^'\r\n]+)\\'"
+    r"|()(?!\\[\"'])([^\s'\"&;,:<>)}]+:[^\s'\"&;,<>)}]+))"
+)
+_WIN_HOME_RE = re.compile(
+    r"(?i)(?:(?:\\\\\?\\|//\?/|\\\\\.\\|//\./)?[A-Za-z]:|[\\/]{2}[^\\/\s]+[\\/][A-Za-z]\$|/mnt/[A-Za-z])"
+    r"[\\/]+Users[\\/]+([^\\/\s'\"<>|;,)\]]+)([\\/]+)?"
+)
+_POSIX_HOME_RE = re.compile(r"(?<![A-Za-z0-9._-])/(?:[Uu][Ss][Ee][Rr][Ss]|home)/+([^/\s'\"<>|;,)\]:]+)(/+)?")
 
 _CHAIN_LINE_RE = re.compile(r"^(.*)\s\[chain:([0-9a-fA-F]{8})\]$")
 _FENCED_BLOCK_RE = re.compile(r"```[\s\S]*?```")
@@ -99,10 +194,105 @@ def _last_chain_and_tail(telemetry_path: Path) -> tuple[str, str]:
     return prev_chain, last_line
 
 
-def _normalized_excerpt(raw_text: str) -> str:
-    """Collapse whitespace and trim excerpt to 180 chars without pipes breaking Markdown."""
-    flat = " ".join((raw_text or "").replace("|", "/").split())
-    return flat[:180]
+def _peel_unbalanced_brackets(val: str) -> tuple[str, str]:
+    """Strip unmatched trailing closing brackets from an unquoted match value."""
+    idx = len(val)
+    opens = val.count("[")
+    closes = val.count("]")
+    while idx > 0 and val[idx - 1] == "]" and opens < closes:
+        idx -= 1
+        closes -= 1
+    return val[:idx], val[idx:]
+
+
+def _redact_quoted_kv(prefix: str, match: re.Match[str]) -> str | None:
+    """Redact a quoted KV/auth value (groups 2..5), preserving any leading auth scheme."""
+    for idx, delim in ((2, '"'), (3, "'"), (4, r'\"'), (5, r"\'")):
+        qval = match.group(idx)
+        if qval is None:
+            continue
+        if _ALREADY_REDACTED_RE.fullmatch(qval):
+            return match.group(0)
+        m_sch = _QUOTED_SCHEME_RE.match(qval)
+        inner = f"{m_sch.group(1)}{_REDACTED}" if m_sch else _REDACTED
+        return f"{prefix}{delim}{inner}{delim}"
+    return None
+
+
+def _redact_kv_match(match: re.Match[str]) -> str:
+    """Redact quoted or unquoted values matched by Query, Auth header, key=val, key:val, or CLI rules."""
+    prefix = match.group(1)
+    quoted = _redact_quoted_kv(prefix, match)
+    if quoted is not None:
+        return quoted
+    scheme = match.group(6) or ""
+    core, suffix = _peel_unbalanced_brackets(match.group(7))
+    if _ALREADY_REDACTED_RE.fullmatch(core):
+        return match.group(0)
+    return f"{prefix}{scheme}{_REDACTED}{suffix}"
+
+
+def _redact_scheme_match(match: re.Match[str]) -> str:
+    """Preserve Bearer/Basic scheme prefix and redact matched credential token."""
+    return f"{match.group(1)}{match.group(2)}{_REDACTED}"
+
+
+def _redact_home_match(match: re.Match[str]) -> str:
+    """Replace local user home directory prefix with platform-neutral <USER_HOME> marker."""
+    return "<USER_HOME>/" if match.group(2) else "<USER_HOME>"
+
+
+_RedactRepl = str | Callable[[re.Match[str]], str]
+_REDACT_RULES: tuple[tuple[re.Pattern[str], _RedactRepl], ...] = (
+    (_PEM_BLOCK_RE, _REDACTED),
+    (_PEM_HEADER_RE, _REDACTED),
+    (_URL_USERINFO_RE, rf"\1{_REDACTED}@"),
+    (_QUERY_SECRET_RE, _redact_kv_match),
+    (_AUTH_HEADER_RE, _redact_kv_match),
+    (_BEARER_RE, _redact_scheme_match),
+    (_BASIC_RE, _redact_scheme_match),
+    (_GITHUB_TOKEN_RE, _REDACTED),
+    (_AWS_KEY_RE, _REDACTED),
+    (_SK_KEY_RE, _REDACTED),
+    (_SLACK_TOKEN_RE, _REDACTED),
+    (_JWT_RE, _REDACTED),
+    (_OTHER_VENDOR_TOKEN_RE, _REDACTED),
+    (_KV_EQ_RE, _redact_kv_match),
+    (_KV_COLON_RE, _redact_kv_match),
+    (_CLI_FLAG_RE, _redact_kv_match),
+    (_CLI_USER_PASS_RE, _redact_kv_match),
+    (_WIN_HOME_RE, _redact_home_match),
+    (_POSIX_HOME_RE, _redact_home_match),
+)
+
+
+def redact_telemetry_text(text: str) -> str:
+    """Scrub secrets, URL credentials/query tokens, and user home paths from telemetry text."""
+    if not text:
+        return ""
+    out = text
+    for pat, repl in _REDACT_RULES:
+        if pat is _URL_USERINFO_RE and ("://" not in out or "@" not in out):
+            continue
+        out = pat.sub(repl, out)
+    return out
+
+
+def _collapse_and_trim(text: str, limit: int) -> str:
+    """Collapse pipes/whitespace and slice an already-redacted string to limit."""
+    flat = " ".join((text or "").replace("|", "/").split())
+    return flat[:limit]
+
+
+def _scrub_and_collapse(raw_text: str, limit: int) -> str:
+    """Redact secrets/home paths first, then collapse pipes/whitespace and slice to limit."""
+    return _collapse_and_trim(redact_telemetry_text(raw_text or ""), limit)
+
+
+def _sanitize_meta_field(raw_val: str, default: str, limit: int = 160) -> str:
+    """Scrub metadata field (source/conv_id) and collapse pipes/whitespace safely."""
+    trimmed = _scrub_and_collapse(raw_val, limit)
+    return trimmed if trimmed else default
 
 
 def _already_recorded(last_line: str, conv_id: str, tags_csv: str, excerpt: str) -> bool:
@@ -126,9 +316,12 @@ def append_telemetry_record(
     deduplicate: bool = True,
 ) -> bool:
     """Append SHA-256 hash-chained causal trace under OS file lock; return True if appended."""
-    tags = extract_critical_tags(raw_text)
+    clean_text = redact_telemetry_text(raw_text or "")
+    tags = extract_critical_tags(clean_text)
     if not tags:
         return False
+    clean_conv_id = _sanitize_meta_field(conv_id, "unknown")
+    clean_source = _sanitize_meta_field(source, "Hook")
     telemetry_path = Path(telemetry_path)
     telemetry_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = telemetry_path.with_name(telemetry_path.name + ".lock")
@@ -138,11 +331,11 @@ def append_telemetry_record(
         try:
             prev_chain, last_line = _last_chain_and_tail(telemetry_path)
             tags_csv = ",".join(tags)
-            excerpt = _normalized_excerpt(raw_text)
-            if deduplicate and _already_recorded(last_line, conv_id, tags_csv, excerpt):
+            excerpt = _collapse_and_trim(clean_text, 180)
+            if deduplicate and _already_recorded(last_line, clean_conv_id, tags_csv, excerpt):
                 return False
             ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            body = f"- [{ts}] | {source} | {conv_id} | {tags_csv} | {excerpt}"
+            body = f"- [{ts}] | {clean_source} | {clean_conv_id} | {tags_csv} | {excerpt}"
             chain = hashlib.sha256(f"{prev_chain}|{body}".encode("utf-8")).hexdigest()[:8]
             line = f"{body} [chain:{chain}]\n"
             with open(telemetry_path, "a", encoding="utf-8", newline="\n") as fh:
@@ -150,7 +343,7 @@ def append_telemetry_record(
                 fh.flush()
                 os.fsync(fh.fileno())
             if events_jsonl is not None:
-                _append_jsonl_event(events_jsonl, ts, source, conv_id, tags, prev_chain, chain, excerpt)
+                _append_jsonl_event(events_jsonl, ts, clean_source, clean_conv_id, tags, prev_chain, chain, excerpt)
             return True
         finally:
             _release_file_lock(fd)
@@ -313,11 +506,13 @@ def _record_stop_payload(payload: dict, harness: str) -> None:
         or payload.get("thread_id")
         or "unknown"
     )
+    raw_source = payload.get("hook_event_name") or payload.get("terminationReason") or "Stop"
+    source = str(raw_source).strip() or "Stop"
     append_telemetry_record(
         tel_path,
         msg_text,
         conv_id=conv_id,
-        source=str(payload.get("hook_event_name") or payload.get("terminationReason") or "Stop"),
+        source=source,
         events_jsonl=tel_path.with_name("telemetry_events.jsonl"),
     )
 

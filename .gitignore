@@ -1,7 +1,11 @@
 .env
 .agents/sidecars/**/node_modules/
 __pycache__/
+.ruff_cache/
 
 scratch/
 scratch_tdd/
 scratch_rag/
+.claude/settings.local.json
+**/agentic_telemetry.md.lock
+**/telemetry_events.jsonl

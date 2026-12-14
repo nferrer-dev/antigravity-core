@@ -11,6 +11,7 @@ Converts open-ended, multi-module projects into deterministic, unattended execut
 
 - **State, Profiler & Control Plane**: Uses `scripts/factory_state.py` (single-writer SQLite WAL ledger + `baselines` table in `scratch/`), pure-stdlib `scripts/repo_profiler.py` (`--repo-root`, `--out`, `--json`, `parse-metrics`), and `scripts/factory_control_plane.py` (`--snapshot` offline static HTML status export).
 - **Detail Playbooks**: Load [references/master-sop-and-decision-policy.md](./references/master-sop-and-decision-policy.md) for the batched interview and contract rules, and [references/qc-pipeline-and-routing.md](./references/qc-pipeline-and-routing.md) for the 10-layer QC funnel and model cascade.
+- **Decision Audit Trail**: Pair SQLite WAL state and causal telemetry with `show-me-your-work` (`scripts/log.py`) when a reviewable append-only TSV decision trail is helpful.
 
 ## Phase 1: Batched Upfront Discovery
 

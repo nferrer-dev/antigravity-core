@@ -183,3 +183,35 @@ enabled = false
 [[skills.config]]
 path = ".agents/skills/ast-grep/SKILL.md"
 enabled = false
+
+[[skills.config]]
+path = ".agents/skills/blast-radius/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/hillclimb/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/interrogate/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/sharpen/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/reframe/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/typescript-best-practices/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/react-best-practices/SKILL.md"
+enabled = false
+
+[[skills.config]]
+path = ".agents/skills/cli-for-agents/SKILL.md"
+enabled = false

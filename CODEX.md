@@ -1,6 +1,6 @@
 # Antigravity Core — OpenAI Codex Constitution
 
-This repository is the Antigravity Core SOP: a standard operating procedure for disciplined agentic engineering across three autonomous harnesses. The `CODEX.md` constitution and `.codex/` directory serve OpenAI Codex (`codex-cli` and the Codex Desktop App). Because OpenAI Codex loads `AGENTS.md` / `CODEX.md` into the session context on every turn while keeping `.codex/rules/*.md` as on-demand reference modules, this document contains all mandatory Stage 0-5 operational invariants directly inline.
+This repository is the Antigravity Core SOP: a standard operating procedure for disciplined agentic engineering across four autonomous harnesses. The `CODEX.md` constitution and `.codex/` directory serve OpenAI Codex (`codex-cli` and the Codex Desktop App). Because OpenAI Codex loads `AGENTS.md` / `CODEX.md` into the session context on every turn while keeping `.codex/rules/*.md` as on-demand reference modules, this document contains all mandatory Stage 0-5 operational invariants directly inline.
 
 ## Isolation Rule
 
@@ -95,6 +95,10 @@ Apply `plain-writing` for clear prose/deslopifying and `iso-24495` for reader-ou
 ## Autonomous Factory Execution
 
 For large multi-module builds under a Single Upfront Contract, run `autonomous-factory` after Stage 3 approval to seal the contract in SQLite WAL and execute disjoint detached-worktree waves with automated 10-layer QC and monotonic model cascading.
+
+## Adopted Skills
+
+Adopted MIT skills in `.codex/skills/`: `create-verification-skill`, `maintain-verification-skill`, `create-formal-verification-skill`, `maintain-formal-verification-skill`, `statechart`, `meditate`, `ruminate`, `benchmark-checklist`, `show-me-your-work`, `correct`, `no-prose`, `how`, `why`, `teach`, `make-interfaces-feel-better`, `interaction-design`, `ast-grep`, `blast-radius`, `hillclimb`, `interrogate`, `sharpen`, `reframe`, `typescript-best-practices`, `react-best-practices`, `cli-for-agents`.
 
 ## Rules (Always Loaded)
 

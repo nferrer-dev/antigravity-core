@@ -26,8 +26,8 @@ In Google Antigravity, plugin components (`rules/AGENTS.md`, `skills/*/SKILL.md`
 `agents/*.md`, `hooks.json`, `mcp_config.json`) are **auto-discovered by
 directory convention** relative to the plugin root. Both
 [`validate_tree.py`](../../.agents/tests/validate_tree.py) (`check_inv2_json_and_paths`,
-lines `245` to `247`, delegating to [`validate_core.py`](../../harness_core/validate_core.py)
-`ALLOWED_PLUGIN_FIELDS` lines `50` to `59` and `check_plugin_manifest` lines `1368` to `1385`) and
+lines `270` to `272`, delegating to [`validate_core.py`](../../harness_core/validate_core.py)
+`ALLOWED_PLUGIN_FIELDS` lines `50` to `59` and `check_plugin_manifest` lines `1377` to `1394`) and
 [`package_plugin.py`](../../.agents/scripts/package_plugin.py) (lines `22` to `31`)
 enforce the exact **8-key `ALLOWED_PLUGIN_FIELDS` whitelist**:
 
@@ -46,7 +46,7 @@ enforce the exact **8-key `ALLOWED_PLUGIN_FIELDS` whitelist**:
   "name": "antigravity-core",
   "displayName": "Antigravity Core Harness-Nexus",
   "version": "1.0.0",
-  "description": "Distributable 2026 Agentic Harness plugin bundling rules, 40 skills, hooks, and MCP configurations.",
+  "description": "Distributable 2026 Agentic Harness plugin bundling rules, 48 skills, hooks, and MCP configurations.",
   "disabled": true,
   "suggestedPrompts": [
     "Run Stage 0 comprehension on this repository",

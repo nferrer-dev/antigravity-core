@@ -26,8 +26,8 @@ Google Antigravity enforces a strict per-file limit of **`24,000` bytes** on
 > [`validate_tree.py`](../../.agents/tests/validate_tree.py) (`AGENTS_MD_MAX_BYTES = 18000`)
 > and [`package_plugin.py`](../../.agents/scripts/package_plugin.py) fail closed
 > if [`.agents/AGENTS.md`](../../.agents/AGENTS.md) exceeds **`18,000` bytes**
-> (currently `17,409` bytes / `150` lines), preserving a concrete safety
-> margin (`591` bytes below the `INV-4` cap and `6,591` bytes below the
+> (currently `17,425` bytes / `150` lines), preserving a concrete safety
+> margin (`575` bytes below the `INV-4` cap and `6,575` bytes below the
 > `24,000`-byte platform truncation cliff).
 
 ### 1.2 Instruction Density Decay (`IFScale`) & Serial-Position Middle-Dip
@@ -117,7 +117,7 @@ description: Enforce Generative UI HTML widget and Mermaid diagram structural ru
 
 ### 3.2 Modular `.claude/rules/*.md` Decomposition (Claude Code)
 
-In Claude Code, [`CLAUDE.md`](../../CLAUDE.md) (`72` lines / `9,331` bytes) acts as a
+In Claude Code, [`CLAUDE.md`](../../CLAUDE.md) (`76` lines / `9,856` bytes) acts as a
 high-signal routing table while domain-specific rules are decomposed into 7
 focused modules under [`.claude/rules/`](../../.claude/rules/):
 
@@ -129,7 +129,7 @@ focused modules under [`.claude/rules/`](../../.claude/rules/):
 - [`tdd.md`](../../.claude/rules/tdd.md)
 - [`telemetry.md`](../../.claude/rules/telemetry.md)
 
-Each file stays between `2.9 KB` (`telemetry.md`) and `9.5 KB`
+Each file stays between `2.9 KB` (`telemetry.md`) and `9.6 KB`
 (`pipeline.md`), eliminating serial-position middle-dip and allowing path-scoped
 loading via `paths:` frontmatter globs when applicable.
 
@@ -148,10 +148,10 @@ or `WebFetch`, or OpenCode attempting to call `view_file`, `Read`, or
   in `.agents/tests/validate_tree.py` scans `.agents/` to forbid foreign
   tokens (`CLAUDE.md`, `.claude/`, `SubagentStop`),
   [`.claude/tests/validate_tree.py`](../../.claude/tests/validate_tree.py) scans
-  `CLAUDE.md` and `.claude/` to forbid Antigravity/Codex tokens
-  (`invoke_subagent`, `define_subagent`, `manage_subagents`, `view_file`,
-  `replace_file_content`, `write_to_file`, `run_command`, `grep_search`,
-  `find_by_name`, `.agents/`, `.codex/`),
+  `CLAUDE.md` and `.claude/` to forbid Antigravity/Codex/OpenCode tokens
+  (`grep_search`, `view_file`, `invoke_subagent`, `define_subagent`,
+  `manage_subagents`, `manage_task`, `moma_search`, `.agents/`, `.codex/`,
+  `.opencode/`, `OPENCODE.md`),
   [`.codex/tests/validate_tree.py`](../../.codex/tests/validate_tree.py) scans
   `CODEX.md` and `.codex/` to forbid Antigravity and Claude-only tokens
   (`Task tool`, `Bash tool`, `Read tool`, `Write tool`, `ToolSearch`, `WebFetch`,
@@ -192,5 +192,5 @@ or `WebFetch`, or OpenCode attempting to call `view_file`, `Read`, or
 
 ### OpenAI Codex (`CODEX.md`) & OpenCode (`OPENCODE.md`) Constitutions
 
-- **OpenAI Codex (`CODEX.md`, `.codex/rules/*.md`, & `~/.codex/AGENTS.md`)**: Because Google Antigravity automatically discovers any root `AGENTS.md` file in a repository, `antigravity-core` places the OpenAI Codex constitution at root [`CODEX.md`](../../CODEX.md) (`15,250` bytes / `109` lines, cap `<= 18,000` bytes) and configures `project_doc_fallback_filenames = ["CODEX.md"]` and `project_doc_max_bytes = 65536` at the root table level of [`.codex/config.toml`](../../.codex/config.toml) (before any `[section]` header). Since OpenAI Codex does not auto-inject `.codex/rules/*.md` on every turn, `CODEX.md` is authored as a self-contained constitution synced byte-for-byte to `~/.codex/AGENTS.md`, paired with 7 reference modules under `.codex/rules/*.md`.
-- **OpenCode (`OPENCODE.md`, `.opencode/rules/*.md`, & `~/.config/opencode/AGENTS.md`)**: Similarly, OpenCode's constitution lives at root [`OPENCODE.md`](../../OPENCODE.md) (`15,393` bytes / `109` lines, cap `<= 18,000` bytes, zero leading YAML frontmatter) rather than a repo-root `AGENTS.md`, and is synced to `~/.config/opencode/AGENTS.md` alongside 7 on-demand reference modules under [`.opencode/rules/`](../../.opencode/rules/).
+- **OpenAI Codex (`CODEX.md`, `.codex/rules/*.md`, & `~/.codex/AGENTS.md`)**: Because Google Antigravity automatically discovers any root `AGENTS.md` file in a repository, `antigravity-core` places the OpenAI Codex constitution at root [`CODEX.md`](../../CODEX.md) (`15,773` bytes / `113` lines, cap `<= 18,000` bytes) and configures `project_doc_fallback_filenames = ["CODEX.md"]` and `project_doc_max_bytes = 65536` at the root table level of [`.codex/config.toml`](../../.codex/config.toml) (before any `[section]` header). Since OpenAI Codex does not auto-inject `.codex/rules/*.md` on every turn, `CODEX.md` is authored as a self-contained constitution synced byte-for-byte to `~/.codex/AGENTS.md`, paired with 7 reference modules under `.codex/rules/*.md`.
+- **OpenCode (`OPENCODE.md`, `.opencode/rules/*.md`, & `~/.config/opencode/AGENTS.md`)**: Similarly, OpenCode's constitution lives at root [`OPENCODE.md`](../../OPENCODE.md) (`15,920` bytes / `113` lines, cap `<= 18,000` bytes, zero leading YAML frontmatter) rather than a repo-root `AGENTS.md`, and is synced to `~/.config/opencode/AGENTS.md` alongside 7 on-demand reference modules under [`.opencode/rules/`](../../.opencode/rules/).

@@ -46,8 +46,8 @@ three-part formula:
 
 ### 2.2 Separating User Slash Workflows from Internal Subagent Rubrics
 
-Out of the 40 skills mirrored across all 4 harnesses in `antigravity-core`,
-the **31 interactive, authoring, and utility skills** are `comprehend-problem`,
+Out of the 48 skills mirrored across all 4 harnesses in `antigravity-core`,
+the **39 interactive, authoring, and utility skills** are `comprehend-problem`,
 `brainstorm-solutions`, `technical-debate`, `debate`, `design-validate`,
 `iterative-implement`, `coherence-bake`, `coherence-loop`, `autonomous-factory`,
 `skill-creator`, `plain-writing`, `iso-24495`, `harness-scaffold`,
@@ -55,8 +55,9 @@ the **31 interactive, authoring, and utility skills** are `comprehend-problem`,
 `maintain-verification-skill`, `create-formal-verification-skill`,
 `maintain-formal-verification-skill`, `statechart`, `meditate`, `ruminate`,
 `benchmark-checklist`, `show-me-your-work`, `correct`, `no-prose`, `how`,
-`why`, `teach`, `make-interfaces-feel-better`, `interaction-design`, and
-`ast-grep`,
+`why`, `teach`, `make-interfaces-feel-better`, `interaction-design`,
+`ast-grep`, `blast-radius`, `hillclimb`, `interrogate`, `sharpen`, `reframe`,
+`typescript-best-practices`, `react-best-practices`, and `cli-for-agents`,
 while **9 are internal specialist rubrics**
 (`style-python`, `style-cpp`, `style-go`, `style-java`, `style-js`,
 `style-rust`, `markdown-style-expert`, `security-auditor`, `skill-evolve`).
@@ -68,7 +69,7 @@ while keeping them 100% discoverable in the agent's skill catalog:
   [`validate_core.py`](../../harness_core/validate_core.py)).
 - **Claude Code (`.claude/skills/*/SKILL.md`, `v2.1.340+`)**: Validates `{name, description}` plus the Agent Skills `metadata:` block and optional standard fields (`allow_optional=True` in [`validate_core.py`](../../harness_core/validate_core.py), `_validate_skill_fm_fields`), enforces the Claude Code `v2.1.340` **64 KB (`65,536`-byte) YAML frontmatter cap** across skills and custom agents (`FRONTMATTER_MAX_BYTES = 65536` in `validate_core.py` and [`skill_creator_gate.py`](../../.agents/skills/skill-creator/scripts/skill_creator_gate.py)), and gates MCP-served `<server>:<skill>` (`server:skill`) commands via `Skill(mcp__server__*)`.
 - **OpenAI Codex (`.codex/skills/*/SKILL.md` + `agents/openai.yaml`)**: Validates `{name, description}` plus Agent Skills `metadata:` and optional fields (`allow_optional=True`), while setting `policy.allow_implicit_invocation: false` inside `agents/openai.yaml` so internal committee rubrics are not triggered implicitly on user prompts.
-- **OpenCode (`.opencode/skills/*/SKILL.md`)**: Mirrors all 40 skills cleanly
+- **OpenCode (`.opencode/skills/*/SKILL.md`)**: Mirrors all 48 skills cleanly
   in OpenCode-native vocabulary (`allow_optional=True` in
   [`validate_core.py`](../../harness_core/validate_core.py)), synchronized into
   `~/.config/opencode/skills/`.
@@ -211,5 +212,5 @@ five deterministic quarantine invariants (`RB-6`):
 
 ### OpenAI Codex & OpenCode Skills (`.codex/skills/` & `.opencode/skills/`)
 
-- **OpenAI Codex**: Discovers all 40 skills (including `reverse-engineer-anything` and 17 adopted MIT skills) under `.codex/skills/<name>/SKILL.md` (linked into `~/.codex/skills/<name>` via NTFS directory junctions while preserving `~/.codex/skills/.system`). All 9 `INTERNAL_COMMITTEE_SKILLS` include `agents/openai.yaml` with `policy.allow_implicit_invocation: false` so internal committee rubrics never trigger implicitly on user prompts, and [`.codex/config.toml`](../../.codex/config.toml) declares 40 explicit `[[skills.config]]` blocks (`enabled = false`) suppressing duplicate discovery of `.agents/skills/*` inside `antigravity-core`.
-- **OpenCode**: Discovers all 40 skills under [`.opencode/skills/`](../../.opencode/skills/) (linked into `~/.config/opencode/skills/<name>` via `sync_global_config.py`), sharing the byte-identical 13-line `scripts/` shims, `secret_scan.py`, and `contract_schema.json` while isolating OpenCode tool vocabulary (`INV-8`).
+- **OpenAI Codex**: Discovers all 48 skills (including `reverse-engineer-anything` and 25 adopted MIT skills) under `.codex/skills/<name>/SKILL.md` (linked into `~/.codex/skills/<name>` via NTFS directory junctions while preserving `~/.codex/skills/.system`). All 9 `INTERNAL_COMMITTEE_SKILLS` include `agents/openai.yaml` with `policy.allow_implicit_invocation: false` so internal committee rubrics never trigger implicitly on user prompts, and [`.codex/config.toml`](../../.codex/config.toml) declares 48 explicit `[[skills.config]]` blocks (`enabled = false`) suppressing duplicate discovery of `.agents/skills/*` inside `antigravity-core`.
+- **OpenCode**: Discovers all 48 skills under [`.opencode/skills/`](../../.opencode/skills/) (linked into `~/.config/opencode/skills/<name>` via `sync_global_config.py`), sharing the byte-identical 13-line `scripts/` shims, `secret_scan.py`, and `contract_schema.json` while isolating OpenCode tool vocabulary (`INV-8`).

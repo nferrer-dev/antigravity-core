@@ -1,4 +1,4 @@
-"""Tests for the 17 adopted MIT-licensed skills, runtime helpers, and 4-tree parity."""
+"""Tests for the 25 adopted MIT-licensed skills, runtime helpers, and 4-tree parity."""
 
 from __future__ import annotations
 
@@ -33,7 +33,20 @@ ADOPTED_SKILLS = (
     "make-interfaces-feel-better",
     "interaction-design",
     "ast-grep",
+    "blast-radius",
+    "hillclimb",
+    "interrogate",
+    "sharpen",
+    "reframe",
+    "typescript-best-practices",
+    "react-best-practices",
+    "cli-for-agents",
 )
+SKILL_COPYRIGHTS = {
+    "cli-for-agents": ("Copyright (c) 2026 Cursor",),
+    "react-best-practices": ("Copyright (c) 2026 Lauren Tan", "Vercel"),
+}
+DEFAULT_SKILL_COPYRIGHTS = ("Copyright (c) 2026 Lauren Tan",)
 EXCLUDED_SKILLS = ("frontend-design", "benny", "comment-sicko", "no-comments")
 SHIM_RELPATHS = (
     "skills/meditate/scripts/snapshot.py",
@@ -60,6 +73,55 @@ EXPECTED_REFS = (
     "interaction-design/references/microinteraction-patterns.md",
     "interaction-design/references/scroll-animations.md",
     "ast-grep/references/rule_reference.md",
+    "typescript-best-practices/references/patterns.md",
+    "react-best-practices/references/_sections.md",
+    "react-best-practices/references/advanced-event-handler-refs.md",
+    "react-best-practices/references/advanced-init-once.md",
+    "react-best-practices/references/advanced-use-latest.md",
+    "react-best-practices/references/async-api-routes.md",
+    "react-best-practices/references/async-defer-await.md",
+    "react-best-practices/references/async-dependencies.md",
+    "react-best-practices/references/async-parallel.md",
+    "react-best-practices/references/bundle-barrel-imports.md",
+    "react-best-practices/references/bundle-conditional.md",
+    "react-best-practices/references/bundle-defer-third-party.md",
+    "react-best-practices/references/bundle-preload.md",
+    "react-best-practices/references/client-event-listeners.md",
+    "react-best-practices/references/client-localstorage-schema.md",
+    "react-best-practices/references/client-passive-event-listeners.md",
+    "react-best-practices/references/client-swr-dedup.md",
+    "react-best-practices/references/js-batch-dom-css.md",
+    "react-best-practices/references/js-cache-function-results.md",
+    "react-best-practices/references/js-cache-property-access.md",
+    "react-best-practices/references/js-cache-storage.md",
+    "react-best-practices/references/js-combine-iterations.md",
+    "react-best-practices/references/js-early-exit.md",
+    "react-best-practices/references/js-hoist-regexp.md",
+    "react-best-practices/references/js-index-maps.md",
+    "react-best-practices/references/js-length-check-first.md",
+    "react-best-practices/references/js-min-max-loop.md",
+    "react-best-practices/references/js-set-map-lookups.md",
+    "react-best-practices/references/js-tosorted-immutable.md",
+    "react-best-practices/references/rendering-animate-svg-wrapper.md",
+    "react-best-practices/references/rendering-conditional-render.md",
+    "react-best-practices/references/rendering-content-visibility.md",
+    "react-best-practices/references/rendering-hoist-jsx.md",
+    "react-best-practices/references/rendering-svg-precision.md",
+    "react-best-practices/references/rendering-usetransition-loading.md",
+    "react-best-practices/references/rerender-defer-reads.md",
+    "react-best-practices/references/rerender-dependencies.md",
+    "react-best-practices/references/rerender-derived-state-no-effect.md",
+    "react-best-practices/references/rerender-derived-state.md",
+    "react-best-practices/references/rerender-functional-setstate.md",
+    "react-best-practices/references/rerender-lazy-state-init.md",
+    "react-best-practices/references/rerender-memo-with-default-value.md",
+    "react-best-practices/references/rerender-memo.md",
+    "react-best-practices/references/rerender-move-effect-to-event.md",
+    "react-best-practices/references/rerender-simple-expression-in-memo.md",
+    "react-best-practices/references/rerender-transitions.md",
+    "react-best-practices/references/rerender-use-ref-transient-values.md",
+    "react-best-practices/references/useeffect-alternatives.md",
+    "react-best-practices/references/useeffect-anti-patterns.md",
 )
 
 
@@ -69,9 +131,10 @@ def _h2_headings(md_path: Path) -> list[str]:
 
 
 class TestAdoptedSkillsParityAndSafety(unittest.TestCase):
-    """Verify 4-tree parity, MIT attribution, exclusions, and zero PII across all 17 skills."""
+    """Verify 4-tree parity, MIT attribution, exclusions, and zero PII across all 25 skills."""
 
     def test_exclusions_absent_and_adopted_skills_present(self) -> None:
+        self.assertEqual(len(ADOPTED_SKILLS), 25)
         for tree in TREES:
             s_root = REPO_ROOT / tree / "skills"
             for excluded in EXCLUDED_SKILLS:
@@ -81,7 +144,8 @@ class TestAdoptedSkillsParityAndSafety(unittest.TestCase):
                 self.assertTrue((s_dir / "SKILL.md").is_file(), f"Missing SKILL.md: {tree}/{skill}")
                 self.assertTrue((s_dir / f"{skill}-edge-cases.md").is_file(), f"Missing edge-cases: {tree}/{skill}")
                 lic_txt = (s_dir / "LICENSE").read_text(encoding="utf-8")
-                self.assertIn("Copyright (c) 2026 Lauren Tan", lic_txt)
+                for expected_holder in SKILL_COPYRIGHTS.get(skill, DEFAULT_SKILL_COPYRIGHTS):
+                    self.assertIn(expected_holder, lic_txt, f"Missing {expected_holder!r} in {tree}/{skill}/LICENSE")
             for ref_rel in EXPECTED_REFS:
                 self.assertTrue((s_root / ref_rel).is_file(), f"Missing ref: {tree}/{ref_rel}")
 
@@ -89,13 +153,15 @@ class TestAdoptedSkillsParityAndSafety(unittest.TestCase):
         for skill in ADOPTED_SKILLS:
             base_h2 = _h2_headings(REPO_ROOT / ".agents" / "skills" / skill / "SKILL.md")
             self.assertEqual(base_h2[-1], "## Attribution", f"Missing Attribution H2 in {skill}")
+            expected_holders = SKILL_COPYRIGHTS.get(skill, DEFAULT_SKILL_COPYRIGHTS)
             for tree in TREES:
                 md_path = REPO_ROOT / tree / "skills" / skill / "SKILL.md"
                 text = md_path.read_text(encoding="utf-8")
                 self.assertEqual(_h2_headings(md_path), base_h2, f"H2 drift in {tree}/{skill}")
                 self.assertIn("license: MIT", text)
                 self.assertIn("https://github.com/", text)
-                self.assertIn("Copyright (c) 2026 Lauren Tan", text)
+                for expected_holder in expected_holders:
+                    self.assertIn(expected_holder, text, f"Missing {expected_holder!r} in {tree}/{skill}/SKILL.md")
         for rel in SHIM_RELPATHS:
             base = REPO_ROOT / ".agents" / rel
             base_bytes = base.read_bytes()
@@ -126,6 +192,46 @@ class TestAdoptedSkillsParityAndSafety(unittest.TestCase):
                 continue
             txt = path.read_text(encoding="utf-8", errors="replace")
             self.assertIsNone(pii_re.search(txt), f"PII/private token found in {path}")
+
+
+    def test_adopted_skills_rule_parity_across_all_harnesses(self) -> None:
+        rule_files = (
+            ".agents/AGENTS.md",
+            "CLAUDE.md",
+            "CODEX.md",
+            "OPENCODE.md",
+            ".claude/rules/heuristics.md",
+            ".codex/rules/heuristics.md",
+            ".opencode/rules/heuristics.md",
+        )
+        for rel in rule_files:
+            txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            for skill in ADOPTED_SKILLS:
+                self.assertIn(skill, txt, f"Missing {skill!r} in {rel}")
+
+    def test_core_workflow_cross_skill_routing_parity(self) -> None:
+        routing_expectations = {
+            "comprehend-problem": ("ast-grep", "how", "why", "sharpen", "reframe"),
+            "coherence-bake": ("benchmark-checklist", "hillclimb", "statechart", "create-formal-verification-skill"),
+            "iterative-implement": (
+                "ast-grep",
+                "blast-radius",
+                "correct",
+                "interrogate",
+                "make-interfaces-feel-better",
+                "interaction-design",
+                "typescript-best-practices",
+                "react-best-practices",
+                "cli-for-agents",
+            ),
+            "harness-scaffold": ("create-verification-skill", "create-formal-verification-skill"),
+            "autonomous-factory": ("show-me-your-work",),
+        }
+        for tree in TREES:
+            for sk_name, expected_refs in routing_expectations.items():
+                md = (REPO_ROOT / tree / "skills" / sk_name / "SKILL.md").read_text(encoding="utf-8")
+                for ref in expected_refs:
+                    self.assertIn(ref, md, f"Missing cross-routing ref {ref!r} in {tree}/skills/{sk_name}/SKILL.md")
 
 
 class TestAdoptedScriptRuntimeSmoke(unittest.TestCase):
@@ -330,6 +436,20 @@ class TestAdoptedScriptRuntimeSmoke(unittest.TestCase):
         )
         self.assertEqual(scan_res.returncode, 0, scan_res.stderr)
         self.assertIn("await fetch()", scan_res.stdout)
+
+    def test_statechart_runner_help_flag(self) -> None:
+        runner = REPO_ROOT / "harness_core" / "statechart_runner.py"
+        proc = subprocess.run(
+            [sys.executable, "-B", str(runner), "--help"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("--doctor", proc.stdout)
+        self.assertIn("--self-test", proc.stdout)
 
 
 if __name__ == "__main__":

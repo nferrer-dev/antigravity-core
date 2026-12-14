@@ -3,7 +3,7 @@
 ## Contents
 - [Choose the remedy from the observed failure](#choose-the-remedy-from-the-observed-failure)
 - [Repair registration when needed](#repair-registration-when-needed)
-- [Codex tool approval is separate from REA readiness](#codex-tool-approval-is-separate-from-rea-readiness)
+- [OpenCode permission policy is separate from REA readiness](#opencode-permission-policy-is-separate-from-rea-readiness)
 - [Continue through an installed CLI](#continue-through-an-installed-cli)
 
 Read this guide only for an observed connection, command, approval or provider

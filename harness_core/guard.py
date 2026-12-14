@@ -4553,6 +4553,16 @@ class _HookEmitter:
         )
 
 
+def _safe_redacted_telemetry_text(redact_fn, val: object, limit: int = 400) -> str:
+    """Safely convert, redact secrets/home paths BEFORE truncation, and bound telemetry text."""
+    try:
+        raw = str(val)
+    except Exception:
+        raw = type(val).__name__
+    cleaned = raw.encode("utf-8", errors="replace").decode("utf-8", errors="replace")
+    return _safe_error_text(redact_fn(cleaned), limit=limit)
+
+
 def _record_blocked_telemetry(ctx: dict | None, decision: str, rule: str, reason: str) -> None:
     """Append PreToolUse block trace safely when explicit session or telemetry dir exists."""
     if ctx is None:
@@ -4563,11 +4573,15 @@ def _record_blocked_telemetry(ctx: dict | None, decision: str, rule: str, reason
             return
         from harness_core import telemetry
 
+        scrub = telemetry.redact_telemetry_text
+        safe_reason = _safe_redacted_telemetry_text(scrub, reason, limit=400)
+        safe_rule = _safe_redacted_telemetry_text(scrub, rule, limit=120)
+        safe_decision = _safe_redacted_telemetry_text(scrub, decision, limit=64)
         telemetry.append_telemetry_record(
             tel_path,
-            f"BLOCKING: {_safe_error_text(reason, limit=400)}",
-            conv_id=decision,
-            source=f"PreToolUse Guard ({rule})",
+            f"BLOCKING: {safe_reason}",
+            conv_id=safe_decision,
+            source=f"PreToolUse Guard ({safe_rule})",
             events_jsonl=tel_path.with_name("telemetry_events.jsonl"),
         )
     except Exception:

@@ -2045,5 +2045,62 @@ class Wave12ConvergenceTest(unittest.TestCase):
                 self.assertEqual(res["status"], expected, f"Case {label} failed: {res}")
 
 
+class Wave13ConvergenceTest(unittest.TestCase):
+    def test_w13_coh_1_build_ledger_help_escapes_percent(self) -> None:
+        gate = REPO_ROOT / ".agents" / "skills" / "coherence-bake" / "scripts" / "coherence_bake_gate.py"
+        proc = subprocess.run(
+            [sys.executable, "-B", str(gate), "--help"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("100% repository", proc.stdout)
+        self.assertNotIn("'option_strings'", proc.stdout)
+
+    def test_w13_coh_3_audit_repo_uses_ruff_no_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pyproject.toml").write_text('[project]\nname = "sample"\nversion = "0.1.0"\n\n[tool.ruff]\nline-length = 100\n', encoding="utf-8")
+            (root / "sample.py").write_text('"""Sample module."""\nX = 1\n', encoding="utf-8")
+            gate = REPO_ROOT / ".agents" / "skills" / "coherence-bake" / "scripts" / "coherence_bake_gate.py"
+            proc = subprocess.run(
+                [sys.executable, "-B", str(gate), "--audit-repo", str(root), "--allow-degraded", "--json"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertFalse((root / ".ruff_cache").exists())
+
+    def test_w13_coh_4_junction_fallback_removes_empty_orphan_dir(self) -> None:
+        sgc = _load_mod("w13_sgc_junc", SYNC_SCRIPT)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src"
+            src.mkdir()
+            dst = root / "dst"
+
+            class _FakeWinapi:
+                @staticmethod
+                def CreateJunction(_src: str, d: str) -> None:
+                    Path(d).mkdir()
+                    raise PermissionError("WinError 5 mock")
+
+            seen_exists_at_symlink: list[bool] = []
+
+            def fake_symlink(_s: str, d: str, target_is_directory: bool = False) -> None:
+                seen_exists_at_symlink.append(Path(d).exists())
+
+            with mock.patch.dict(sys.modules, {"_winapi": _FakeWinapi}):
+                with mock.patch.object(sgc.os, "symlink", side_effect=fake_symlink):
+                    sgc._create_directory_junction(src, dst)
+            self.assertEqual(seen_exists_at_symlink, [False])
+
+
 if __name__ == "__main__":
     unittest.main()

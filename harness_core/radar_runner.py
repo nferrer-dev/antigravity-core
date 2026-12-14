@@ -119,7 +119,7 @@ SECRET_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx", ".p8", ".jks", ".kd
 ENV_TEMPLATE_SUFFIXES = (".example", ".sample", ".template")
 ENV_TEMPLATE_PREFIX_RE = re.compile(r"\.env(?:\.|$)", re.IGNORECASE)
 
-ALLOWED_FORMAL_ENGINES = frozenset({"quint", "z3", "lean"})
+ALLOWED_FORMAL_ENGINES = frozenset({"quint", "z3", "lean", "tla"})
 ALLOWED_MANIFEST_KEYS = frozenset({"schema_version", "specs", "$schema"})
 ALLOWED_SPEC_KEYS = frozenset(
     {
@@ -168,6 +168,7 @@ TEXT_CHECK_EXTS = frozenset(
         ".ps1",
         ".qnt",
         ".lean",
+        ".tla",
         ".rs",
         ".go",
         ".txt",
@@ -207,6 +208,7 @@ CODE_EXTS = frozenset(
         ".ps1",
         ".qnt",
         ".lean",
+        ".tla",
     }
 )
 CONTROL_BYTES_RE = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]")
@@ -236,7 +238,47 @@ LOCAL_PROBE_CLI_TOOLS = (
     "dcg",
     "betterleaks",
     "cgc",
+    "ast-grep",
+    "noodle",
 )
+TLA_ALLOWED_JAVA_MAIN_CLASSES = frozenset({"tlc2.TLC", "tla2sany.SANY"})
+TLA_JAVA_CP_FLAGS = frozenset({"-cp", "-classpath", "--class-path"})
+TLA_ALLOWED_JVM_MEM_RE = re.compile(r"^-Xm[xs]\d+[kKmMgG]?$|^-Xss\d+[kKmMgG]?$")
+TLA_ALLOWED_JVM_FLAGS = frozenset(
+    {
+        "-XX:+UseParallelGC",
+        "-XX:+UseG1GC",
+        "-XX:+UseSerialGC",
+        "-XX:+UseZGC",
+        "-ea",
+        "-enableassertions",
+        "-da",
+        "-disableassertions",
+    }
+)
+TLC_ALLOWED_BOOL_FLAGS = frozenset(
+    {"-deadlock", "-cleanup", "-nowarning", "-terse", "-continue", "-difftrace", "-tool", "-note", "-h", "-help"}
+)
+TLC_SCALAR_FLAG_RES = {
+    "-workers": re.compile(r"^(?:auto|[1-9]\d{0,2})$"),
+    "-depth": re.compile(r"^[1-9]\d{0,9}$"),
+    "-maxsetsize": re.compile(r"^[1-9]\d{0,9}$"),
+    "-dfid": re.compile(r"^[1-9]\d{0,9}$"),
+    "-coverage": re.compile(r"^\d{1,6}$"),
+    "-seed": re.compile(r"^-?\d{1,20}$"),
+    "-fp": re.compile(r"^-?\d{1,20}$"),
+    "-fpmem": re.compile(r"^(?:0?\.\d+|[1-9]\d*(?:\.\d+)?)$"),
+    "-lncheck": re.compile(r"^(?:default|final)$"),
+}
+SANY_ALLOWED_BOOL_FLAGS = frozenset({"-d", "-s", "-error-codes"})
+TLA_PYTHON_SAFE_FLAGS = frozenset({"-B", "-S", "-u", "-I", "-E"})
+TLA_STATECHART_VIEW_EXTS = (".js", ".mjs", ".ts")
+TLA_STATECHART_FLAG_EXTS = {
+    "--config": (".cfg",),
+    "--view": TLA_STATECHART_VIEW_EXTS,
+    "--tla2tools": (".jar",),
+}
+TLC_VERSION_RE = re.compile(r"Version\s+[^\r\n]+")
 
 
 def _is_secret_segment(part: str) -> bool:
@@ -858,10 +900,74 @@ def _probe_one_cli_tool(name: str, repo_root: Path, timeout_sec: int) -> Dict[st
     }
 
 
+def _resolve_tla_jar_env() -> Optional[str]:
+    raw = os.environ.get("TLA2TOOLS", "").strip()
+    if not raw:
+        return None
+    jar_path = Path(raw)
+    if is_secret_path(jar_path) or is_env_template_path(jar_path):
+        return None
+    return raw if jar_path.is_file() else None
+
+
+def _resolve_java_bin(head: str) -> str:
+    if Path(head).name.lower() in {"java", "java.exe"}:
+        java_env = os.environ.get("JAVA", "").strip()
+        if java_env and not is_secret_path(Path(java_env)) and not is_env_template_path(Path(java_env)):
+            return java_env
+    return head
+
+
+def _inspect_tla_jar_env() -> Tuple[str, bool, bool]:
+    raw_jar = os.environ.get("TLA2TOOLS", "").strip()
+    if not raw_jar:
+        return "", False, False
+    jar_path = Path(raw_jar)
+    if is_secret_path(jar_path) or is_env_template_path(jar_path):
+        return "", True, False
+    return raw_jar, False, jar_path.is_file()
+
+
+def _probe_java_runtime(repo_root: Path, timeout_sec: int) -> Tuple[bool, str, Optional[str], str]:
+    java_exe = _resolve_java_bin("java")
+    java_res = _run_readonly_cmd([java_exe, "-version"], repo_root, min(timeout_sec, 10))
+    if java_res["status"] != "passed":
+        return False, "", None, java_exe
+    java_out = java_res["stderr"] or java_res["stdout"]
+    ver = next((ln.strip() for ln in java_out.splitlines() if ln.strip()), "")
+    cmd = java_res["command"]
+    return True, ver, (cmd[0] if cmd else None), java_exe
+
+
+def _probe_tlc_version(java_exe: str, raw_jar: str, repo_root: Path, timeout_sec: int) -> str:
+    res = _run_readonly_cmd([java_exe, "-cp", raw_jar, "tlc2.TLC", "-h"], repo_root, min(timeout_sec, 10))
+    if res["returncode"] not in (0, 1):
+        return ""
+    match = TLC_VERSION_RE.search(f"{res['stdout']}\n{res['stderr']}")
+    return match.group(0).strip() if match else ""
+
+
+def _probe_tla2tools_tool(repo_root: Path, timeout_sec: int) -> Dict[str, Any]:
+    raw_jar, jar_secret, jar_exists = _inspect_tla_jar_env()
+    java_ok, java_ver, java_path, java_exe = _probe_java_runtime(repo_root, timeout_sec)
+    tlc_ver = _probe_tlc_version(java_exe, raw_jar, repo_root, timeout_sec) if (java_ok and jar_exists) else ""
+    status = "refused_secret" if jar_secret else ("available" if (java_ok and jar_exists) else "unavailable")
+    return {
+        "status": status,
+        "version": tlc_ver or java_ver,
+        "path": raw_jar if jar_exists else None,
+        "java_available": java_ok,
+        "java_version": java_ver,
+        "java_path": java_path,
+        "tla2tools_exists": jar_exists,
+    }
+
+
 def probe_local_tools(repo_root: Path, timeout_sec: int = 10) -> Dict[str, Any]:
     """Probe installed local tooling versions read-only without mutating the repo."""
     tools = {name: _probe_one_cli_tool(name, repo_root, timeout_sec) for name in LOCAL_PROBE_CLI_TOOLS}
     tools["z3"] = _probe_z3_tool(repo_root, timeout_sec)
+    tools["tla2tools"] = _probe_tla2tools_tool(repo_root, timeout_sec)
     return tools
 
 
@@ -1627,6 +1733,219 @@ def _validate_safe_command(cmd_raw: Any, field: str) -> Optional[str]:
     return None
 
 
+def _validate_tla_relpath(
+    raw: str, repo_root: Path, field: str, exts: Tuple[str, ...] = ()
+) -> Optional[str]:
+    cleaned = raw.strip()
+    if cleaned.startswith("-") or ":" in cleaned:
+        return f"{field}: invalid path argument ({raw!r})"
+    err = _validate_repo_relpath(cleaned, repo_root, field)
+    if err is not None:
+        return err
+    parts = [p for p in cleaned.replace("\\", "/").split("/") if p]
+    if is_env_template_path(Path(*parts)):
+        return f"{field}: secret/key paths are forbidden ({raw})"
+    if exts and not cleaned.lower().endswith(exts):
+        return f"{field}: expected file extension {exts} for ({raw})"
+    return None
+
+
+def _validate_tla_classpath_seg(seg: str, repo_root: Path, field: str) -> Optional[str]:
+    seg_clean = seg.strip()
+    if not seg_clean:
+        return f"{field}: empty classpath segment"
+    if seg_clean.lower() not in {"tla2tools.jar", "tla2tools"}:
+        return _validate_tla_relpath(seg_clean, repo_root, field, (".jar",))
+    cand = repo_root / seg_clean
+    present = cand.exists() or cand.is_symlink()
+    if present and not _is_within_root(cand, repo_root):
+        return f"{field}: classpath placeholder escapes repository root ({seg_clean})"
+    return None
+
+
+def _validate_tla_classpath(val: str, repo_root: Path, field: str) -> Optional[str]:
+    cleaned = val.strip()
+    if not cleaned or SHELL_META_RE.search(val):
+        return f"{field}: invalid TLA+ classpath ({val!r})"
+    if cleaned.startswith("-") or DRIVE_PREFIX_RE.match(cleaned):
+        return f"{field}: invalid TLA+ classpath ({val!r})"
+    for seg in re.split(r"[:;]", val):
+        err = _validate_tla_classpath_seg(seg, repo_root, field)
+        if err is not None:
+            return err
+    return None
+
+
+def _consume_java_jvm_token(
+    tok: str, nxt: Optional[str], repo_root: Path, field: str
+) -> Tuple[Optional[str], int]:
+    if tok in TLA_JAVA_CP_FLAGS:
+        if nxt is None:
+            return f"{field}: missing classpath value for {tok}", 1
+        return _validate_tla_classpath(nxt, repo_root, field), 2
+    if tok.startswith("--class-path="):
+        return _validate_tla_classpath(tok.split("=", 1)[1], repo_root, field), 1
+    if tok in TLA_ALLOWED_JVM_FLAGS or TLA_ALLOWED_JVM_MEM_RE.match(tok):
+        return None, 1
+    return f"{field}: unallowlisted JVM flag or argument {tok!r}", 1
+
+
+def _validate_java_jvm_tokens(
+    tokens: Sequence[str], repo_root: Path, field: str
+) -> Tuple[Optional[str], int, Optional[str]]:
+    idx = 1
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok in TLA_ALLOWED_JAVA_MAIN_CLASSES:
+            return tok, idx + 1, None
+        nxt = tokens[idx + 1] if idx + 1 < len(tokens) else None
+        err, step = _consume_java_jvm_token(tok, nxt, repo_root, field)
+        if err is not None:
+            return None, idx, err
+        idx += step
+    return None, idx, f"{field}: java TLA+ command must invoke tlc2.TLC or tla2sany.SANY"
+
+
+def _consume_tlc_flag(
+    tok: str, nxt: Optional[str], repo_root: Path, field: str
+) -> Tuple[Optional[str], int]:
+    low = tok.lower()
+    if low in TLC_ALLOWED_BOOL_FLAGS:
+        return None, 1
+    if low == "-config":
+        if nxt is None:
+            return f"{field}: missing value for {tok}", 1
+        return _validate_tla_relpath(nxt, repo_root, field, (".cfg",)), 2
+    pat = TLC_SCALAR_FLAG_RES.get(low)
+    if pat is None:
+        return f"{field}: unallowlisted TLC flag {tok!r}", 1
+    if nxt is None or not pat.match(nxt):
+        return f"{field}: invalid value {nxt!r} for TLC flag {tok}", 1
+    return None, 2
+
+
+def _validate_tlc_args(args: Sequence[str], repo_root: Path, field: str) -> Optional[str]:
+    idx = 0
+    spec_count = 0
+    while idx < len(args):
+        tok = args[idx]
+        if tok.startswith("-"):
+            nxt = args[idx + 1] if idx + 1 < len(args) else None
+            err, step = _consume_tlc_flag(tok, nxt, repo_root, field)
+            if err is not None:
+                return err
+            idx += step
+            continue
+        err = _validate_tla_relpath(tok, repo_root, field, (".tla",))
+        if err is not None:
+            return err
+        spec_count += 1
+        idx += 1
+    if spec_count < 1:
+        return f"{field}: tlc2.TLC requires at least 1 .tla spec argument"
+    return None
+
+
+def _validate_sany_args(args: Sequence[str], repo_root: Path, field: str) -> Optional[str]:
+    spec_count = 0
+    for tok in args:
+        if tok.startswith("-"):
+            if tok.lower() not in SANY_ALLOWED_BOOL_FLAGS:
+                return f"{field}: unallowlisted SANY flag {tok!r}"
+            continue
+        err = _validate_tla_relpath(tok, repo_root, field, (".tla",))
+        if err is not None:
+            return err
+        spec_count += 1
+    if spec_count < 1:
+        return f"{field}: tla2sany.SANY requires at least 1 .tla spec argument"
+    return None
+
+
+def _validate_statechart_flag(
+    tok: str, next_tok: Optional[str], repo_root: Path, field: str
+) -> Tuple[Optional[str], int]:
+    flag_name, has_eq, eq_val = tok.partition("=")
+    exts = TLA_STATECHART_FLAG_EXTS.get(flag_name.lower())
+    if exts is None:
+        return f"{field}: unallowlisted statechart flag {tok!r}", 1
+    if has_eq:
+        return _validate_tla_relpath(eq_val, repo_root, field, exts), 1
+    if next_tok is None:
+        return f"{field}: missing value for {tok}", 1
+    return _validate_tla_relpath(next_tok, repo_root, field, exts), 2
+
+
+def _validate_statechart_args(args: Sequence[str], repo_root: Path, field: str) -> Optional[str]:
+    idx = 0
+    spec_count = 0
+    while idx < len(args):
+        tok = args[idx]
+        if tok.startswith("-"):
+            nxt = args[idx + 1] if idx + 1 < len(args) else None
+            err, step = _validate_statechart_flag(tok, nxt, repo_root, field)
+            if err is not None:
+                return err
+            idx += step
+            continue
+        err = _validate_tla_relpath(tok, repo_root, field, (".tla",))
+        if err is not None:
+            return err
+        spec_count += 1
+        idx += 1
+    if spec_count != 1:
+        return f"{field}: statechart_runner.py requires exactly 1 .tla spec argument"
+    return None
+
+
+def _validate_statechart_argv(tokens: Sequence[str], repo_root: Path, field: str) -> Optional[str]:
+    idx = 1
+    while idx < len(tokens) and tokens[idx] in TLA_PYTHON_SAFE_FLAGS:
+        idx += 1
+    if idx >= len(tokens):
+        return f"{field}: missing statechart_runner.py entrypoint"
+    script_tok = tokens[idx]
+    if Path(script_tok).name.lower() != "statechart_runner.py":
+        return f"{field}: only statechart_runner.py is allowed for python engine='tla' commands"
+    script_err = _validate_tla_relpath(script_tok, repo_root, field, (".py",))
+    if script_err is not None:
+        return script_err
+    return _validate_statechart_args(tokens[idx + 1 :], repo_root, field)
+
+
+def _validate_java_tla_argv(tokens: Sequence[str], repo_root: Path, field: str) -> Optional[str]:
+    main_cls, next_idx, jvm_err = _validate_java_jvm_tokens(tokens, repo_root, field)
+    if jvm_err is not None:
+        return jvm_err
+    if main_cls == "tlc2.TLC":
+        return _validate_tlc_args(tokens[next_idx:], repo_root, field)
+    return _validate_sany_args(tokens[next_idx:], repo_root, field)
+
+
+def _validate_tla_argv_readonly(tokens: Sequence[str], repo_root: Path, field: str) -> Optional[str]:
+    if not tokens:
+        return f"{field}: command cannot be empty"
+    if any(tok.startswith("@") for tok in tokens):
+        return f"{field}: @argfile arguments are forbidden in read-only TLA+ verification"
+    head = tokens[0]
+    if "/" in head or "\\" in head:
+        return f"{field}: path-qualified executable {head!r} is forbidden"
+    head_low = head.lower()
+    if head_low in {"java", "java.exe"}:
+        return _validate_java_tla_argv(tokens, repo_root, field)
+    if PYTHON_EXE_RE.match(head):
+        return _validate_statechart_argv(tokens, repo_root, field)
+    return f"{field}: unallowlisted TLA+ executable {head!r}"
+
+
+def _validate_tla_command_readonly(cmd_raw: Any, repo_root: Path, field: str) -> Optional[str]:
+    base_err = _validate_safe_command(cmd_raw, field)
+    if base_err is not None:
+        return base_err
+    tokens = shlex.split(str(cmd_raw), posix=True)
+    return _validate_tla_argv_readonly(tokens, repo_root, field)
+
+
 def _validate_trace_replay(raw: Any, repo_root: Path, prefix: str) -> Optional[str]:
     if raw is None:
         return None
@@ -1656,9 +1975,15 @@ def _validate_spec_scalars(spec: Mapping[str, Any], repo_root: Path, prefix: str
     engine = spec.get("engine")
     if not isinstance(engine, str) or engine not in ALLOWED_FORMAL_ENGINES:
         errors.append(f"{prefix}.engine: must be one of {sorted(ALLOWED_FORMAL_ENGINES)}")
+    verify_cmd = spec.get("verify_command")
+    cmd_err = (
+        _validate_tla_command_readonly(verify_cmd, repo_root, f"{prefix}.verify_command")
+        if engine == "tla"
+        else _validate_safe_command(verify_cmd, f"{prefix}.verify_command")
+    )
     checks = (
         _validate_repo_relpath(spec.get("spec_path"), repo_root, f"{prefix}.spec_path"),
-        _validate_safe_command(spec.get("verify_command"), f"{prefix}.verify_command"),
+        cmd_err,
         _validate_trace_replay(spec.get("trace_replay_test"), repo_root, prefix),
     )
     return errors + [msg for msg in checks if msg]
@@ -1780,6 +2105,127 @@ def _build_spec_result(
     }
 
 
+def _replace_placeholder_cp_value(raw_val: str, repo_root: Path) -> Tuple[Optional[str], Optional[str]]:
+    parts: List[str] = []
+    for seg in re.split(r"[:;]", raw_val):
+        seg_clean = seg.strip()
+        if not seg_clean or is_secret_path(Path(seg_clean)) or is_env_template_path(Path(seg_clean)):
+            return None, f"Refused secret classpath: {raw_val}"
+        if seg_clean.lower() in {"tla2tools.jar", "tla2tools"} and not (repo_root / seg_clean).is_file():
+            jar = _resolve_tla_jar_env()
+            if jar is None:
+                return None, "Missing TLA2TOOLS jar for TLA+ execution"
+            parts.append(jar)
+        else:
+            parts.append(seg_clean)
+    return os.pathsep.join(parts), None
+
+
+def _rewrite_one_cp_token(out: List[str], idx: int, repo_root: Path) -> Tuple[bool, int, Optional[str]]:
+    tok = out[idx]
+    if tok in TLA_JAVA_CP_FLAGS:
+        if idx + 1 >= len(out):
+            return True, 1, f"Missing classpath value for {tok}"
+        new_val, err = _replace_placeholder_cp_value(out[idx + 1], repo_root)
+        if new_val is not None:
+            out[idx + 1] = new_val
+        return True, 2, err
+    if tok.startswith("--class-path="):
+        new_val, err = _replace_placeholder_cp_value(tok.split("=", 1)[1], repo_root)
+        if new_val is not None:
+            out[idx] = f"--class-path={new_val}"
+        return True, 1, err
+    return False, 1, None
+
+
+def _rewrite_explicit_cp(out: List[str], repo_root: Path) -> Tuple[bool, Optional[str]]:
+    found_cp = False
+    idx = 0
+    while idx < len(out):
+        matched, step, err = _rewrite_one_cp_token(out, idx, repo_root)
+        if err is not None:
+            return True, err
+        found_cp = found_cp or matched
+        idx += step
+    return found_cp, None
+
+
+def _inject_java_tla_classpath(cmd: List[str], repo_root: Path) -> Tuple[Optional[List[str]], Optional[str]]:
+    out = list(cmd)
+    found_cp, cp_err = _rewrite_explicit_cp(out, repo_root)
+    if found_cp:
+        return (None, cp_err) if cp_err else (out, None)
+    if "tlc2.TLC" in out or "tla2sany.SANY" in out:
+        jar = _resolve_tla_jar_env()
+        if jar is None:
+            return None, "Missing TLA2TOOLS jar for TLA+ execution"
+        return [out[0], "-cp", jar, *out[1:]], None
+    return out, None
+
+
+def _inject_tlc_metadir(cmd: List[str], tla_tmp: Path) -> List[str]:
+    if "tlc2.TLC" not in cmd:
+        return cmd
+    tlc_idx = cmd.index("tlc2.TLC")
+    extra = ["-metadir", str(tla_tmp / "tlc_meta")]
+    if not any(a.lower() == "-cleanup" for a in cmd):
+        extra.append("-cleanup")
+    return [*cmd[: tlc_idx + 1], *extra, *cmd[tlc_idx + 1 :]]
+
+
+def _inject_java_tla_props(
+    cmd: List[str], repo_root: Path, tla_tmp: Path, spec_rel: str
+) -> List[str]:
+    props: List[str] = []
+    if spec_rel:
+        props.append(f"-DTLA-Library={(repo_root / spec_rel).resolve().parent}")
+    props.append(f"-Djava.io.tmpdir={tla_tmp}")
+    return [cmd[0], *props, *cmd[1:]]
+
+
+def _prepare_tla_verify_argv(
+    verify_argv: Sequence[str], repo_root: Path, tla_tmp: Path, spec_rel: str = ""
+) -> Tuple[Optional[List[str]], Optional[str]]:
+    val_err = _validate_tla_argv_readonly(verify_argv, repo_root, "verify_command")
+    if val_err is not None:
+        return None, val_err
+    cmd = list(verify_argv)
+    if Path(cmd[0]).name.lower() in {"java", "java.exe"}:
+        cmd[0] = _resolve_java_bin(cmd[0])
+        injected, err = _inject_java_tla_classpath(cmd, repo_root)
+        if err or injected is None:
+            return None, err
+        with_meta = _inject_tlc_metadir(injected, tla_tmp)
+        return _inject_java_tla_props(with_meta, repo_root, tla_tmp, spec_rel), None
+    cmd.extend(["--out", str(tla_tmp / "statechart_out")])
+    return cmd, None
+
+
+def _run_formal_verify_step(
+    engine: str,
+    verify_argv: List[str],
+    repo_root: Path,
+    timeout_sec: int,
+    req_mods: Tuple[str, ...],
+    spec_rel: str = "",
+) -> Dict[str, Any]:
+    if engine != "tla":
+        return _run_readonly_cmd(verify_argv, repo_root, timeout_sec, required_modules=req_mods)
+    with tempfile.TemporaryDirectory(prefix="radar_tla_") as tla_tmp:
+        prepared_tla, prep_err = _prepare_tla_verify_argv(verify_argv, repo_root, Path(tla_tmp), spec_rel)
+        if prepared_tla is None:
+            err_msg = prep_err or ""
+            status = "unavailable" if "Missing TLA2TOOLS jar" in err_msg else "failed"
+            return {
+                "status": status,
+                "returncode": None,
+                "command": verify_argv,
+                "stdout": "",
+                "stderr": err_msg,
+            }
+        return _run_readonly_cmd(prepared_tla, repo_root, timeout_sec, required_modules=req_mods)
+
+
 def _execute_formal_spec(
     spec: Mapping[str, Any], repo_root: Path, matched_paths: List[str], timeout_sec: int
 ) -> Dict[str, Any]:
@@ -1804,7 +2250,7 @@ def _execute_formal_spec(
         if tc["status"] != "passed":
             return _build_spec_result(spec_id, engine, tc["status"], matched_paths, steps)
     verify_argv = shlex.split(str(spec["verify_command"]), posix=True)
-    vres = _run_readonly_cmd(verify_argv, repo_root, timeout_sec, required_modules=req_mods)
+    vres = _run_formal_verify_step(engine, verify_argv, repo_root, timeout_sec, req_mods, spec_rel=spec_rel)
     steps.append({"step": "verify_command", **vres})
     if vres["status"] != "passed":
         return _build_spec_result(spec_id, engine, vres["status"], matched_paths, steps)
@@ -1943,6 +2389,18 @@ def _self_test_manifest_and_rotation(root: Path) -> None:
         "watched_sources": ["src/core"],
     }
     assert validate_formal_manifest({"schema_version": 1, "specs": [valid_spec]}, root) == []
+    tla_spec = {
+        "id": "s4",
+        "engine": "tla",
+        "spec_path": "formal/model.tla",
+        "verify_command": "java tlc2.TLC -config formal/model.cfg formal/model.tla",
+        "watched_sources": ["src/core"],
+    }
+    assert validate_formal_manifest({"schema_version": 1, "specs": [tla_spec]}, root) == []
+    assert validate_formal_manifest(
+        {"schema_version": 1, "specs": [{**tla_spec, "verify_command": "java tlc2.TLC -metadir states formal/model.tla"}]},
+        root,
+    )
     assert should_trigger_spec(valid_spec, ["src/core/mod.py"], False)[0] is True
     assert should_trigger_spec(valid_spec, ["docs/readme.md"], False)[0] is False
     assert should_trigger_spec(valid_spec, [], True)[0] is True

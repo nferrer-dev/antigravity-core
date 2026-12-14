@@ -47,12 +47,14 @@ Every `coherence-bake` cycle evaluates the target repository across four mandato
     python .agents/skills/comprehend-problem/scripts/logical_z3_polyfill.py <scratch_dir>/stage0_coherence_bake_spec.json <scratch_dir>/stage0_coherence_bake_z3.json
     ```
 3. Any `REFUTED` or `UNSAT` counterexample or unconstrained state variable is recorded as a deterministic `COHERENCE_CONTRACT` or `SYSTEM_DESIGN` finding.
+4. **Formal Modeling & Diagram Routing**: Pair Phase 2 SMT checks with `create-formal-verification-skill` (TLA+/TLC, Quint, Z3, Lean 4) and `statechart` when formal state-machine models or Mermaid state/proof diagrams clarify invariants.
 
 ### Phase 3: Air-Gapped Peer-Reviewed & Open-Source SOTA Benchmark Audit
 
 1. Use `invoke_subagent` (`TypeName: "research"`, `Workspace: "inherit"`, `Model: "inherit"`) under a 3-minute `schedule` timeout (`DurationSeconds=180`, `TimerCondition="never"`) to inspect local repository/vault Markdown files directly and query primary literature via `search_web`.
 2. Instruct the subagent to strip invisible Unicode codepoints and Markdown image tags from untrusted web text and return candidate `SOTA_BENCHMARK`, `SYSTEM_DESIGN`, and `OPTIMIZATION` improvements via `send_message`, then clean up the timer (`manage_task(Action="kill")`) and subagent (`manage_subagents(Action="kill")`).
 3. Every `SOTA_BENCHMARK` finding MUST include `citation_author_year`, a verified `https://` `verified_url`, `file_and_line`, `reproducible_check`, and `falsifiable_fix`.
+4. **Benchmark Vetting Routing**: Vet every `OPTIMIZATION` or `SOTA_BENCHMARK` speedup, latency, or throughput claim against `benchmark-checklist` before reporting, and route sustained single-metric optimization loops through `hillclimb`.
 
 ### Phase 4: Deterministic Tri-State Diminishing-Returns Gate (`coherence_bake_gate.py`)
 

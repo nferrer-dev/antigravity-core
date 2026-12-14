@@ -17,6 +17,7 @@ When the user triggers this skill, you must autonomously bootstrap the current r
 ## 2. Testing Infrastructure (Agentic TDD Protocol)
 - **Structural Preparation**: Create an empty `tests/` directory in the root of the workspace to structurally prepare for the Agentic TDD Protocol.
 - **Language-Agnostic Scope Constraint**: Do NOT attempt to dynamically detect languages, and do NOT modify lockfiles or dependency graphs (like `package.json` or `go.mod`) to install frameworks. Maintain a purely language-agnostic structural scaffold.
+- **Verification & Formal Follow-Ups (Optional):** When onboarding repositories needing end-to-end user verification suites or formal state-machine invariants, follow up with `create-verification-skill` and `create-formal-verification-skill`.
 
 ## 3. CI/CD Mocking (Bounded Pre-Flight Gate)
 - Generate a static, placeholder test script in the root directory named `run_tests.sh` (and `run_tests.bat` if on Windows).

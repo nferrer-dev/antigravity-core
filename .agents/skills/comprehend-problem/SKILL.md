@@ -20,6 +20,7 @@ Execute the chosen path using the designated tooling:
 1. Use `call_mcp_tool` on the `code-graph-context` server to perform an AST traversal (e.g., extracting a call graph or blast radius).
 2. **Graceful Degradation (Polyfill)**: If the `code-graph-context` server fails or is unavailable, you MUST fallback to executing the local pure-Python polyfill script located at `.agents/skills/comprehend-problem/scripts/structural_graph_polyfill.py` via the `run_command` tool.
 3. The output will be a JSON graph.
+4. **Structural Pattern, Framing & History Routing**: Pair AST graph mapping with `ast-grep` for structural AST code-pattern search/refactoring, `how` for multi-angle architectural comprehension, `why` for git/ADR historical rationale, and `sharpen` or `reframe` before execution when tightening or mapping ambiguous pre-work briefs.
 
 ### B. Logical (Local Z3 Polyfill)
 1. Translate the problem requirements into formal constraints.

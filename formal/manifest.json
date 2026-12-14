@@ -51,7 +51,8 @@
         "_is_within_root and _validate_repo_relpath reject parent traversal, sibling-prefix paths, and symlink escapes outside the repository root.",
         "_readonly_env, _prepare_python_argv, and _inject_pytest_nocache enforce PYTHONDONTWRITEBYTECODE=1, GIT_TERMINAL_PROMPT=0, interpreter -B before script args, and -p no:cacheprovider on pytest.",
         "_resolve_python deterministically selects the first candidate interpreter satisfying required_modules, falls back cleanly when none satisfies them, and prevents broken .venv interpreters from shadowing valid ones.",
-        "_truncate_text enforces output length <= MAX_OUTPUT_CHARS while preserving both TRUNCATE_HEAD_CHARS prefix and TRUNCATE_TAIL_CHARS suffix."
+        "_truncate_text enforces output length <= MAX_OUTPUT_CHARS while preserving both TRUNCATE_HEAD_CHARS prefix and TRUNCATE_TAIL_CHARS suffix.",
+        "TLA+ formal specs allow engine='tla' only with read-only commands, ephemeral -metadir/--out temp isolation, and secret-refused tla2tools probing."
       ]
     }
   ]

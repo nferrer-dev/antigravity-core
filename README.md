@@ -151,9 +151,9 @@ flowchart TD
 
 ---
 
-## 🛠️ The Ecosystem (40 Skills & Declarative Subagents)
+## 🛠️ The Ecosystem (48 Skills & Declarative Subagents)
 
-Antigravity executes these protocols via the 40 dynamic skills in
+Antigravity executes these protocols via the 48 dynamic skills in
 `.agents/skills/` and declarative read-only subagent manifests in
 `.agents/agents/` (`stage3-design-reviewer.md`, `stage4-code-auditor.md`):
 
@@ -212,7 +212,7 @@ Antigravity executes these protocols via the 40 dynamic skills in
 - `harness-scaffold`: Bootstraps an unmanaged repository with testing
   infrastructure, pre-commit secret scanning, and Git isolation sandboxing.
 
-### Verification, Formal Methods, Exploration & UI Craft (MIT — Lauren Tan)
+### Verification, Formal Methods, Exploration, TypeScript/React & CLI Craft (MIT — Lauren Tan & Cursor)
 
 - `create-verification-skill` & `maintain-verification-skill`: Generate and
   audit user-POV end-to-end verification skills with maintained feature maps.
@@ -224,14 +224,29 @@ Antigravity executes these protocols via the 40 dynamic skills in
   and mine Claude/Codex/Antigravity JSONL transcripts (`extract-conversations.py`).
 - `benchmark-checklist` & `show-me-your-work`: Vet performance claims and
   keep append-only formula-sanitized TSV decision trails (`log.py`).
+- `hillclimb`: Scientific single-metric optimization loop (baseline, frozen
+  harness, single hypothesis, measure, keep or revert).
+- `blast-radius` & `interrogate`: Audit small-looking code changes beyond
+  static grep by running real code proofs, and run empirical-proof-only
+  adversarial diff reviews.
+- `sharpen` & `reframe`: Deepen under-specified prompts before execution and
+  map rough problem descriptions onto verified domain terminology and
+  neighboring-field analogies.
 - `correct` & `no-prose`: Eliminate recurring mistake classes structurally
   and prune agent-facing prose via enforceable checks and blinded ablation.
 - `how`, `why`, & `teach`: Multi-angle subsystem exploration and optional
   critique, git/ADR historical rationale, and progressive plain-English teaching.
 - `make-interfaces-feel-better` & `interaction-design`: Frontend design
   engineering craft, microinteractions, and `prefers-reduced-motion` safety.
+- `typescript-best-practices` & `react-best-practices`: Strict TypeScript
+  type-system discipline (`references/patterns.md`) and 47 prioritized
+  client-side React performance guidelines (`references/*.md`, Vercel
+  Engineering / `poteto/noodle`).
 - `ast-grep`: Structural AST code search and refactoring via the `ast-grep`
   CLI (`references/rule_reference.md`).
+- `cli-for-agents`: Agent-friendly CLI design patterns (`--help` examples,
+  non-interactive flags, stdin pipelines, idempotency, `--dry-run`, MIT
+  `Copyright (c) 2026 Cursor`, Eric Zakariasson).
 
 ### Central Read-Only Radars & Formal Verification Manifests
 
@@ -248,7 +263,7 @@ Antigravity executes these protocols via the 40 dynamic skills in
   diff-triggered formal verification) playbooks.
 - [`harness_core/radars/formal_manifest.schema.json`](harness_core/radars/formal_manifest.schema.json):
   Schema v1 contract for per-repository `formal/manifest.json` specs across
-  `quint`, `z3`, and `lean` with watched-source diff triggers and optional
+  `quint`, `z3`, `lean`, and `tla` with watched-source diff triggers and optional
   `trace_replay_test` verification.
 
 ---
@@ -311,15 +326,41 @@ and `INV-4` frontmatter or root violations. Alternatively, copy `.agents/` and
 
 ---
 
+## Optional External CLI Tools & Doctor Check
+
+Run the read-only doctor check to inspect installed linters, AST search
+(`ast-grep`), formal verification engines (`tla2tools.jar` + Java, `quint`,
+`z3`), JS runtimes (`statechart`), and `noodle`:
+
+```powershell
+python -B .agents/scripts/sync_global_config.py --doctor
+python -B -S harness_core/radar_runner.py inventory --repo . --include-local-tools --json
+```
+
+| Tool | Purpose | Windows Install | Linux (Ubuntu / Kubuntu) Install |
+| :--- | :--- | :--- | :--- |
+| `ast-grep` | Structural AST search (`ast-grep` skill) | `winget install ast-grep.ast-grep` | `cargo install ast-grep --locked` or `npm i -g @ast-grep/cli` |
+| `tla2tools.jar` + Java 11+ | TLA+ / TLC checks (`statechart`, `radar_runner.py`) | Install Temurin JDK 21; download [`tla2tools.jar`](https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar) and set `$env:TLA2TOOLS` | `sudo apt install openjdk-21-jre-headless`; download [`tla2tools.jar`](https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar) and export `TLA2TOOLS` |
+| `quint` | Quint model checker (`formal/*.qnt`) | `npm install -g @informalsystems/quint` | `npm install -g @informalsystems/quint` |
+| `z3-solver` | SMT proofs (`logical_z3_polyfill.py`, `formal/*_z3.py`) | `uv pip install z3-solver` (or `pip install z3-solver`) | `uv pip install z3-solver` (or `pip install z3-solver`) |
+| `noodle` | Optional supervised backlog orchestrator (keep `.noodle.toml` isolated outside main repo) | Download release binary from [`poteto/noodle`](https://github.com/poteto/noodle/releases) to `~/.local/bin` | Download release binary from [`poteto/noodle`](https://github.com/poteto/noodle/releases) to `~/.local/bin` |
+
+Keep compiled binaries strictly out of git, and keep any experimental
+`.noodle.toml` / `.noodle-pilot/` configuration isolated in its own
+branch/worktree rather than `antigravity-core` `master`.
+
+---
+
 ## 📚 Research-Backed Best-Practices Documentation (`docs/best-practices/`)
 
 For an evidence-backed engineering deep dive into all **7 AI Coding Agent
 Customization Surfaces** across **Google Antigravity (`.agents/`)**, **Claude Code (`CLAUDE.md` /
-`.claude/`)**, and **OpenAI Codex (`CODEX.md` / `.codex/`)**—complete with **36+ verified
-academic citations (`arXiv` 2024–2026)** and platform specifications—see the
+`.claude/`)**, **OpenAI Codex (`CODEX.md` / `.codex/`)**, and **OpenCode (`OPENCODE.md` /
+`.opencode/`)**—complete with **36+ verified academic citations (`arXiv` 2024–2026)** and
+platform specifications—see the
 [**AI Agent Customization Best-Practices Suite**](docs/best-practices/README.md):
 
-1. [**Master Index, Routing Hierarchy, & Tri-Harness Matrix**](docs/best-practices/README.md)
+1. [**Master Index, Routing Hierarchy, & 4-Harness Matrix**](docs/best-practices/README.md)
 2. [**Type 1: Rules & Hierarchical Instructions (`AGENTS.md` & `CLAUDE.md`)**](docs/best-practices/01-rules-and-instructions.md)
 3. [**Type 2: Skills, Progressive Disclosure, & Self-Evolution (`SKILL.md`)**](docs/best-practices/02-skills-and-progressive-disclosure.md)
 4. [**Type 3: Lifecycle Hooks, Runtime Guards, & Information-Flow Control**](docs/best-practices/03-lifecycle-hooks-and-deterministic-guards.md)

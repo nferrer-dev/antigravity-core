@@ -22,6 +22,7 @@ Execute the chosen path using the designated tooling:
    `python .codex/skills/comprehend-problem/scripts/structural_graph_polyfill.py <target_directory> <output_json_path>` (or `python ~/.codex/skills/comprehend-problem/scripts/structural_graph_polyfill.py <target_directory> <output_json_path>`)
    Point `<output_json_path>` at the session scratchpad directory (see Section 3).
 3. Either engine yields a JSON graph.
+4. **Structural Pattern, Framing & History Routing**: Pair AST graph mapping with `ast-grep` for structural AST code-pattern search/refactoring, `how` for multi-angle architectural comprehension, `why` for git/ADR historical rationale, and `sharpen` or `reframe` before execution when tightening or mapping ambiguous pre-work briefs.
 
 ### B. Logical (Local Z3 Polyfill)
 1. Translate the problem requirements into formal constraints.

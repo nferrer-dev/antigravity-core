@@ -894,6 +894,7 @@ def _run_repo_ruff_check(repo_root: Path, pyproj_text: str) -> List[str]:
         "-m",
         "ruff",
         "check",
+        "--no-cache",
         "--quiet",
         "--output-format=concise",
         "--extend-exclude",
@@ -2248,7 +2249,7 @@ def _resolve_oss_adapter_args(resolved: Path, tool: str, cmd_args: Tuple[str, ..
 def run_oss_adapters(repo_root: Path) -> Dict[str, Any]:
     """Run optional OSS static adapters emitting structured PASS | FAIL | TOOL_UNAVAILABLE receipts."""
     resolved = repo_root.resolve()
-    ruff_args = ("check", "--quiet", "--output-format=concise", "--extend-exclude", "scratch", ".")
+    ruff_args = ("check", "--no-cache", "--quiet", "--output-format=concise", "--extend-exclude", "scratch", ".")
     adapters = [_probe_single_oss_tool(resolved, "ruff", ruff_args, "")]
     for tool, cmd_args, req_rel in _OSS_ADAPTER_SPECS:
         effective_args = _resolve_oss_adapter_args(resolved, tool, cmd_args)
@@ -2274,7 +2275,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--build-ledger",
         nargs=2,
         metavar=("REPO_ROOT", "OUT_JSON"),
-        help="Build 100% repository file_coverage_ledger JSON.",
+        help="Build 100%% repository file_coverage_ledger JSON.",
     )
     parser.add_argument(
         "--audit-repo",

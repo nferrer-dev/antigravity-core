@@ -107,10 +107,10 @@ class TestOpenCodeValidateTreeLiveTree(unittest.TestCase):
 class TestOpenCodeValidateTreeMeta(unittest.TestCase):
     """Meta checks on expected skill & agent inventory."""
 
-    def test_expected_40_skills_present(self):
+    def test_expected_48_skills_present(self):
         skills_dir = REPO_ROOT / ".opencode" / "skills"
         found = sorted(p.name for p in skills_dir.iterdir() if p.is_dir())
-        self.assertEqual(len(vt.EXPECTED_OPENCODE_SKILLS), 40)
+        self.assertEqual(len(vt.EXPECTED_OPENCODE_SKILLS), 48)
         self.assertEqual(found, sorted(vt.EXPECTED_OPENCODE_SKILLS))
 
     def test_expected_agents_present(self):

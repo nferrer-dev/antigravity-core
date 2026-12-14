@@ -57,6 +57,16 @@ class TestFormalRadarRunnerZ3(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "constant_bounds"):
                 z3_radar.prove_head_tail_truncation_preservation()
 
+    def test_z3_tla_engine_and_tool_probe_safety(self) -> None:
+        report = z3_radar.prove_tla_engine_and_tool_probe_safety()
+        self.assertEqual(report["allowed_engines"], ["lean", "quint", "tla", "z3"])
+        self.assertIn("unsafe_tla_cmd_rejected", report["z3_laws"])
+        self.assertIn("unallowlisted_entrypoint_rejected", report["z3_laws"])
+        self.assertIn("argfile_at_token_rejected", report["z3_laws"])
+        self.assertIn("jvm_prop_or_log_flag_rejected", report["z3_laws"])
+        self.assertIn("tla_probe_secret_refused", report["witnesses"])
+        self.assertGreaterEqual(report["b1_b2_live_vectors_checked"], 14)
+
     def test_z3_end_to_end_runner_summary_and_manifest_registration(self) -> None:
         summary = z3_radar.run_all_proofs()
         self.assertEqual(summary["status"], "PROVED")

@@ -45,7 +45,8 @@
           "enum": [
             "quint",
             "z3",
-            "lean"
+            "lean",
+            "tla"
           ]
         },
         "spec_path": {

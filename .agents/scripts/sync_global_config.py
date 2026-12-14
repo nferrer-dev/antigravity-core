@@ -9,6 +9,7 @@ endings, zero stray control bytes) with the canonical `.agents/AGENTS.md` in
 Usage:
     python .agents/scripts/sync_global_config.py --check
     python .agents/scripts/sync_global_config.py --apply [--backup-dir <dir>]
+    python -B .agents/scripts/sync_global_config.py --doctor [--json]
 """
 import argparse
 import hashlib
@@ -470,6 +471,9 @@ def _create_directory_junction(src_dir, dst_dir):
 
         _winapi.CreateJunction(str(src_dir), str(dst_dir))
     except Exception:
+        dst_path = Path(dst_dir)
+        if dst_path.is_dir() and not dst_path.is_symlink() and not any(dst_path.iterdir()):
+            dst_path.rmdir()
         os.symlink(str(src_dir), str(dst_dir), target_is_directory=True)
 
 
@@ -2364,6 +2368,118 @@ def _self_test_opencode_sync(repo_root, tmp_path, fake_global, fake_backup):
     return []
 
 
+def _load_harness_core_module(repo_root, module_name):
+    """Load a harness_core module from repo_root without writing bytecode."""
+    import importlib.util
+
+    mod_path = Path(repo_root) / "harness_core" / f"{module_name}.py"
+    if not mod_path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location(f"_sgc_{module_name}", str(mod_path))
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    prev_no_bc = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = prev_no_bc
+    return mod
+
+
+def _resolve_doctor_probes(repo_root, probe_fn, statechart_fn):
+    """Resolve local tool and statechart probe callables from harness_core when omitted."""
+    if probe_fn is None:
+        rr = _load_harness_core_module(repo_root, "radar_runner")
+        probe_fn = rr.probe_local_tools if rr is not None else (lambda _p: {})
+    if statechart_fn is None:
+        sr = _load_harness_core_module(repo_root, "statechart_runner")
+        statechart_fn = sr.doctor_report if sr is not None else dict
+    return probe_fn, statechart_fn
+
+
+def _build_doctor_payload(repo_root, probe_fn=None, statechart_fn=None):
+    """Collect read-only local CLI and formal toolchain status via harness_core."""
+    p_fn, s_fn = _resolve_doctor_probes(repo_root, probe_fn, statechart_fn)
+    local_tools = p_fn(Path(repo_root))
+    sc_report = s_fn()
+    available = sorted(
+        k
+        for k, v in local_tools.items()
+        if isinstance(v, dict) and v.get("status") == "available"
+    )
+    unavailable = sorted(k for k in local_tools if k not in available)
+    return {
+        "status": "ok",
+        "repo_root": str(Path(repo_root).resolve()),
+        "local_tools": local_tools,
+        "statechart": sc_report,
+        "summary": {
+            "available_count": len(available),
+            "unavailable_count": len(unavailable),
+            "available": available,
+            "unavailable": unavailable,
+        },
+    }
+
+
+def _format_doctor_lines(payload):
+    """Format concise human-readable diagnostics for --doctor output."""
+    sc = payload.get("statechart") or {}
+    summary = payload["summary"]
+    lines = [
+        "Tool Doctor (%s)" % payload["repo_root"],
+        "Available (%d): %s" % (summary["available_count"], ", ".join(summary["available"]) or "none"),
+        "Unavailable (%d): %s" % (summary["unavailable_count"], ", ".join(summary["unavailable"]) or "none"),
+        "Statechart ready: %s (js=%s, tla2tools=%s)"
+        % (bool(sc.get("ready")), sc.get("js_runtime"), bool(sc.get("tla2tools_exists"))),
+    ]
+    for key in ("ast-grep", "noodle", "quint", "z3", "tla2tools"):
+        info = (payload.get("local_tools") or {}).get(key) or {}
+        lines.append(
+            "  - %s: %s (%s)" % (key, info.get("status", "unknown"), info.get("version") or "not installed")
+        )
+    return lines
+
+
+def run_doctor(repo_root, as_json=False, probe_fn=None, statechart_fn=None):
+    """Run strictly read-only CLI and formal-verification toolchain diagnostics."""
+    prev_no_bc = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        payload = _build_doctor_payload(repo_root, probe_fn=probe_fn, statechart_fn=statechart_fn)
+    finally:
+        sys.dont_write_bytecode = prev_no_bc
+    if as_json:
+        return 0, [json.dumps(payload, indent=2)]
+    return 0, _format_doctor_lines(payload)
+
+
+def _self_test_doctor(repo_root):
+    """Verify --doctor JSON and text structure using deterministic probes."""
+    fake_tools = {
+        "ast-grep": {"status": "available", "version": "ast-grep 0.51.4", "path": "ast-grep"},
+        "noodle": {"status": "available", "version": "v0.1.5", "path": "noodle"},
+        "quint": {"status": "available", "version": "0.35.0", "path": "quint"},
+        "z3": {"status": "available", "version": "5.5.0.0", "python": sys.executable},
+        "tla2tools": {"status": "available", "version": "Version 2.19", "tla2tools_exists": True},
+    }
+    fake_sc = {"ready": True, "js_runtime": "node (24, 14, 0)", "tla2tools_exists": True}
+    code_j, lines_j = run_doctor(
+        repo_root, as_json=True, probe_fn=lambda _r: fake_tools, statechart_fn=lambda: fake_sc
+    )
+    code_t, lines_t = run_doctor(
+        repo_root, as_json=False, probe_fn=lambda _r: fake_tools, statechart_fn=lambda: fake_sc
+    )
+    parsed = json.loads("\n".join(lines_j))
+    if code_j != 0 or code_t != 0 or parsed.get("status") != "ok":
+        return ["Self-test failed: doctor returned non-zero or invalid status"]
+    if parsed["summary"]["available_count"] != len(fake_tools) or not any("tla2tools:" in ln for ln in lines_t):
+        return ["Self-test failed: doctor summary mismatch"]
+    return []
+
+
 def run_self_test(repo_root):
     """Run an isolated tempdir self-test of sync_global_config."""
     import tempfile
@@ -2389,6 +2505,7 @@ def run_self_test(repo_root):
             lambda: _self_test_dangling_skill_junctions(tmp_path),
             lambda: _self_test_retired_pruning_and_backups(repo_root, tmp_path),
             lambda: _self_test_copy_mode_and_tpa(repo_root, tmp_path),
+            lambda: _self_test_doctor(repo_root),
         ):
             errs = step()
             if errs:
@@ -2416,6 +2533,8 @@ def main():
         "--apply", action="store_true", help="Normalize LF and sync global configs."
     )
     group.add_argument("--self-test", action="store_true", help="Run isolated self-test.")
+    group.add_argument("--doctor", action="store_true", help="Check local CLI and formal tool readiness (read-only).")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output (with --doctor).")
     parser.add_argument(
         "--backup-dir",
         default=None,
@@ -2442,6 +2561,8 @@ def main():
     repo_root = Path(__file__).resolve().parents[2]
     if args.self_test:
         code, lines = run_self_test(repo_root)
+    elif args.doctor:
+        code, lines = run_doctor(repo_root, as_json=args.json)
     else:
         global_config_dir = Path.home() / ".gemini" / "config"
         claude_dir = Path.home() / CLAUDE_DIR_NAME

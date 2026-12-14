@@ -19,6 +19,7 @@ When the user triggers this skill, autonomously bootstrap the current repository
 
 - **Structural Preparation:** Create an empty `tests/` directory in the root of the workspace to structurally prepare for the Agentic TDD Protocol (`.opencode/rules/tdd.md`).
 - **Language-Agnostic Scope Constraint:** Do NOT attempt to dynamically detect languages, and do NOT modify lockfiles or dependency graphs (like `package.json` or `go.mod`) to install frameworks. Maintain a purely language-agnostic structural scaffold.
+- **Verification & Formal Follow-Ups (Optional):** When onboarding repositories needing end-to-end user verification suites or formal state-machine invariants, follow up with `create-verification-skill` and `create-formal-verification-skill`.
 
 ## 3. CI/CD Mocking (Bounded Pre-Flight Gate)
 

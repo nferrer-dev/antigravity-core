@@ -40,7 +40,7 @@ Generic, repo-agnostic playbook for continuous read-only bug hunting, static/typ
    - Check boundary conditions, fail-closed error paths, resource cleanup, concurrency locks, and performance regressions (redundant I/O or quadratic loops on hot paths).
 
 5. **Layers 3-4: Diff-Triggered Formal Verification (`formal/manifest.json`)**
-   Inspect `formal` output validated against [formal_manifest.schema.json](./formal_manifest.schema.json) (noting `resolved_python` to see which interpreter executed Python/Z3 checks):
+   Inspect `formal` output validated against [formal_manifest.schema.json](./formal_manifest.schema.json) (`quint`, `z3`, `lean`, and `tla` with ephemeral temp `-metadir`/`--out` isolation and `TLA2TOOLS` env resolution; note `resolved_python` to see which interpreter executed Python/Z3 checks):
    - When `formal.status == "failed"` or `formal.status == "invalid_manifest"`: escalate immediately as **P0** (if a safety invariant or trace replay broke) or **P1** (if manifest validation or typecheck failed), including failing invariants and head/tail command output.
    - When `formal.status == "skipped"`: confirm watched sources had no changes or deletions during the diff window (re-run with `--force-formal` only when requested or doing a full audit).
    - When `formal.status == "no_manifest"`: nominate 1 or 2 bounded starter formal targets (for example: state-machine transitions, lease/lock mutual exclusion, admission/guard predicates, or conservation bounds) rather than modeling an entire repository.
