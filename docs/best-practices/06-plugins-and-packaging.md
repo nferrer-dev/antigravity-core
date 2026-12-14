@@ -46,7 +46,7 @@ enforce the exact **8-key `ALLOWED_PLUGIN_FIELDS` whitelist**:
   "name": "antigravity-core",
   "displayName": "Antigravity Core Harness-Nexus",
   "version": "1.0.0",
-  "description": "Distributable 2026 Agentic Harness plugin bundling rules, 39 skills, hooks, and MCP configurations.",
+  "description": "Distributable 2026 Agentic Harness plugin bundling rules, 40 skills, hooks, and MCP configurations.",
   "disabled": true,
   "suggestedPrompts": [
     "Run Stage 0 comprehension on this repository",

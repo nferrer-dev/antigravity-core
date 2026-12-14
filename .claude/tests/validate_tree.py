@@ -110,6 +110,7 @@ EXPECTED_CLAUDE_SKILLS = (
     "teach",
     "make-interfaces-feel-better",
     "interaction-design",
+    "ast-grep",
 )
 EXPECTED_CLAUDE_AGENTS = (
     "stage3-design-reviewer",

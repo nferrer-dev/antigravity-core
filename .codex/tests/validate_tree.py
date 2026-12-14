@@ -146,6 +146,7 @@ EXPECTED_CODEX_SKILLS = (
     "teach",
     "make-interfaces-feel-better",
     "interaction-design",
+    "ast-grep",
 )
 INTERNAL_COMMITTEE_SKILLS = (
     "markdown-style-expert",

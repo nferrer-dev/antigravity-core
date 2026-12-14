@@ -1,4 +1,4 @@
-"""Tests for the 16 adopted MIT-licensed skills, runtime helpers, and 4-tree parity."""
+"""Tests for the 17 adopted MIT-licensed skills, runtime helpers, and 4-tree parity."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import importlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,8 +32,9 @@ ADOPTED_SKILLS = (
     "teach",
     "make-interfaces-feel-better",
     "interaction-design",
+    "ast-grep",
 )
-EXCLUDED_SKILLS = ("frontend-design", "ast-grep", "benny", "comment-sicko", "no-comments")
+EXCLUDED_SKILLS = ("frontend-design", "benny", "comment-sicko", "no-comments")
 SHIM_RELPATHS = (
     "skills/meditate/scripts/snapshot.py",
     "skills/ruminate/scripts/extract-conversations.py",
@@ -57,6 +59,7 @@ EXPECTED_REFS = (
     "interaction-design/references/animation-libraries.md",
     "interaction-design/references/microinteraction-patterns.md",
     "interaction-design/references/scroll-animations.md",
+    "ast-grep/references/rule_reference.md",
 )
 
 
@@ -66,7 +69,7 @@ def _h2_headings(md_path: Path) -> list[str]:
 
 
 class TestAdoptedSkillsParityAndSafety(unittest.TestCase):
-    """Verify 4-tree parity, MIT attribution, exclusions, and zero PII across all 16 skills."""
+    """Verify 4-tree parity, MIT attribution, exclusions, and zero PII across all 17 skills."""
 
     def test_exclusions_absent_and_adopted_skills_present(self) -> None:
         for tree in TREES:
@@ -288,6 +291,45 @@ class TestAdoptedScriptRuntimeSmoke(unittest.TestCase):
             )
             self.assertEqual(res_nonempty.returncode, 2, res_nonempty.stdout + res_nonempty.stderr)
             self.assertEqual(keep.read_text(encoding="utf-8"), "keep\n")
+
+    def test_ast_grep_cli_stdin_smoke(self) -> None:
+        skill_text = (REPO_ROOT / ".agents" / "skills" / "ast-grep" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("stopBy: end", skill_text)
+        self.assertIn("@'", skill_text)
+        self.assertIn("`sg` is deprecated", skill_text)
+        ast_grep = shutil.which("ast-grep")
+        if ast_grep is None:
+            return
+        snippet = "async function test() { await fetch(); }\n"
+        run_res = subprocess.run(
+            [ast_grep, "run", "--pattern", "await $EXPR", "--lang", "javascript", "--stdin"],
+            input=snippet,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
+        self.assertEqual(run_res.returncode, 0, run_res.stderr)
+        self.assertIn("await fetch()", run_res.stdout)
+        rule = (
+            "id: test\n"
+            "language: javascript\n"
+            "rule:\n"
+            "  kind: function_declaration\n"
+            "  has:\n"
+            "    pattern: await $EXPR\n"
+            "    stopBy: end\n"
+        )
+        scan_res = subprocess.run(
+            [ast_grep, "scan", "--inline-rules", rule, "--stdin"],
+            input=snippet,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
+        self.assertEqual(scan_res.returncode, 0, scan_res.stderr)
+        self.assertIn("await fetch()", scan_res.stdout)
 
 
 if __name__ == "__main__":

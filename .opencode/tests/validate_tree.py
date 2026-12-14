@@ -118,6 +118,7 @@ EXPECTED_OPENCODE_SKILLS = (
     "teach",
     "make-interfaces-feel-better",
     "interaction-design",
+    "ast-grep",
 )
 EXPECTED_OPENCODE_AGENTS = (
     "stage3-design-reviewer",

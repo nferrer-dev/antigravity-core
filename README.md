@@ -151,9 +151,9 @@ flowchart TD
 
 ---
 
-## 🛠️ The Ecosystem (39 Skills & Declarative Subagents)
+## 🛠️ The Ecosystem (40 Skills & Declarative Subagents)
 
-Antigravity executes these protocols via the 39 dynamic skills in
+Antigravity executes these protocols via the 40 dynamic skills in
 `.agents/skills/` and declarative read-only subagent manifests in
 `.agents/agents/` (`stage3-design-reviewer.md`, `stage4-code-auditor.md`):
 
@@ -230,6 +230,8 @@ Antigravity executes these protocols via the 39 dynamic skills in
   critique, git/ADR historical rationale, and progressive plain-English teaching.
 - `make-interfaces-feel-better` & `interaction-design`: Frontend design
   engineering craft, microinteractions, and `prefers-reduced-motion` safety.
+- `ast-grep`: Structural AST code search and refactoring via the `ast-grep`
+  CLI (`references/rule_reference.md`).
 
 ### Central Read-Only Radars & Formal Verification Manifests
 

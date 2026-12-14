@@ -179,3 +179,7 @@ enabled = false
 [[skills.config]]
 path = ".agents/skills/interaction-design/SKILL.md"
 enabled = false
+
+[[skills.config]]
+path = ".agents/skills/ast-grep/SKILL.md"
+enabled = false
