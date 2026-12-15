@@ -54,6 +54,24 @@
         "_truncate_text enforces output length <= MAX_OUTPUT_CHARS while preserving both TRUNCATE_HEAD_CHARS prefix and TRUNCATE_TAIL_CHARS suffix.",
         "TLA+ formal specs allow engine='tla' only with read-only commands, ephemeral -metadir/--out temp isolation, and secret-refused tla2tools probing."
       ]
+    },
+    {
+      "id": "factory-state-safety-z3",
+      "engine": "z3",
+      "spec_path": "formal/factory_state_safety_z3.py",
+      "verify_command": "python -m pytest -q -p no:cacheprovider .agents/tests/test_formal_factory_state_z3.py",
+      "trace_replay_test": ".agents/tests/test_formal_factory_state_z3.py",
+      "watched_sources": [
+        "harness_core/factory_state.py"
+      ],
+      "invariants": [
+        "Monotonic 4-tier escalation advances current_tier within 0..3 across attempts 1..4, saturates at tier 3, and halts the run as HALTED_ESCALATED with task ESCALATED on attempt 5.",
+        "Run admission enforces absorbing HALTED_* states, dual contract+stage3 approval, web-taint precedence over quota, hard total_invocations <= max_total_invocations ceiling, and baseline clean_verified gating.",
+        "Strict cross-wave dependency ordering (wave(u) < wave(v)) guarantees DAG acyclicity, same-wave globs stay disjoint, and next_batch enforces a strict wave barrier.",
+        "Fail-closed patch firewall ensures protected harness/secret paths, out-of-scope globs, blocked modes, secrets, and untrusted taint dominate task/contract allow globs while requiring both task and contract scope intersection.",
+        "Task and wave completion require verified patch_sha256, latest PASS on all 5 mandatory QC layers (plus L7 and baseline eval when require_baseline=1), and rollback_wave invalidates stale patch/QC/eval state.",
+        "Brownfield eval_baseline enforces anti-gaming non-regression on passed tests, total tests (unless allow_test_refactor=1), new failing tests, lint exits/warnings, and build exit codes, with tamper-evident SHA-256 event chain verification."
+      ]
     }
   ]
 }

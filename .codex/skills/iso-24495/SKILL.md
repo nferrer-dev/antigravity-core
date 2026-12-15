@@ -1,6 +1,7 @@
 ---
 name: iso-24495
 description: Rewrites dense, bureaucratic, or jargon-heavy text into plain language using ISO 24495-1:2023 governing principles (relevant, findable, understandable, usable) with dedicated technique layers for English and Traditional Chinese. Use when reports, emails, documentation, UI text, announcements, explanations, or AI output must be easy for intended readers to find, understand on first reading, and act on (plain language rewrite, apply ISO 24495, make this clearer for readers, de-jargon this, 淺白改寫, 白話改寫, 去公文腔, 讓讀者一次看懂). Do not use for creative or literary writing, or for machine-parsed controlled language.
+license: MIT
 ---
 
 # ISO 24495-1 Plain Language (English + Traditional Chinese)

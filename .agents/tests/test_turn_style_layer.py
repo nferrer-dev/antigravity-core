@@ -597,5 +597,76 @@ class TestTurnStyleLayer(unittest.TestCase):
             self.assertIn(tok, doc03, f"Guide 03 missing {tok!r}")
 
 
+    def _assert_plain_skill_tree_parity(self, skill_name: str, expected_files: tuple[str, ...]) -> None:
+        trees = (REPO_ROOT / ".agents", CL_DIR, CX_DIR, REPO_ROOT / ("." + "opencode"))
+        base_dir = trees[0] / "skills" / skill_name
+        for rel in expected_files:
+            base_bytes = (base_dir / rel).read_bytes()
+            self.assertFalse(base_bytes.startswith(b"\xef\xbb\xbf"), f"BOM in {skill_name}/{rel}")
+            self.assertNotIn(b"\r", base_bytes, f"CRLF in {skill_name}/{rel}")
+            for tree_dir in trees[1:]:
+                peer = tree_dir / "skills" / skill_name / rel
+                self.assertTrue(peer.is_file(), f"Missing {peer}")
+                self.assertEqual(peer.read_bytes(), base_bytes, f"Drift in {peer}")
+        for tree_dir in trees:
+            skill_md = (tree_dir / "skills" / skill_name / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("license: MIT", skill_md, f"Missing license: MIT in {tree_dir}/{skill_name}")
+
+    def _assert_constitutions_and_turn_style_shims(self) -> None:
+        constitutions = (
+            REPO_ROOT / ".agents" / ("AGE" + "NTS.md"),
+            REPO_ROOT / ("CLAU" + "DE.md"),
+            REPO_ROOT / ("COD" + "EX.md"),
+            REPO_ROOT / ("OPEN" + "CODE.md"),
+        )
+        required_tokens = (
+            "Plain-Language Communication Protocol",
+            "plain-writing",
+            "iso-24495",
+            "Lead with a 2\u20134 Sentence Plain-English Takeaway",
+            "No Invented Shorthand",
+            "Keep Harness Terms Backstage",
+            "Explain Numbers & Ask Concrete Questions",
+        )
+        for doc_path in constitutions:
+            doc_txt = doc_path.read_text(encoding="utf-8")
+            for tok in required_tokens:
+                self.assertIn(tok, doc_txt, f"{doc_path.name} missing {tok!r}")
+
+        for hook_path, harness in ((AG_HOOK_PY, "antigravity"), (CL_HOOK_PY, "claude"), (CX_HOOK_PY, "codex")):
+            raw = hook_path.read_bytes()
+            self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), f"BOM in {hook_path}")
+            self.assertNotIn(b"\r", raw, f"CRLF in {hook_path}")
+            src = raw.decode("utf-8")
+            self.assertLessEqual(len(src.splitlines()), 30, f"{hook_path} > 30 lines")
+            self.assertIn(f'_DEFAULT_HARNESS = "{harness}"', src)
+
+        mod = _load_mod("b4_ts_parity", TURN_STYLE_PY)
+        style_txt = CL_STYLE_MD.read_text(encoding="utf-8")
+        for label, body in (("PLAIN_DIRECT_CONTRACT", mod.PLAIN_DIRECT_CONTRACT), ("plain-direct.md", style_txt)):
+            self.assertIn("plain-writing", body, label)
+            self.assertIn("iso-24495", body, label)
+
+    def test_four_harness_plain_writing_iso_and_constitution_parity(self):
+        self._assert_plain_skill_tree_parity(
+            "plain-writing",
+            ("SKILL.md", "LICENSE", "plain-writing-edge-cases.md"),
+        )
+        self._assert_plain_skill_tree_parity(
+            "iso-24495",
+            (
+                "SKILL.md",
+                "LICENSE",
+                "iso-24495-edge-cases.md",
+                "examples/before-after-en.md",
+                "examples/before-after-zh.md",
+                "references/principles.md",
+                "references/english-techniques.md",
+                "references/chinese-techniques.md",
+            ),
+        )
+        self._assert_constitutions_and_turn_style_shims()
+
+
 if __name__ == "__main__":
     unittest.main()

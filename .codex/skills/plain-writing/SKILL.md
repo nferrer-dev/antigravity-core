@@ -1,6 +1,7 @@
 ---
 name: plain-writing
 description: Writes and edits prose in a plain and boring style using simple everyday words, complete sentences, no dashes, no jargon, and no analogies. Use when drafting or revising documents, Notion pages, reports, summaries, READMEs, emails, slides, commit messages, or PR descriptions, or when the user invokes /plain-writing deslopify, asks to deslopify an agent response, or asks to simplify, clean up, tighten, reword, or make writing clearer. Do not use for code syntax itself, only for the prose around it.
+license: MIT
 ---
 
 # Plain writing

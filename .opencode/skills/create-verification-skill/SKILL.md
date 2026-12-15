@@ -33,7 +33,7 @@ Write `verify-<app>/SKILL.md` under `.opencode/skills/` with valid YAML frontmat
 
 ## 3. Seed the feature map
 
-Create `verify-<app>/features/README.md` under `.opencode/skills/` plus one file per top user-facing feature (3 to 5 to start). Follow the layout in [references/feature-map-example/README.md](references/feature-map-example/README.md): one index README and one file per feature with the four H2 headings `Sub-features`, `How to get to it (user POV)`, `Driving it with <harness>`, and `Gotchas`. Never weaken a journey to hide missing seed preconditions; log the gap in `Gotchas` and report failure.
+Create `verify-<app>/features/README.md` under `.opencode/skills/` plus one file per top user-facing feature (3 to 5 to start). Follow the layout in [references/feature-map-example/README.md](references/feature-map-example/README.md) (index) and its sample feature files [references/feature-map-example/create-note.md](references/feature-map-example/create-note.md) and [references/feature-map-example/search.md](references/feature-map-example/search.md): one index README and one file per feature with the four H2 headings `Sub-features`, `How to get to it (user POV)`, `Driving it with <harness>`, and `Gotchas`. Never weaken a journey to hide missing seed preconditions; log the gap in `Gotchas` and report failure.
 
 ## 4. Prove the generated skill before handing it over
 
