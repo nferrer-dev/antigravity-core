@@ -151,6 +151,16 @@ class RadarRunnerTests(unittest.TestCase):
         self.assertIn("--fail-on-layer1", r2)
         self.assertIn("Local Run-Outcome Telemetry", r2)
         self.assertIn("formal/manifest.json", r2)
+        r3_path = RADARS_DIR / "RADAR_3_REHABILITATION.md"
+        self.assertTrue(r3_path.is_file())
+        r3 = r3_path.read_text(encoding="utf-8")
+        self.assertIn("python -B -S", r3)
+        self.assertIn("rehab --repo <path>", r3)
+        self.assertIn("rehab-radar (<project>)", r3)
+        self.assertIn("radar_runs", r3)
+        self.assertIn("routine_no_update", r3)
+        self.assertIn("C901", r3)
+        self.assertIn("1 to 3", r3)
 
     def test_inventory_collects_manifests_and_refuses_secrets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -423,6 +433,343 @@ class RadarRunnerTests(unittest.TestCase):
                 with contextlib.redirect_stdout(io.StringIO()):
                     rc_bad = radar_runner.main(["verify", "--repo", str(root), "--json"])
             self.assertEqual(rc_bad, 1)
+
+    def test_cli_rehab_exit_codes_and_output_shape(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "src").mkdir()
+            (root / "src" / "main.py").write_text("def f(x):\n    return x + 1\n", encoding="utf-8")
+            fake = {"status": "passed", "returncode": 0, "command": ["fake"], "stdout": "", "stderr": ""}
+            buf = io.StringIO()
+            responses = [dict(fake, stdout="true"), fake, fake, fake]
+            with mock.patch.object(radar_runner, "_run_readonly_cmd", side_effect=responses):
+                with contextlib.redirect_stdout(buf):
+                    rc = radar_runner.main(["rehab", "--repo", str(root), "--rotate-subsystem", "--json"])
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(payload["command"], "rehab")
+            repo = payload["repos"][0]
+            self.assertEqual(repo["status"], "ok")
+            self.assertEqual(repo["summary"]["code_files"], 1)
+            self.assertEqual(repo["rotating_subsystem"]["selected"], "src")
+            self.assertIn("style_gate", repo)
+            self.assertEqual(radar_runner.main(["rehab", "--repo", str(root / "missing")]), 1)
+
+    def _assert_partial(self, tool: str, failure: str, code: int = 0) -> None:
+        section = {"ruff": "complexity", "ty": "ty", "vulture": "dead_code"}[tool]
+
+        def which(name):
+            return None if name == tool and failure == "unavailable" else name
+
+        def invoke(argv, **kwargs):
+            if argv[0] != tool:
+                return subprocess.CompletedProcess(argv, 0, "true" if argv[0] == "git" else "", "")
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            if failure == "error":
+                raise OSError("cannot start")
+            return subprocess.CompletedProcess(argv, code, "unparsed" if failure == "invalid_output" else "f.py:1: bad", "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "f.py").write_text("x = 1\n", encoding="utf-8")
+            buf = io.StringIO()
+            with mock.patch.object(shutil, "which", side_effect=which), \
+                    mock.patch.object(subprocess, "run", side_effect=invoke), contextlib.redirect_stdout(buf):
+                rc = radar_runner.main(["rehab", "--repo", tmp, "--json"])
+        self.assertNotEqual(rc, 0)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["status"], "partial")
+        self.assertFalse(payload["silent_allowed"])
+        repo = payload["repos"][0]
+        self.assertEqual(repo["status"], "partial")
+        self.assertEqual(repo["incomplete_checks"], [section])
+        self.assertEqual(repo[section]["status"], failure)
+        self.assertIsNone(repo[section]["total_findings"])
+        self.assertIsNone(repo["summary"][section + "_findings"])
+
+    def test_rehab_missing_tool(self) -> None:
+        self._assert_partial("ruff", "unavailable")
+
+    def test_rehab_timeout(self) -> None:
+        self._assert_partial("ty", "timeout")
+
+    def test_rehab_os_error(self) -> None:
+        self._assert_partial("vulture", "error")
+
+    def test_rehab_crash_and_invalid_exits(self) -> None:
+        for tool, code in (("ruff", 2), ("ty", 2), ("ty", 101), ("vulture", 1), ("vulture", 2), ("ruff", -9)):
+            with self.subTest(tool=tool, code=code):
+                self._assert_partial(tool, "tool_error", code)
+
+    def test_rehab_unparsed_findings_are_not_clean(self) -> None:
+        for tool, code in (("ruff", 1), ("ty", 1), ("vulture", 3), ("ty", 0)):
+            with self.subTest(tool=tool):
+                self._assert_partial(tool, "invalid_output", code)
+
+    def test_rehab_style_read_error_keeps_healthy_peer(self) -> None:
+        for name in ("ruff.toml", ".ruff.toml", "pyproject.toml", ".pre-commit-config.yaml"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                self.assertTrue(self._check_style_failure(Path(tmp).resolve(), name))
+
+    def _check_style_failure(self, root: Path, name: str) -> bool:
+        bad, good = root / "bad", root / "good"
+        bad.mkdir()
+        good.mkdir()
+        (bad / name).write_text("# ruff C901\n", encoding="utf-8")
+        git_ok = {"status": "passed", "returncode": 0, "stdout": "true", "stderr": "", "command": ["git"]}
+        args = ["rehab", "--repo", str(bad), "--repo", str(good)]
+        output, plain = io.StringIO(), io.StringIO()
+        with mock.patch.object(radar_runner, "_run_readonly_cmd", return_value=git_ok), \
+                mock.patch.object(radar_runner, "safe_read_text", side_effect=PermissionError("denied")):
+            with contextlib.redirect_stdout(output):
+                self.assertNotEqual(radar_runner.main(args + ["--json"]), 0)
+            with contextlib.redirect_stdout(plain):
+                self.assertNotEqual(radar_runner.main(args), 0)
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["status"], "partial")
+        self.assertFalse(result["silent_allowed"])
+        failed, healthy = result["repos"]
+        self.assertEqual(failed["status"], "partial")
+        self.assertEqual(failed["incomplete_checks"], ["style_gate"])
+        style = failed["style_gate"]
+        self.assertEqual(style["read_status"][name], "unreadable")
+        if name.endswith(".yaml"):
+            self.assertIsNone(style["pre_commit_ruff"])
+            self.assertIsNone(style["pre_commit_c901"])
+        else:
+            self.assertIsNone(style["c901_mentioned_in"])
+            self.assertIsNone(style["c901_by_file"][name])
+        self.assertEqual(healthy["status"], "ok")
+        self.assertEqual(healthy["style_gate"]["read_status"][name], "absent")
+        self.assertIn(f"{bad}: status=partial", plain.getvalue())
+        self.assertIn("incomplete: style_gate", plain.getvalue())
+        self.assertIn(f"{good}: status=ok", plain.getvalue())
+        return True
+
+    def test_rehab_truncated_style_and_invalid_encoding_are_unknown(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "ruff.toml").write_bytes(b" " * radar_runner.MAX_READ_BYTES + b"C901")
+            (root / ".pre-commit-config.yaml").write_bytes(b"\xff")
+            style = radar_runner._rehab_style_gate(root)
+            self.assertEqual(style["status"], "partial")
+            self.assertIsNone(style["c901_mentioned_in"])
+            self.assertIsNone(style["pre_commit_ruff"])
+
+    def test_rehab_unexpected_stderr_is_not_clean(self) -> None:
+        raw = {"status": "passed", "returncode": 0, "stdout": "", "stderr": "could not read", "command": ["ty"]}
+        self.assertIsNone(radar_runner._rehab_command_summary(raw, 1)["total_findings"])
+
+    def test_rehab_read_error_on_stderr_or_stdout_not_counted_as_finding(self) -> None:
+        cases = (
+            ("ruff", "complexity", "", "module.py:1: could not read file"),
+            ("ruff", "complexity", "module.py:1: could not read file\n", ""),
+            ("ty", "ty", "", "module.py:1: could not read file"),
+            ("ty", "ty", "module.py:1: could not read file\n", ""),
+            ("vulture", "dead_code", "", "module.py:1: could not read file"),
+            ("vulture", "dead_code", "module.py:1: could not read file\n", ""),
+        )
+        for tool, section, stdout, stderr in cases:
+            with self.subTest(tool=tool, stdout=bool(stdout), stderr=bool(stderr)):
+                def invoke(argv, **kwargs):
+                    if argv[0] == tool:
+                        return subprocess.CompletedProcess(argv, 0, stdout, stderr)
+                    return subprocess.CompletedProcess(argv, 0, "true" if argv[0] == "git" else "", "")
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    (Path(tmp) / "f.py").write_text("x = 1\n", encoding="utf-8")
+                    buf = io.StringIO()
+                    with mock.patch.object(shutil, "which", side_effect=lambda name: name), \
+                            mock.patch.object(subprocess, "run", side_effect=invoke), \
+                            contextlib.redirect_stdout(buf):
+                        rc = radar_runner.main(["rehab", "--repo", tmp, "--json"])
+                self.assertNotEqual(rc, 0)
+                payload = json.loads(buf.getvalue())
+                self.assertEqual(payload["status"], "partial")
+                self.assertFalse(payload["silent_allowed"])
+                repo = payload["repos"][0]
+                self.assertEqual(repo["incomplete_checks"], [section])
+                self.assertEqual(repo[section]["status"], "invalid_output")
+                self.assertIsNone(repo[section]["total_findings"])
+                self.assertEqual(repo[section]["findings"], [])
+
+    def test_rehab_directory_read_failure_is_not_no_python(self) -> None:
+        def denied(_root, *, onerror, **_kwargs):
+            onerror(PermissionError("denied"))
+            return iter(())
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(os, "walk", side_effect=denied), \
+                mock.patch.object(radar_runner, "_git_lines", return_value=(0, ["true"])):
+            report = radar_runner.rehab_repo(Path(tmp), rotate_subsystem=True)
+        self.assertEqual(report["status"], "partial")
+        self.assertIn("file_inventory", report["incomplete_checks"])
+        for key in ("complexity", "ty", "dead_code"):
+            self.assertIsNone(report["summary"][key + "_findings"])
+
+    def test_rehab_truncated_sample_cannot_be_silent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "main.py").write_text("x = 1\n", encoding="utf-8")
+            ok = {"status": "passed", "returncode": 0, "command": ["fake"], "stdout": "", "stderr": ""}
+            many = "main.py:1:1: C901 example\n" * (radar_runner.REHAB_MAX_FINDINGS + 1)
+            responses = [dict(ok, stdout="true"), dict(ok, stdout=many), ok, ok]
+            output = io.StringIO()
+            with mock.patch.object(radar_runner, "_run_readonly_cmd", side_effect=responses), \
+                    contextlib.redirect_stdout(output):
+                self.assertEqual(radar_runner.main(["rehab", "--repo", tmp, "--json"]), 0)
+            result = json.loads(output.getvalue())
+            self.assertTrue(result["repos"][0]["truncated"])
+            self.assertFalse(result["silent_allowed"])
+
+    def test_rehab_all_tools_missing_text_and_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(shutil, "which", return_value=None):
+            (Path(tmp) / "main.py").write_text("x = 1\n", encoding="utf-8")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertNotEqual(radar_runner.main(["rehab", "--repo", tmp, "--json"]), 0)
+            repo = json.loads(buf.getvalue())["repos"][0]
+            for key in ("complexity", "ty", "dead_code"):
+                self.assertIsNone(repo["summary"][key + "_findings"])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertNotEqual(radar_runner.main(["rehab", "--repo", tmp]), 0)
+            self.assertIn("status=partial", buf.getvalue())
+            self.assertIn("ty", buf.getvalue())
+
+    def test_rehab_skips_external_link_during_line_count(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            outside = root.parent / "outside.py"
+            outside.write_text("not_for_scan = 1\n", encoding="utf-8")
+            link = root / "link.py"
+            try:
+                link.symlink_to(outside)
+                with mock.patch.object(radar_runner, "_count_file_lines") as read:
+                    scan = radar_runner._scan_rehab_files(root)
+                read.assert_not_called()
+            except (OSError, NotImplementedError):
+                link.write_text("not_for_scan = 1\n", encoding="utf-8")
+                fake_stat = os.stat_result((radar_runner.stat.S_IFLNK | 0o777, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+                with mock.patch.object(Path, "lstat", return_value=fake_stat), \
+                        mock.patch.object(radar_runner, "_count_file_lines") as read:
+                    scan = radar_runner._scan_rehab_files(root)
+                read.assert_not_called()
+            self.assertEqual(scan["skipped_links"], 1)
+
+    def test_rehab_real_tools_preserve_worktree_and_git_index(self) -> None:
+        for tool in ("git", "ruff", "ty", "vulture"):
+            self.assertIsNotNone(shutil.which(tool), f"Real integration requires {tool}")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = root / "main.py"
+            source.write_text("import math\n", encoding="utf-8")
+            (root / "secrets.py").write_text("not valid python !\n", encoding="utf-8")
+            _git_run(root, "init")
+            _git_run(root, "add", "main.py")
+            _git_run(root, "commit", "-m", "fixture")
+            changed = source.stat().st_mtime - 60
+            os.utime(source, (changed, changed))
+            index = root / ".git" / "index"
+
+            def snapshot():
+                return {p.relative_to(root): (p.read_bytes(), p.stat().st_mtime_ns)
+                        for p in root.rglob("*") if p.is_file() and (p == index or ".git" not in p.parts)}
+
+            before = snapshot()
+            self.assertIn(Path(".git/index"), before)
+            repo = radar_runner.rehab_repo(root)
+            self.assertEqual(before, snapshot())
+            self.assertEqual(repo["status"], "ok", repo)
+            self.assertEqual(repo["complexity"]["status"], "passed")
+            self.assertIn(repo["ty"]["status"], ("passed", "findings"))
+            self.assertEqual(repo["dead_code"]["returncode"], 3)
+            self.assertIn("math", " ".join(repo["dead_code"]["findings"]))
+            for key in ("complexity", "ty", "dead_code"):
+                self.assertNotIn("secrets.py", " ".join(repo[key]["findings"]))
+
+    def test_rehab_counts_hotspots_and_passes_exclusions_to_tools(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "src").mkdir()
+            (root / "src" / "big.py").write_text("".join(f"V{i} = {i}\n" for i in range(505)), encoding="utf-8")
+            (root / "src" / "test_big.py").write_text(
+                "".join(f"T{i} = {i}\n" for i in range(501)), encoding="utf-8"
+            )
+            (root / "src" / "logic.py").write_text("def f(x):\n    return x\n", encoding="utf-8")
+            (root / "secrets.py").write_text("protected = 1\n", encoding="utf-8")
+            (root / "credentials").mkdir()
+            (root / "credentials" / "config.py").write_text("protected = 2\n", encoding="utf-8")
+            (root / ".env").write_text("SECRET_VALUE=1\n", encoding="utf-8")
+            (root / "ruff.toml").write_text('[lint]\nselect = ["C901"]\n', encoding="utf-8")
+            (root / ".pre-commit-config.yaml").write_text(
+                "repos:\n- repo: ruff\n  hooks:\n  - id: ruff\n", encoding="utf-8"
+            )
+            before = {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+            calls: list[list[str]] = []
+
+            def fake_run(argv, repo_root, timeout_sec, truncate=True, required_modules=()):
+                calls.append(list(argv))
+                if argv[0] == "git":
+                    return {"status": "passed", "returncode": 0, "stdout": "true", "stderr": "", "command": argv}
+                if argv[0] == "ruff":
+                    return {
+                        "status": "failed",
+                        "returncode": 1,
+                        "command": list(argv),
+                        "stdout": "src/logic.py:1:5: C901 `f` is too complex (13 > 9)\n",
+                        "stderr": "",
+                    }
+                if argv[0] == "ty":
+                    return {
+                        "status": "failed",
+                        "returncode": 1,
+                        "command": list(argv),
+                        "stdout": "src/logic.py:1:1: warning[unused]\n",
+                        "stderr": "",
+                    }
+                return {
+                    "status": "failed",
+                    "returncode": 3,
+                    "command": list(argv),
+                    "stdout": "src/logic.py:1: unused function 'f'\n",
+                    "stderr": "",
+                }
+
+            with mock.patch.object(radar_runner, "_run_readonly_cmd", side_effect=fake_run), \
+                    mock.patch.object(radar_runner, "_count_file_lines", wraps=radar_runner._count_file_lines) as read:
+                res = radar_runner.rehab_repo(root, rotate_subsystem=True, timeout_sec=5)
+
+            self.assertEqual({call.args[0].name for call in read.call_args_list}, {"big.py", "test_big.py", "logic.py"})
+            self.assertEqual(res["summary"]["skipped_secret_files"], 2)
+            self.assertEqual(res["summary"]["skipped_secret_dirs"], 1)
+            git_calls = [c for c in calls if c[0] == "git"]
+            self.assertEqual(len(git_calls), 1)
+            self.assertEqual(git_calls[0][-2:], ["rev-parse", "--is-inside-work-tree"])
+            self.assertIn("diff.autoRefreshIndex=false", git_calls[0])
+            self.assertEqual(res["status"], "ok")
+            self.assertEqual(res["thresholds"], {"max_mccabe": 9, "max_file_lines": 500})
+            self.assertEqual(res["god_files"]["total"], 2)
+            self.assertEqual(res["god_files"]["prod_count"], 1)
+            self.assertEqual(res["god_files"]["test_count"], 1)
+            self.assertEqual(res["summary"]["complexity_findings"], 1)
+            self.assertEqual(res["summary"]["ty_findings"], 1)
+            self.assertEqual(res["summary"]["dead_code_findings"], 1)
+            self.assertEqual(res["style_gate"]["ruff_config_files"], ["ruff.toml"])
+            self.assertEqual(res["style_gate"]["c901_mentioned_in"], ["ruff.toml"])
+            self.assertTrue(res["style_gate"]["pre_commit_config"])
+            self.assertTrue(res["style_gate"]["pre_commit_ruff"])
+            self.assertFalse(res["style_gate"]["pre_commit_c901"])
+            tool_calls = [c for c in calls if c[0] != "git"]
+            self.assertEqual([c[0] for c in tool_calls], ["ruff", "ty", "vulture"])
+            for cmd in tool_calls:
+                self.assertIn("secret", " ".join(cmd))
+                self.assertIn("credential", " ".join(cmd))
+            self.assertIn("--no-fix", tool_calls[0])
+            self.assertIn("--select", tool_calls[0])
+            self.assertIn("C901", tool_calls[0])
+            self.assertIn("lint.mccabe.max-complexity = 9", tool_calls[0])
+            after = {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+            self.assertEqual(before, after)
 
     def test_collect_changed_files_large_git_log_not_truncated(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -775,9 +1122,12 @@ class RadarRunnerTests(unittest.TestCase):
             (git_root / "bom.py").write_bytes(b"\xef\xbb\xbfy = 2\r\n")
             (git_root / "untracked.py").write_bytes(b"z = 3\r\n")
 
+            idx = git_root / ".git" / "index"
+            idx_before = idx.read_bytes()
             git_res = radar_runner.check_changed_files_encoding(
                 git_root, ["unix.py", "bom.py", "win.ps1", "untracked.py"]
             )
+            self.assertEqual(idx.read_bytes(), idx_before)
             self.assertEqual(git_res["status"], "failed")
             git_by_path = {v["path"]: v["issues"] for v in git_res["violations"]}
             self.assertNotIn("unix.py", git_by_path)

@@ -1,8 +1,9 @@
-"""Strictly read-only, repo-agnostic Radar 1 (SOTA) & Radar 2 (Quality/Formal) runner.
+"""Repo-agnostic Radar 1 (SOTA), Radar 2 (Quality/Formal) & Radar 3 (Rehab) runner.
 
-Pure Python 3.11+ stdlib (`python -B -S` safe). Never mutates target repos,
-never writes bytecode caches into target repos, hard-refuses secret files,
-and validates/executes diff-triggered `formal/manifest.json` specifications.
+Pure Python 3.11+ stdlib (`python -B -S` safe). Requests no bytecode writes,
+filters protected paths on direct reads (external tools are not sandboxed),
+validates/executes diff-triggered `formal/manifest.json` specifications, and
+scans rehabilitation hotspots without changing code or style gates.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -39,6 +41,10 @@ MAX_SCRIPTS_LISTED = 100
 MAX_CHANGED_FINDINGS = 50
 MAX_OPENGREP_RESULTS = 50
 MAX_VENDORED_MANIFESTS = 100
+REHAB_MAX_MCCABE = 9
+REHAB_MAX_FILE_LINES = 500
+REHAB_MAX_HOTSPOTS = 50
+REHAB_MAX_FINDINGS = 50
 
 VENDOR_DIRS = frozenset({"vendor", "third_party"})
 SKIP_DIRS = frozenset(
@@ -219,6 +225,13 @@ PRECOMMIT_ID_RE = re.compile(r"^\s*-\s*id:\s*([^\s#]+)")
 MAKE_TARGET_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9_.-]*)\s*:")
 LOCK_KV_RE = re.compile(r'^(name|version)\s*=\s*"([^"]+)"')
 CONCISE_DIAG_RE = re.compile(r"^(.+?):\d+(?::\d+)?:\s")
+_REHAB_DIAG_PATTERNS: Dict[str, re.Pattern[str]] = {
+    "ruff": re.compile(r"^.+?:\d+:\d+:\s+(?:C901|[A-Z]{1,4}\d{3,4}|invalid-syntax:)\s+.+$"),
+    "ty": re.compile(r"^.+?:\d+:\d+:\s+(?:error|warning|info)\[[a-z0-9-]+\](?:\s+.+)?$"),
+    "vulture": re.compile(
+        r"^.+?:\d+:\s+(?:unused\s+\w+\s+'.+?'|unreachable\s+code\b.+?)(?:\s+\(\d+%\s+confidence\))?$"
+    ),
+}
 PYTHON_EXE_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?(?:\.exe)?$", re.IGNORECASE)
 PYTHON_ARG_TAKING_FLAGS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
 MODULE_PROBE_CODE = (
@@ -1189,7 +1202,10 @@ def _run_readonly_cmd(
     truncate: bool = True,
     required_modules: Sequence[str] = (),
 ) -> Dict[str, Any]:
-    prepared, err = _prepare_argv(argv, repo_root, required_modules=required_modules)
+    try:
+        prepared, err = _prepare_argv(argv, repo_root, required_modules=required_modules)
+    except OSError as exc:
+        return {"status": "error", "returncode": None, "command": list(argv), "stdout": "", "stderr": str(exc)}
     if prepared is None:
         return {"status": "unavailable", "returncode": None, "command": list(argv), "stdout": "", "stderr": err or ""}
     try:
@@ -1223,9 +1239,14 @@ def _run_readonly_cmd(
         return {"status": "error", "returncode": None, "command": prepared, "stdout": "", "stderr": str(exc)}
 
 
-def _git_lines(repo_root: Path, git_args: Sequence[str], timeout_sec: int) -> Tuple[int, List[str]]:
+def _git_lines(
+    repo_root: Path, git_args: Sequence[str], timeout_sec: int, refresh_index: bool = False
+) -> Tuple[int, List[str]]:
+    cmd = ["git", "--no-optional-locks", "--no-pager", "-c", "safe.directory=*", "-c", "core.quotepath=false"]
+    if not refresh_index:
+        cmd.extend(["-c", "diff.autoRefreshIndex=false"])
     res = _run_readonly_cmd(
-        ["git", "--no-pager", "-c", "safe.directory=*", "-c", "core.quotepath=false"] + list(git_args),
+        cmd + list(git_args),
         repo_root,
         timeout_sec,
         truncate=False,
@@ -1473,7 +1494,7 @@ def _git_encoding_context(
     eol_attrs = _git_eol_attrs(repo_root, checkable, timeout_sec)
     dirty_or_untracked: Set[str] = set()
     if autocrlf_true:
-        _, wt_dirty = _git_lines(repo_root, ["diff", "--name-only"], timeout_sec)
+        _, wt_dirty = _git_lines(repo_root, ["diff", "--name-only"], timeout_sec, refresh_index=True)
         _, untracked = _git_lines(repo_root, ["ls-files", "--others", "--exclude-standard"], timeout_sec)
         dirty_or_untracked.update(wt_dirty)
         dirty_or_untracked.update(untracked)
@@ -2354,6 +2375,393 @@ def verify_repo(
     }
 
 
+def _count_file_lines(path: Path) -> int:
+    """Count physical lines in a file without loading it whole into memory."""
+    total = 0
+    last = b""
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            total += chunk.count(b"\n")
+            last = chunk[-1:]
+    if last and last != b"\n":
+        total += 1
+    return total
+
+
+def _is_test_path(rel: str) -> bool:
+    parts = rel.lower().split("/")
+    if any(part in {"test", "tests", "__tests__"} for part in parts[:-1]):
+        return True
+    name = parts[-1]
+    return name.startswith("test_") or name.endswith("_test.py") or ".test." in name or ".spec." in name
+
+
+def _rehab_excluded(path: Path, root: Path, skipped: Dict[str, int], kind: str) -> bool:
+    if is_secret_path(path.relative_to(root)):
+        skipped["skipped_secret_" + kind] += 1
+        return True
+    try:
+        if stat.S_ISLNK(path.lstat().st_mode) or not path.resolve(strict=True).is_relative_to(root):
+            skipped["skipped_links"] += 1
+            return True
+    except (OSError, RuntimeError):
+        skipped["read_errors"] += 1
+        return True
+    return False
+
+
+def _rehab_scan_file(
+    fp: Path,
+    repo_root: Path,
+    skipped: Dict[str, int],
+    code_dirs: Set[str],
+    counts: Dict[str, int],
+    files: List[Dict[str, Any]],
+) -> bool:
+    if _rehab_excluded(fp, repo_root, skipped, "files") or fp.suffix.lower() not in CODE_EXTS:
+        return False
+    rel = fp.relative_to(repo_root)
+    if len(rel.parts) > 1 and rel.parts[0] not in ROTATION_EXCLUDED_DOT_DIRS:
+        code_dirs.add(rel.parts[0])
+    try:
+        lines = _count_file_lines(fp)
+    except OSError:
+        skipped["read_errors"] += 1
+        return fp.suffix.lower() == ".py"
+    kind = "test" if _is_test_path(rel.as_posix()) else "prod"
+    counts[kind] += 1
+    files.append({"path": rel.as_posix(), "lines": lines, "kind": kind})
+    return fp.suffix.lower() == ".py"
+
+
+def _rehab_filter_dirs(
+    dirpath: Path, dirnames: List[str], repo_root: Path, skipped: Dict[str, int]
+) -> List[str]:
+    kept: List[str] = []
+    for name in sorted(dirnames):
+        if not _is_skipped_dir(name) and not _rehab_excluded(dirpath / name, repo_root, skipped, "dirs"):
+            kept.append(name)
+    return kept
+
+
+def _rehab_god_files(files: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    oversized = [item for item in files if item["lines"] > REHAB_MAX_FILE_LINES]
+    oversized.sort(key=lambda item: (-item["lines"], item["path"]))
+    return {
+        "threshold_lines": REHAB_MAX_FILE_LINES,
+        "total": len(oversized),
+        "truncated": len(oversized) > REHAB_MAX_HOTSPOTS,
+        "prod_count": sum(1 for item in oversized if item["kind"] == "prod"),
+        "test_count": sum(1 for item in oversized if item["kind"] == "test"),
+        "top": oversized[:REHAB_MAX_HOTSPOTS],
+    }
+
+
+def _scan_rehab_files(repo_root: Path) -> Dict[str, Any]:
+    """Collect read-only line-count hotspots without reading secrets or escaping the repo."""
+    files: List[Dict[str, Any]] = []
+    counts = {"prod": 0, "test": 0}
+    has_python = False
+    skipped = {"skipped_secret_files": 0, "skipped_secret_dirs": 0, "skipped_links": 0, "read_errors": 0}
+    top_dirs: List[str] = []
+    code_dirs: Set[str] = set()
+
+    def note_error(_exc: OSError) -> None:
+        skipped["read_errors"] += 1
+
+    for dirpath, dirnames, filenames in os.walk(repo_root, onerror=note_error, followlinks=False):
+        dir_p = Path(dirpath)
+        dirnames[:] = _rehab_filter_dirs(dir_p, dirnames, repo_root, skipped)
+        if dir_p == repo_root:
+            top_dirs = [name for name in dirnames if not name.startswith(".")]
+        for fname in sorted(filenames):
+            if _rehab_scan_file(dir_p / fname, repo_root, skipped, code_dirs, counts, files):
+                has_python = True
+    return {
+        **skipped,
+        "rotation_candidates": sorted(code_dirs) or top_dirs,
+        "code_files_total": len(files),
+        "prod_files": counts["prod"],
+        "test_files": counts["test"],
+        "has_python": has_python,
+        "god_files": _rehab_god_files(files),
+    }
+
+
+_REHAB_PROTECTED = (
+    "*secret*", "*credential*", "*token*", "*private_key*", "*private-key*", "*privatekey*",
+    "id_rsa*", "id_ed25519*", "*.env*", *("*" + suffix for suffix in sorted(SECRET_SUFFIXES)),
+)
+_REHAB_EXCLUDES = (*LAYER1_EXTRA_EXCLUDES, *("**/" + pat for pat in _REHAB_PROTECTED))
+
+
+def _rehab_output_known(lines: Sequence[str], count: int, diag_re: re.Pattern[str]) -> bool:
+    """Do not silently discard warnings, parse failures or inconsistent summary totals."""
+    for line in lines:
+        line = line.strip()
+        if not line or (line == "All checks passed!" and not count):
+            continue
+        if diag_re.match(line):
+            continue
+        total = re.fullmatch(r"Found (\d+) (?:errors?|diagnostics?)\.?", line)
+        if not total or total[1] != str(count):
+            return False
+    return True
+
+
+def _rehab_classify_status(
+    status: str,
+    code: Optional[int],
+    finding_exit: int,
+    lines: Sequence[str],
+    findings: Sequence[str],
+    has_stderr: bool,
+    diag_re: re.Pattern[str],
+) -> str:
+    if status not in ("passed", "failed"):
+        return status
+    if code not in (0, finding_exit):
+        return "tool_error"
+    if has_stderr or (code == finding_exit and not findings) or not _rehab_output_known(lines, len(findings), diag_re):
+        return "invalid_output"
+    return "findings" if findings else "passed"
+
+
+def _rehab_command_summary(
+    res: Dict[str, Any], finding_exit: int, tool: Optional[str] = None
+) -> Dict[str, Any]:
+    """Decode tool-specific exit codes here, without changing verify or formal semantics."""
+    cmd = res.get("command") or []
+    tool_name = tool or (Path(cmd[0]).stem.lower() if cmd else "")
+    diag_re = _REHAB_DIAG_PATTERNS.get(tool_name, CONCISE_DIAG_RE)
+    lines = res["stdout"].splitlines()
+    findings = [line.strip() for line in lines if diag_re.match(line.strip())]
+    status = _rehab_classify_status(
+        res["status"], res["returncode"], finding_exit, lines, findings, bool(res["stderr"].strip()), diag_re
+    )
+    complete = status in ("passed", "findings")
+    return {
+        "status": status,
+        "returncode": res["returncode"],
+        "total_findings": len(findings) if complete else None,
+        "truncated": len(findings) > REHAB_MAX_FINDINGS,
+        "findings": findings[:REHAB_MAX_FINDINGS] if complete else [],
+        "stderr": _truncate_text(res["stderr"]),
+        "command": res["command"],
+    }
+
+
+def _rehab_complexity(repo_root: Path, has_python: bool, timeout_sec: int) -> Dict[str, Any]:
+    if not has_python:
+        return {"status": "skipped", "reason": "no python files", "total_findings": 0, "findings": []}
+    cmd = [
+        "ruff",
+        "check",
+        "--no-cache",
+        "--no-fix",
+        "--no-fix-only",
+        "--select",
+        "C901",
+        "--config",
+        f"lint.mccabe.max-complexity = {REHAB_MAX_MCCABE}",
+        "--output-format",
+        "concise",
+        "--extend-exclude",
+        ",".join(_REHAB_EXCLUDES),
+        ".",
+    ]
+    return _rehab_command_summary(_run_readonly_cmd(cmd, repo_root, timeout_sec, truncate=False), 1, tool="ruff")
+
+
+def _rehab_ty(repo_root: Path, has_python: bool, timeout_sec: int) -> Dict[str, Any]:
+    if not has_python:
+        return {"status": "skipped", "reason": "no python files", "total_findings": 0, "findings": []}
+    cmd = ["ty", "check", "--output-format", "concise"] + [
+        arg for pat in _REHAB_EXCLUDES for arg in ("--exclude", pat)
+    ]
+    return _rehab_command_summary(_run_readonly_cmd(cmd, repo_root, timeout_sec, truncate=False), 1, tool="ty")
+
+
+def _rehab_dead_code(repo_root: Path, has_python: bool, timeout_sec: int) -> Dict[str, Any]:
+    if not has_python:
+        return {"status": "skipped", "reason": "no python files", "total_findings": 0, "findings": []}
+    # Vulture matches absolute paths. Do not let a parent named "tokens" hide the entire worktree.
+    root = repo_root.as_posix().rstrip("/")
+    excludes = [_vulture_excludes_for_repo(repo_root)]
+    for pat in _REHAB_PROTECTED:
+        for prefix in (root, root + "/*"):
+            excludes.extend((f"{prefix}/{pat}", f"{prefix}/{pat}/*"))
+    cmd = [
+        "vulture",
+        "--min-confidence",
+        "80",
+        "--ignore-names",
+        "exc_type,exc_val,exc_tb",
+        "--exclude",
+        ",".join(excludes),
+        ".",
+    ]
+    res = _run_readonly_cmd(cmd, repo_root, timeout_sec, truncate=False)
+    return _rehab_command_summary(res, 3, tool="vulture")
+
+
+def _rehab_style_read(path: Path) -> Tuple[str, Optional[str]]:
+    """Only absence at the first lookup means absent. A later disappearance is a read failure."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return "absent", ""
+    except OSError:
+        return "unknown", None
+    if not stat.S_ISREG(info.st_mode) or not _is_within_root(path, path.parent):
+        return "unsafe", None
+    if info.st_size > MAX_READ_BYTES:
+        return "truncated", None
+    try:
+        text = safe_read_text(path, MAX_READ_BYTES + 1)
+    except (OSError, UnicodeError):
+        return "unreadable", None
+    if "\ufffd" in text or len(text.encode("utf-8")) != info.st_size:
+        return "incomplete", None
+    return "ok", text
+
+
+def _rehab_style_matches(
+    reads: Mapping[str, Tuple[str, Optional[str]]],
+    statuses: Mapping[str, str],
+    config_names: Sequence[str],
+) -> Dict[str, Optional[bool]]:
+    return {
+        name: None if reads[name][1] is None else "C901" in str(reads[name][1])
+        for name in config_names
+        if statuses[name] != "absent"
+    }
+
+
+def _rehab_style_summary(
+    reads: Mapping[str, Tuple[str, Optional[str]]],
+    statuses: Mapping[str, str],
+    matches: Mapping[str, Optional[bool]],
+    hook: str,
+) -> Dict[str, Any]:
+    pre_status, pre = reads[hook]
+    has_unknown = any(text is None for _, text in reads.values())
+    c901_hits = None if None in matches.values() else [name for name, hit in matches.items() if hit]
+    return {
+        "status": "partial" if has_unknown else "ok",
+        "read_status": dict(statuses),
+        "ruff_config_files": [name for name in matches if statuses[name] not in ("unknown", "unsafe")],
+        "inspection": "literal text only; not evidence of enforcement",
+        "c901_by_file": dict(matches),
+        "c901_mentioned_in": c901_hits,
+        "pre_commit_config": None if pre_status in ("unknown", "unsafe") else pre_status != "absent",
+        "pre_commit_ruff": None if pre is None else "ruff" in pre.lower(),
+        "pre_commit_c901": None if pre is None else "c901" in pre.lower(),
+    }
+
+
+def _rehab_style_gate(repo_root: Path) -> Dict[str, Any]:
+    config_names = ("ruff.toml", ".ruff.toml", "pyproject.toml")
+    hook = ".pre-commit-config.yaml"
+    reads = {name: _rehab_style_read(repo_root / name) for name in (*config_names, hook)}
+    statuses = {name: result[0] for name, result in reads.items()}
+    matches = _rehab_style_matches(reads, statuses, config_names)
+    return _rehab_style_summary(reads, statuses, matches, hook)
+
+
+def _rehab_rotation(candidates: List[str]) -> Dict[str, Any]:
+    # Reuse the error-reporting walk rather than doing a second, best-effort traversal.
+    week = date.today().isocalendar().week
+    selected = candidates[week % len(candidates)] if candidates else None
+    return {"iso_week": week, "candidates": candidates, "selected": selected}
+
+
+def _rehab_incomplete_checks(
+    checks: Mapping[str, Mapping[str, Any]],
+    style: Mapping[str, Any],
+    git_ok: bool,
+    read_errors: int,
+) -> List[str]:
+    incomplete = [key for key, result in checks.items() if result["total_findings"] is None]
+    if style["status"] != "ok":
+        incomplete.append("style_gate")
+    if not git_ok:
+        incomplete.append("git")
+    if read_errors:
+        incomplete.append("file_inventory")
+    return incomplete
+
+
+def _rehab_build_repo_report(
+    repo_root: Path,
+    scan: Mapping[str, Any],
+    rotation: Optional[Dict[str, Any]],
+    checks: Mapping[str, Dict[str, Any]],
+    style: Dict[str, Any],
+    git_ok: bool,
+) -> Dict[str, Any]:
+    incomplete = _rehab_incomplete_checks(checks, style, git_ok, scan["read_errors"])
+    truncated = bool(scan["god_files"]["truncated"] or any(c.get("truncated", False) for c in checks.values()))
+    return {
+        "repo": str(repo_root),
+        "status": "partial" if incomplete else "ok",
+        "incomplete_checks": incomplete,
+        "truncated": truncated,
+        "git_status": "ok" if git_ok else "unconfirmed",
+        "rotating_subsystem": rotation,
+        "thresholds": {"max_mccabe": REHAB_MAX_MCCABE, "max_file_lines": REHAB_MAX_FILE_LINES},
+        "summary": {
+            "code_files": scan["code_files_total"],
+            "skipped_secret_files": scan["skipped_secret_files"],
+            "skipped_secret_dirs": scan["skipped_secret_dirs"],
+            "skipped_links": scan["skipped_links"],
+            "read_errors": scan["read_errors"],
+            "prod_files": scan["prod_files"],
+            "test_files": scan["test_files"],
+            "god_files": scan["god_files"]["total"],
+            "god_files_prod": scan["god_files"]["prod_count"],
+            "god_files_test": scan["god_files"]["test_count"],
+            "complexity_findings": checks["complexity"]["total_findings"],
+            "ty_findings": checks["ty"]["total_findings"],
+            "dead_code_findings": checks["dead_code"]["total_findings"],
+        },
+        "god_files": scan["god_files"],
+        "complexity": checks["complexity"],
+        "ty": checks["ty"],
+        "dead_code": checks["dead_code"],
+        "style_gate": style,
+    }
+
+
+def rehab_repo(
+    repo_path: Path,
+    rotate_subsystem: bool = False,
+    timeout_sec: int = DEFAULT_TIMEOUT_SEC,
+) -> Dict[str, Any]:
+    """Report completed findings separately from checks that could not finish."""
+    if not repo_path.is_dir():
+        return {"repo": str(repo_path), "status": "error", "error": "Repository directory does not exist"}
+    repo_root = repo_path.resolve()
+    git_rc, inside = _git_lines(repo_root, ["rev-parse", "--is-inside-work-tree"], timeout_sec)
+    scan = _scan_rehab_files(repo_root)
+    rotation = _rehab_rotation(scan["rotation_candidates"]) if rotate_subsystem else None
+    style = _rehab_style_gate(repo_root)
+    has_python = bool(scan["has_python"])
+    checks = {
+        "complexity": _rehab_complexity(repo_root, has_python, timeout_sec),
+        "ty": _rehab_ty(repo_root, has_python, timeout_sec),
+        "dead_code": _rehab_dead_code(repo_root, has_python, timeout_sec),
+    }
+    if not has_python and scan["read_errors"]:
+        for result in checks.values():
+            result.update(status="unknown", reason="incomplete file inventory", total_findings=None)
+    git_ok = git_rc == 0 and inside == ["true"]
+    return _rehab_build_repo_report(repo_root, scan, rotation, checks, style, git_ok)
+
+
 def _check_secret_refusal(env_file: Path) -> None:
     try:
         safe_read_bytes(env_file)
@@ -2409,6 +2817,16 @@ def _self_test_manifest_and_rotation(root: Path) -> None:
     assert rot0["candidates"] == ["alpha", "src"] and rot0["selected"] == "alpha" and rot1["selected"] == "src"
 
 
+def _self_test_rehab(root: Path) -> None:
+    (root / "alpha" / "big.py").write_text("".join(f"X{i} = {i}\n" for i in range(502)), encoding="utf-8")
+    rehab = rehab_repo(root, rotate_subsystem=True, timeout_sec=10)
+    assert rehab["status"] == ("partial" if rehab["incomplete_checks"] else "ok")
+    assert rehab["thresholds"]["max_file_lines"] == 500
+    for key in ("complexity", "ty", "dead_code"):
+        assert (rehab["summary"][key + "_findings"] is None) == (key in rehab["incomplete_checks"])
+    assert rehab["god_files"]["total"] == 1 and rehab["god_files"]["prod_count"] == 1
+
+
 def _run_self_test() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
@@ -2454,12 +2872,13 @@ def _run_self_test() -> int:
         assert timeout_res["status"] == "timeout"
         no_man = verify_repo(root / "alpha")
         assert no_man["formal"]["status"] == "no_manifest"
+        _self_test_rehab(root)
     print("radar_runner.py --self-test: OK")
     return 0
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Strictly read-only SOTA & Quality/Formal radar runner.")
+    parser = argparse.ArgumentParser(description="SOTA, Quality/Formal & Rehabilitation radar runner.")
     parser.add_argument("--self-test", action="store_true", help="Run offline pure-stdlib self-test suite.")
     sub = parser.add_subparsers(dest="command")
     p_inv = sub.add_parser("inventory", help="Collect read-only repository manifests and script inventory.")
@@ -2477,6 +2896,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ver.add_argument("--fail-on-layer1", action="store_true", help="Exit 1 when any Layer 1 check fails.")
     p_ver.add_argument("--timeout-sec", type=int, default=DEFAULT_TIMEOUT_SEC, help="Per-command timeout seconds.")
     p_ver.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_reh = sub.add_parser("rehab", help="Run read-only code rehabilitation hotspot and style-gate checks.")
+    p_reh.add_argument("--repo", action="append", required=True, help="Target repository path (repeatable).")
+    p_reh.add_argument("--rotate-subsystem", action="store_true", help="Select weekly rotating code directory.")
+    p_reh.add_argument("--timeout-sec", type=int, default=DEFAULT_TIMEOUT_SEC, help="Per-command timeout seconds.")
+    p_reh.add_argument("--json", action="store_true", help="Emit JSON output.")
     return parser
 
 
@@ -2487,6 +2911,10 @@ def _emit_report(payload: Mapping[str, Any], as_json: bool) -> None:
     print(f"schema_version={payload['schema_version']} command={payload['command']} repos={len(payload['repos'])}")
     for item in payload["repos"]:
         print(f"- {item['repo']}: status={item['status']}")
+        if item.get("incomplete_checks"):
+            print("  incomplete: " + ", ".join(item["incomplete_checks"]))
+        if item.get("truncated"):
+            print("  truncated: review the full findings before deduplication")
 
 
 def _layer1_failed(layer1: Mapping[str, Any]) -> bool:
@@ -2519,8 +2947,24 @@ def _dispatch_verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def _dispatch_rehab(args: argparse.Namespace) -> int:
+    repos: List[Dict[str, Any]] = []
+    for target in args.repo:
+        try:
+            repos.append(rehab_repo(Path(target), args.rotate_subsystem, args.timeout_sec))
+        except OSError:
+            repos.append({"repo": target, "status": "error", "incomplete_checks": ["repository_io"],
+                          "error": "Repository could not be read"})
+    statuses = {item["status"] for item in repos}
+    status = "error" if "error" in statuses else "partial" if "partial" in statuses else "ok"
+    silent_allowed = status == "ok" and not any(item.get("truncated") for item in repos)
+    _emit_report({"schema_version": SCHEMA_VERSION, "command": "rehab", "status": status,
+                  "silent_allowed": silent_allowed, "repos": repos}, args.json)
+    return 0 if status == "ok" else 1
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    """CLI entrypoint for inventory, verify, and --self-test."""
+    """CLI entrypoint for inventory, verify, rehab, and --self-test."""
     parser = _build_parser()
     args = parser.parse_args(argv)
     if args.self_test:
@@ -2539,6 +2983,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if all(r["status"] == "ok" for r in repos) else 1
     if args.command == "verify":
         return _dispatch_verify(args)
+    if args.command == "rehab":
+        return _dispatch_rehab(args)
     parser.print_help()
     return 2
 

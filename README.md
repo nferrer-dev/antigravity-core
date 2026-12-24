@@ -251,16 +251,20 @@ Antigravity executes these protocols via the 48 dynamic skills in
 ### Central Read-Only Radars & Formal Verification Manifests
 
 - [`harness_core/radar_runner.py`](harness_core/radar_runner.py): Pure-stdlib
-  (`python -B -S` safe) read-only `inventory`, `verify`, and `--self-test`
-  runner vendored automatically across all four global harness directories by
-  [`sync_global_config.py`](.agents/scripts/sync_global_config.py). Never writes
-  bytecode or tool caches into target repositories and hard-refuses `.env*`
-  and private key/secret files.
-- [`harness_core/radars/RADAR_1_SOTA.md`](harness_core/radars/RADAR_1_SOTA.md) &
-  [`harness_core/radars/RADAR_2_QUALITY_FORMAL.md`](harness_core/radars/RADAR_2_QUALITY_FORMAL.md):
-  Generic Radar 1 (upstream OSS SOTA monitoring) and Radar 2 (Layer 1
+  (`python -B -S` safe) read-only `inventory`, `verify`, `rehab`, and
+  `--self-test` runner vendored automatically across all four global harness
+  directories by
+  [`sync_global_config.py`](.agents/scripts/sync_global_config.py). The runner
+  filters protected paths on direct reads. External tools are not sandboxed.
+  For `rehab`, report any partial result even if no findings are available.
+- [`harness_core/radars/RADAR_1_SOTA.md`](harness_core/radars/RADAR_1_SOTA.md),
+  [`harness_core/radars/RADAR_2_QUALITY_FORMAL.md`](harness_core/radars/RADAR_2_QUALITY_FORMAL.md) &
+  [`harness_core/radars/RADAR_3_REHABILITATION.md`](harness_core/radars/RADAR_3_REHABILITATION.md):
+  Generic Radar 1 (upstream OSS SOTA monitoring), Radar 2 (Layer 1
   static/type/hygiene, deterministic weekly subsystem spot-checks, and
-  diff-triggered formal verification) playbooks.
+  diff-triggered formal verification), and Radar 3 (monthly read-only
+  rehabilitation hotspots, complexity/file-size thresholds, dead-code and
+  style-gate checks) playbooks.
 - [`harness_core/radars/formal_manifest.schema.json`](harness_core/radars/formal_manifest.schema.json):
   Schema v1 contract for per-repository `formal/manifest.json` specs across
   `quint`, `z3`, `lean`, and `tla` with watched-source diff triggers and optional
