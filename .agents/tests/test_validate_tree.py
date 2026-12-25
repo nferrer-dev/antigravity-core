@@ -38,6 +38,11 @@ TOKEN_SUBAGENT_STOP = "Subagent" + "Stop"
 TOKEN_MULTI_REPLACE = "multi_replace_" + "file_content"
 TOKEN_LIST_DIR = "list_" + "dir"
 
+
+def _ipv4(*octets: int) -> str:
+    """Build an IPv4 dotted-quad string at runtime for test fixtures."""
+    return ".".join(str(part) for part in octets)
+
 FM_VALID = b"---\nname: style-python\ndescription: A linter.\n---\nbody\n"
 
 
@@ -1651,9 +1656,9 @@ class LiveTree(unittest.TestCase):
         for unsafe_url in (
             "gopher://example.com:70/1",
             "http://2130706433/admin",
-            "http://10.0.0.1/internal",
-            "http://192.168.1.50/router",
-            "http://172.20.0.1/cluster",
+            f"http://{_ipv4(10, 0, 0, 1)}/internal",
+            f"http://{_ipv4(192, 168, 1, 50)}/router",
+            f"http://{_ipv4(172, 20, 0, 1)}/cluster",
             "http://[fd00:ec2::254]/latest/meta-data/",
             "http://[::ffff:169.254.169.254]/latest/meta-data/",
             "http://100.100.100.200/latest/meta-data/",

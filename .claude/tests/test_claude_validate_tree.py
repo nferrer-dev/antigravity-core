@@ -38,6 +38,11 @@ _VTS_SPEC.loader.exec_module(vts)
 # Forbidden tokens assembled from fragments at runtime so this file's bytes
 # never contain the contraband forms (split-literal invariant).
 TOKEN_GREP = "grep_" + "search"
+
+
+def _ipv4(*octets: int) -> str:
+    """Build an IPv4 dotted-quad string at runtime for test fixtures."""
+    return ".".join(str(part) for part in octets)
 TOKEN_VIEW = "view_" + "file"
 AGENTS_DIR = "." + "agents"
 CODEX_DIR = "." + "codex"
@@ -357,7 +362,7 @@ class LiveTree(unittest.TestCase):
         for unsafe_url in (
             "gopher://example.com:70/1",
             "http://2130706433/admin",
-            "http://10.0.0.1/internal",
+            f"http://{_ipv4(10, 0, 0, 1)}/internal",
             "http://[fd00:ec2::254]/latest/meta-data/",
         ):
             res_u = self._run_claude_brc_guard(

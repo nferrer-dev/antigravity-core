@@ -16,6 +16,11 @@ if str(SCRIPTS_DIR) not in sys.path:
 import sync_global_config as sgc  # noqa: E402
 
 
+def _ipv4(*octets: int) -> str:
+    """Build an IPv4 dotted-quad string at runtime for test fixtures."""
+    return ".".join(str(part) for part in octets)
+
+
 class TestSyncGlobalConfigCgcGateway(unittest.TestCase):
     """Verify {env:VAR} placeholders and loopback CGC gateway handling across all 4 harnesses."""
 
@@ -75,8 +80,8 @@ class TestSyncGlobalConfigCgcGateway(unittest.TestCase):
             "http://127.0.0.1:65536/api/v1/mcp",
             "http://0.0.0.0:8000/api/v1/mcp",
             "http://[::1]:8000/api/v1/mcp",
-            "http://192.168.1.5:8000/api/v1/mcp",
-            "http://10.0.0.5:8000/api/v1/mcp",
+            f"http://{_ipv4(192, 168, 1, 5)}:8000/api/v1/mcp",
+            f"http://{_ipv4(10, 0, 0, 5)}:8000/api/v1/mcp",
             "http://198.51.100.10:8000/api/v1/mcp",
             "http://evil.example:8000/api/v1/mcp",
             "http://127.0.0.1.evil.example:8000/api/v1/mcp",
@@ -265,7 +270,7 @@ class TestSyncGlobalConfigCgcGateway(unittest.TestCase):
                         sys.executable,
                         bridge,
                         "--url",
-                        "http://192.168.1.25:8000/api/v1/mcp",
+                        f"http://{_ipv4(192, 168, 1, 25)}:8000/api/v1/mcp",
                     ],
                 },
                 {

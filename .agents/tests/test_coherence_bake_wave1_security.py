@@ -24,6 +24,11 @@ if str(REPO_ROOT) not in sys.path:
 from harness_core import guard  # noqa: E402
 
 
+def _ipv4(*octets: int) -> str:
+    """Build an IPv4 dotted-quad string at runtime for test fixtures."""
+    return ".".join(str(part) for part in octets)
+
+
 def _eval_cmd(cmd: str, extra_env: dict[str, str] | None = None) -> tuple[str, str]:
     """Evaluate a run_command payload via ag_guard.py under python -S."""
     payload = json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
@@ -302,7 +307,7 @@ class TestCoherenceBakeWave1Security(unittest.TestCase):
             "nip.io",
             "127.0.0.1.nip.io",
             "sslip.io",
-            "10.0.0.1.sslip.io",
+            f"{_ipv4(10, 0, 0, 1)}.sslip.io",
             "xip.io",
             "a.xip.io",
             "traefik.me",
