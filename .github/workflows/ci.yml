@@ -46,7 +46,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.15"
+          version: "0.13.17"
 
       - name: Cache Python tool downloads
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -78,7 +78,7 @@ jobs:
           fi
           export PATH="$BIN_DIR:$PATH"
 
-          npm install -g knip@6.56.0 @informalsystems/quint@0.35.0
+          npm install -g knip@6.56.2 @informalsystems/quint@0.35.0
           uv tool install zizmor
           if [ "${RUNNER_OS:-}" = "Windows" ]; then
             UV_BIN="$(uv tool dir --bin 2>/dev/null || true)"
@@ -96,13 +96,13 @@ jobs:
               OG_MAC="opengrep_osx_x86"
               BL_MAC="*darwin_x64.tar.gz"
             fi
-            gh release download v2.1.0 --repo opengrep/opengrep --pattern "$OG_MAC" --dir "$TMP_DL"
+            gh release download v2.2.0 --repo opengrep/opengrep --pattern "$OG_MAC" --dir "$TMP_DL"
             install -m 755 "$TMP_DL/$OG_MAC" "$BIN_DIR/opengrep"
             gh release download v1.10.1 --repo betterleaks/betterleaks --pattern "$BL_MAC" --dir "$TMP_DL"
             tar -xzf "$TMP_DL"/*betterleaks*.tar.gz -C "$BIN_DIR" betterleaks
           elif [ "$RUNNER_OS" = "Linux" ]; then
             TMP_DL=$(mktemp -d)
-            gh release download v2.1.0 --repo opengrep/opengrep --pattern "opengrep_linux_x86" --dir "$TMP_DL"
+            gh release download v2.2.0 --repo opengrep/opengrep --pattern "opengrep_linux_x86" --dir "$TMP_DL"
             install -m 755 "$TMP_DL/opengrep_linux_x86" "$BIN_DIR/opengrep"
             gh release download v1.10.1 --repo betterleaks/betterleaks --pattern "*linux_x64.tar.gz" --dir "$TMP_DL"
             tar -xzf "$TMP_DL"/*betterleaks*.tar.gz -C "$BIN_DIR" betterleaks
@@ -118,7 +118,7 @@ jobs:
             tar -xzf "$TMP_DL"/*trivy*.tar.gz -C "$BIN_DIR" trivy
           else
             TMP_DL=$(mktemp -d)
-            gh release download v2.1.0 --repo opengrep/opengrep --pattern "opengrep_windows_x86.zip" --dir "$TMP_DL"
+            gh release download v2.2.0 --repo opengrep/opengrep --pattern "opengrep_windows_x86.zip" --dir "$TMP_DL"
             unzip -oq "$TMP_DL/opengrep_windows_x86.zip" -d "$BIN_DIR"
             gh release download v1.10.1 --repo betterleaks/betterleaks --pattern "*windows_x64.zip" --dir "$TMP_DL"
             unzip -oq "$TMP_DL"/*betterleaks*.zip -d "$BIN_DIR"
@@ -160,7 +160,7 @@ jobs:
 
       - name: Lint agent configs with agnix (advisory)
         continue-on-error: true
-        run: uvx --from agnix==0.66.1 agnix .
+        run: uvx --from agnix==0.66.2 agnix .
 
       - name: Validate .agents tree invariants
         run: python .agents/tests/validate_tree.py
